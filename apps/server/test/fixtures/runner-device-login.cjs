@@ -32,6 +32,11 @@ function forkTurns(sourceId, index) {
   return id;
 }
 
+// A new synthetic workspace gets its own disposable fixture identity.
+if (typeof fixtureExecutionRoot === "string" && home.startsWith(join(fixtureExecutionRoot, "bots") + "/") &&
+    home === join(process.cwd(), "home") && !existsSync(auth)) {
+  writeFileSync(auth, '{"fixture":true}', { flag: "wx", mode: 0o600 });
+}
 function isAuthorized() {
   try {
     return JSON.parse(readFileSync(auth, "utf8")).fixture === true;
@@ -367,6 +372,14 @@ if (agyUsage) {
             .map(row=>({id:row.id,action:"act",summary:row.content}))]}));
           break;
         }
+        if (lines.includes("Fixture changed schedule")) {
+          complete(!codexMcp ? '{"silent":false,"body":"Schedule changed"}' : "wrong automation grant");
+          break;
+        }
+        if (lines.includes("Fixture unchanged schedule")) {
+          complete(!codexMcp && lines.some(line=>line.includes("只按授权规则处理")) ? '{"silent":true}' : "wrong automation grant");
+          break;
+        }
         if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
         const askForApproval = (reason, resolve) => {
@@ -533,6 +546,29 @@ if (agyUsage) {
           tick();
           break;
         }
+        if (lines.includes("Fixture trace reader") || lines.includes("Fixture timed reader")) {
+          for (const id of ["Reader A", "Reader B"]) {
+            const item = { id, type: "mcpToolCall", tool: id };
+            notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
+            notify("item/completed", { ...scope, item: { ...item, status: "completed", result: "Reader detail" } });
+          }
+          emitDelta("Reading position.\n\n".repeat(8), "reader");
+          let tick = 0;
+          const append = () => {
+            emitDelta(" " + ++tick, "reader");
+            streamTimer = setTimeout(append, 130);
+          };
+          append();
+          const finishReader = () => {
+            clearTimeout(streamTimer);
+            streamTimer = undefined;
+            notify("thread/tokenUsage/updated", { ...scope, tokenUsage: { last: { inputTokens: 42, cachedInputTokens: 0, outputTokens: 10 } } });
+            complete(" Reader finished", "reader");
+          };
+          if (lines.includes("Fixture timed reader")) setTimeout(finishReader, 4000);
+          else heldForSteer = { ...scope, complete: finishReader };
+          break;
+        }
         if (lines.includes("Fixture trace load")) {
           // A real app-server stream. Hold the turn open until the test steers it so
           // slow builders cannot accidentally exercise only the completed state.
@@ -644,6 +680,16 @@ if (agyUsage) {
           break;
         }
         const call = async (name, args) => {
+          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
+            const discovery = await fetch(codexMcp.url, {
+              method: "POST", headers: { ...codexMcp.http_headers,
+                "content-type": "application/json", accept: "application/json, text/event-stream" },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+            });
+            const { result } = await discovery.json();
+            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
+            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
+          }
           const response = await fetch(codexMcp.url, {
             method: "POST", headers: { ...codexMcp.http_headers,
               "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -671,6 +717,20 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("只处理新要求")) { complete("新要求已单独记录"); break; }
+        if (codexMcp?.http_headers?.["x-entra-execution"] === "2" && results.includes("安装通过，启动通过，退出通过。")) {
+          const rows = JSON.parse(results);
+          emitDelta("正在汇总原始证据", "summary");
+          askForApproval("Finish the summary", () => {
+            void call("update_task", { action: "complete", results: rows.map(({ taskId, revision, messageId }) =>
+              ({ taskId, revision, messageId })), body: "正在汇总原始证据，汇总完成。" })
+              .then(() => complete("，汇总完成。", "summary")).catch(() => complete("核验失败"));
+          });
+          break;
+        }
+        if (lines.includes("Review that result") && codexMcp?.http_headers?.["x-entra-execution"] === "2") {
+          complete("Review that result");
+          break;
+        }
         if (results.includes("Linux 验收三项检查")) {
           emitDelta("正在汇总原始证据", "summary");
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
@@ -688,12 +748,26 @@ if (agyUsage) {
         }
         if (lines.includes("Fixture simultaneous reports")) {
           emitDelta("我在核对", "stream");
-          void Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title })))
+          const v2 = codexMcp?.http_headers?.["x-entra-execution"] === "2";
+          const ack = v2 ? call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" }) : Promise.resolve();
+          void ack.then(() => Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title }))))
             .then(() => askForApproval("Finish main answer", () => complete("你的问题。", "stream")))
             .catch(() => complete("派发失败。"));
           break;
         }
         if (results.includes("Alpha evidence END") || results.includes("Beta evidence END")) {
+          if (codexMcp?.http_headers?.["x-entra-execution"] === "2") {
+            const rows = JSON.parse(results);
+            if (rows.length !== 2 || !["Alpha", "Beta"].every(label => rows.some(row =>
+                row.state === "COMPLETED" && row.body.length === 32000 && row.body.endsWith(label + " evidence END\n")))) {
+              complete("回报不完整", "final");
+              break;
+            }
+            const body = "两个工作台的结果均已核对。";
+            void call("update_task", { action: "complete", results: rows.map(({ taskId, revision, messageId }) =>
+              ({ taskId, revision, messageId })), body }).then(() => complete(body, "final")).catch(() => complete("核验失败", "final"));
+            break;
+          }
           complete(results.includes("Alpha evidence END") && results.includes("Beta evidence END") &&
             !results.includes("internal process only") ? "两个工作台的结果均已核对。" : "回报不完整。");
           break;
@@ -701,11 +775,13 @@ if (agyUsage) {
         const parallel = lines.join("\n").match(/"body":"Parallel check (Alpha|Beta)"/);
         if (parallel) {
           emitDelta("internal process only", "progress");
-          complete("Result\n\n" + "details ".repeat(620) + parallel[1] + " evidence END", "final");
+          complete("Result\n\n" + "详".repeat(32000 - 8 - parallel[1].length - 14) + parallel[1] + " evidence END\n", "final");
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
-          void assign({ title: "Linux 验收", description: "Linux 验收三项检查" })
+          const ack = codexMcp?.http_headers?.["x-entra-execution"] === "2"
+            ? call("send_to_user", {kind:"ack",content:"我会核对三项检查。"}) : Promise.resolve();
+          void ack.then(() => assign({ title: "Linux 验收", description: "Linux 验收三项检查" }))
             .then(() => {
               if (lines.includes("Fixture wait for workspace")) {
                 emitDelta("正在等待", "dispatch");

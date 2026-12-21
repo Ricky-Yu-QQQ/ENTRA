@@ -1,4 +1,7 @@
+import { submitExecution } from "./execution-cli.js";
+import { startExecutionCopy } from "./execution-daemon.js";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { dotConfig } from "./dot-mcp/service.js";
@@ -9,6 +12,7 @@ import { isLoopbackAddress } from "./local-auth.js";
 export { createEntraServer, type EntraServerOptions } from "./app.js";
 
 async function main(): Promise<void> {
+  if (process.argv[2] === "--execution-submit") return submitExecution();
   const port = Number(process.env.PORT ?? 3192);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("PORT must be an integer from 0 to 65535");
   const host = process.env.HOST ?? "127.0.0.1";
@@ -18,7 +22,12 @@ async function main(): Promise<void> {
   const edgeRelayTaskMap = edgeRelay.relayUrl && edgeRelay.secret ? readEdgeRelayTaskMap() : undefined;
   const desktop = new URL("../../desktop/dist/", import.meta.url);
   const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
-  const app = createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  // A restarted copy must never silently initialize a parallel legacy database.
+  const directory = process.env.ENTRA_DATA_DIR;
+  const activate = process.env.ENTRA_EXECUTION_SANDBOX === "1";
+  const app = activate || (directory && existsSync(join(directory, "execution.sqlite")))
+    ? startExecutionCopy(directory, host, webDir, activate)
+    : createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
   let control: Socket | undefined;
   app.addHook("onClose", async () => { control?.destroy(); });
   let stopping = false;

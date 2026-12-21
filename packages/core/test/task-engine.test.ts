@@ -667,3 +667,93 @@ it.each(["completed","not_executed"] as const)("reconciles uncertain external wr
   await vi.waitFor(()=>expect(runner).toHaveBeenCalledTimes(outcome==="completed"?1:2));
   expect(()=>engine.verifyDelivery(task.id,outcome,"duplicate")).toThrow();
 });
+
+it.each(["draft", "dispatch", "message"])(
+  "authorizes a hidden current run before its first reply (%s)",
+  async (mode) => {
+    const { db, agent, conversations, engine, journal, files } = await setupConversation();
+    const main = conversations.createConversation(agent.id, "Main");
+    const side = conversations.createSideThread(main.id, "Existing").conversation;
+    const task = engine.createTask({
+      agentId: agent.id,
+      conversationId: main.id,
+      title: "Wake",
+      description: "Resume",
+      source: "chat",
+      autoStart: false,
+    });
+    const run = db.upsertTaskRun({
+      id: "wake",
+      taskId: task.id,
+      agentId: agent.id,
+      conversationId: main.id,
+      attempt: 1,
+      status: "RUNNING",
+      providerId: agent.providerId,
+      startedAt: now,
+    });
+    db.upsertConversation({ ...main, activeRunId: run.id });
+    db.upsertMessage({ id: "prior", conversationId: main.id, role: "user", content: "old", createdAt: now });
+    const service = new AssistantMessaging(db, journal, files);
+    const tools = service.tools(run, 1, conversations, engine)!;
+    const plan = vi.spyOn(db, "planTask");
+    const send = () =>
+      mode === "message"
+        ? tools.messageWorkspace!(side.id, "Check")
+        : tools.startTask!({
+            title: "Plan",
+            description: "Check",
+            ...(mode === "dispatch" ? { newWorkspace: "New" } : {}),
+          });
+    const before = db.listTasks().length;
+    let id: string;
+    try {
+      id = send().taskId;
+    } catch (err) {
+      expect(plan).toHaveBeenCalledOnce();
+      expect(db.listTasks()).toHaveLength(before);
+      throw err;
+    }
+    expect(send().taskId).toBe(id);
+    const query = (floor: number, origin = run) =>
+      db.listRequestedTasks(origin, { taskId: id, historyAfterSeq: floor, limit: 1 });
+    expect(query(0)).toHaveLength(1);
+    expect(query(1, { ...run, conversationId: side.id })).toHaveLength(0);
+    expect(query(1, { ...run, agentId: "foreign" })).toHaveLength(0);
+    expect(query(1, { ...run, id: "unrelated" })).toHaveLength(0);
+    if (mode === "draft") {
+      const follow = tools.startTask!({
+        title: "Follow",
+        description: "Next",
+        sourceTaskId: id,
+        threadId: side.id,
+      });
+      expect(tools.taskStatus(follow.taskId).task.id).toBe(follow.taskId);
+      expect(db.taskSource(follow.taskId)).toBe(id);
+    }
+    const during = query(1);
+    const status = () => tools.taskStatus(id);
+    const immediate = (() => {
+      try {
+        return status().task.id;
+      } catch {
+        return null;
+      }
+    })();
+    db.upsertConversation({ ...main, activeRunId: null });
+    expect(query(1)).toHaveLength(0);
+    const answer = db.upsertMessage({
+      id: "answer",
+      conversationId: main.id,
+      runId: run.id,
+      role: "assistant",
+      content: "ok",
+      createdAt: now,
+    });
+    expect(query(1)).toHaveLength(1);
+    db.upsertConversation({ ...main, activeRunId: run.id });
+    expect(query(answer.seq)).toHaveLength(0);
+    expect(during).toHaveLength(1);
+    expect(immediate).toBe(id);
+  },
+);

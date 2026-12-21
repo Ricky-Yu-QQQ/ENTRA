@@ -68,12 +68,48 @@ md.renderer.rules.message_file=(tokens,i)=>{
   const label=md.utils.escapeHtml(token.content || token.attrGet("url")!);
   return `<button type="button" class="message-file-link" data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${label}</button>`;
 };
-export function Markdown(p: { messageId?: string; text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
+// Later input can reinterpret earlier Markdown (references, tables, fences).
+// Parse the whole source off-screen, but never empty the visible stream: WebKit
+// can clamp the reader's scroll offset during a remove-all/insert-all update.
+function reconcileStream(parent: Element, rendered: DocumentFragment | Element) {
+  let current = parent.firstChild;
+  for (const next of Array.from(rendered.childNodes)) {
+    if (!current) {
+      parent.appendChild(next);
+      continue;
+    }
+    const sibling = current.nextSibling;
+    if (current instanceof Text && next instanceof Text) {
+      if (next.data !== current.data) {
+        if (next.data.startsWith(current.data)) current.appendData(next.data.slice(current.length));
+        else current.data = next.data;
+      }
+    } else if (current instanceof Element && next instanceof Element &&
+        current.localName === next.localName && current.attributes.length === next.attributes.length &&
+        Array.from(next.attributes).every(attr => (current as Element).getAttribute(attr.name) === attr.value)) {
+      if (!current.isEqualNode(next)) reconcileStream(current, next);
+    } else {
+      parent.replaceChild(next, current);
+    }
+    current = sibling;
+  }
+  while (current) {
+    const sibling = current.nextSibling;
+    current.remove();
+    current = sibling;
+  }
+}
+
+export function Markdown(p: { streaming?: boolean; messageId?: string; text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
   let root!: HTMLDivElement;
   const [preview,setPreview]=createSignal<PreviewArtifact>();
   createEffect(() => {
     if (p.literal) root.textContent = p.text;
-    else root.innerHTML = md.render(p.text);
+    else if (p.streaming) {
+      const template = document.createElement("template");
+      template.innerHTML = md.render(p.text);
+      reconcileStream(root, template.content);
+    } else root.innerHTML = md.render(p.text);
     if (p.decorate) onCleanup(p.decorate(root));
     const messageId=p.messageId;
     const controller=new AbortController();

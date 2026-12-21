@@ -1,4 +1,4 @@
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 
 async function workspace(request: APIRequestContext, name: string) {
@@ -51,7 +51,7 @@ test("workspace reads 300 continuous steps, retries, and only fetches a selected
   await expect(process.locator(".trace-timeline, pre, .process-comment")).toHaveCount(0);
 });
 
-test("workspace stays interactive during tool bursts and collapses on completion", async ({ page, request }, info) => {
+test("workspace stays interactive during tool bursts and preserves selected output on completion", async ({ page, request }, info) => {
   const id = await workspace(request, "连续调用");
   const endpoint = "/api/conversations/" + id;
   const errors: string[] = [];
@@ -96,7 +96,13 @@ test("workspace stays interactive during tool bursts and collapses on completion
   const follow = await request.post(endpoint + "/prompt", {data:{content:"Finish",allowFollowUp:true}});
   expect((await follow.json()).delivery).toBe("steered");
   await expect.poll(async () => (await (await request.get("/api/runs/"+runId+"/trace")).json()).run.status, {timeout:15000}).toBe("COMPLETED");
-  await expect(page.locator(".live-message, .trace-step-detail")).toHaveCount(0);
+  await expect(page.locator(".live-message")).toHaveCount(0);
+  await expect(page.locator(".trace-step-detail pre")).toHaveText("ok");
+  await expect(page.locator(".trace-step").last()).toHaveAttribute("aria-expanded","true");
+  await expect(page.locator(".trace-step")).toHaveCount(150);
+  const saved = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(saved).toHaveCount(2);
+  for (const summary of await saved.all()) await summary.click();
   await expect(page.locator(".transcript")).toContainText("Load finished");
   await expect(page.locator(".run-process")).toHaveText([/^用时 [^步]+$/u, /^用时 [^步]+$/u]);
   await page.locator(".composer textarea").fill("Still responsive");
@@ -130,10 +136,11 @@ test("parallel calls refresh in place, restore after reload and abort an open re
   await page.screenshot({path:info.outputPath("parallel-live.png")});
   await prompt("Finish");
   await expect(page.locator(".transcript")).toContainText("测试结束。");
-  await expect(output).toHaveCount(0);
   const toggle = page.locator(".run-process .process-toggle").filter({hasText:"用时"});
-  await toggle.click();
-  await group.click();
+  await expect(toggle).toHaveAttribute("aria-expanded","true");
+  await expect(output).toContainText("first chunk second chunk");
+  await page.locator(".trace-step").first().click();
+  await expect(output).toHaveCount(0);
   await page.locator(".trace-step").last().click();
   await expect(output).toHaveText("$ rg test\nNo matches");
   const pending = Promise.withResolvers<void>();
@@ -303,4 +310,243 @@ test("main chat keeps its own reply background preference", async ({page, reques
     await page.evaluate(mode => document.documentElement.dataset.replyBackground = mode, mode);
     expect(await bubble.evaluate(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)")).toBe(mode === "off");
   }
+});
+
+test("saved trace replaces the same live process before run_finished", async ({ page, request }) => {
+  const id = await workspace(request, "过程交接");
+  const terminal = Promise.withResolvers<() => void>();
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    const remote = socket.connectToServer();
+    const delayed: (string | Buffer)[] = [];
+    remote.onMessage(frame => {
+      const event = JSON.parse(String(frame)).event;
+      if (delayed.length || (event?.conversationId === id && event.type === "run_finished")) {
+        delayed.push(frame);
+        terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
+      } else socket.send(frame);
+    });
+  });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  const endpoint = "/api/conversations/" + id;
+  await request.post(endpoint + "/prompt", { data: { content: "Fixture command actions" } });
+  const toggle = page.locator(".run-process > .process-toggle:not(.process-group, .process-compact)");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const release = await terminal.promise;
+  await expect(toggle.filter({hasText:/用时/})).toHaveCount(1);
+  await expect(toggle).toHaveCount(1);
+  release();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
+async function delayFinish(page: Page, id: string) {
+  let armed=false; const terminal = Promise.withResolvers<() => void>();
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    const remote = socket.connectToServer();
+    const delayed: (string | Buffer)[] = [];
+    remote.onMessage(frame => {
+      const event = JSON.parse(String(frame)).event;
+      if (delayed.length || (armed && event?.conversationId === id && event.type === "run_finished")) {
+        delayed.push(frame);
+        terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
+      } else socket.send(frame);
+    });
+  });
+  return { arm: () => { armed=true; }, promise: terminal.promise };
+}
+
+for (const scenario of ["reading", "expired", "closed", "bottom"]) {
+  test("trace handoff while history leads the terminal event: " + scenario, async ({page, request}) => {
+    const id = await workspace(request, "阅读接替");
+    const terminal = await delayFinish(page, id);
+    const prompt = (content: string) => request.post("/api/conversations/"+id+"/prompt", {data:{content,allowFollowUp:true}});
+    await page.goto("/#chat/" + id);
+    await expect(page.locator(".composer textarea")).toBeVisible();
+    await prompt("Fixture reply: Seeded\n\n"+"Earlier history.\n\n".repeat(35));
+    await expect(page.locator("article.assistant").getByText("Seeded", {exact:true})).toBeVisible();
+    terminal.arm();
+    await prompt("Fixture streaming output");
+    const group = page.locator(".process-group"), row = page.locator(".trace-step").first();
+    await group.click();
+    await row.click();
+    const output = page.locator(".trace-step-detail pre");
+    await expect(output).toContainText("first chunk");
+    await prompt("Update");
+    await expect(output).toContainText("second chunk");
+    const closed = scenario === "closed" || scenario === "bottom";
+    if (scenario === "bottom") {
+      await row.evaluate(button => {
+        const el = button.closest(".transcript")!;
+        el.dispatchEvent(new WheelEvent("wheel",{deltaY:1000}));
+        el.scrollTop = el.scrollHeight;
+        el.dispatchEvent(new Event("scroll"));
+        (button as HTMLButtonElement).click();
+      });
+      await expect(output).toHaveCount(0);
+    } else if (closed) await row.click();
+    if (scenario === "expired") await page.route("**/trace?version=*&page=0", route =>
+      route.fulfill({status:409,body:"Expired"}), {times:1});
+    await page.evaluate((closed) => {
+      const view=document.querySelector(".transcript")!;
+      const stats={frames:0, lost:0, duplicate:0, drift:0, positions:[] as string[]};
+      const anchor=()=>document.querySelectorAll(".trace-step")[1]?.getBoundingClientRect().top;
+      const y=anchor();
+      let active=true;
+      function sample(){
+        if(!active) return;
+        stats.frames++;
+        if(document.querySelectorAll(".run-process:has(.trace-step)").length!==1 || document.querySelectorAll(".trace-step").length!==2 ||
+          document.querySelectorAll(".trace-step-detail pre").length!==(closed?0:1)) stats.lost++;
+        if([...document.querySelectorAll(".transcript .bubble")].filter(x=>x.textContent?.includes("测试结束。")).length>1) stats.duplicate++;
+        const position=[anchor(),view.scrollTop,view.scrollHeight,document.querySelector(".trace-step-detail")?.clientHeight,document.querySelector(".run-process")?.getBoundingClientRect().top].join("/");
+        if(stats.positions.at(-1)!==position) stats.positions.push(position);
+        stats.drift=Math.max(stats.drift,Math.abs((anchor()??0)-y));
+        requestAnimationFrame(sample);
+      }
+      sample();
+      Object.assign(window,{finishReading:()=>{active=false;return stats;}});
+    },closed);
+    await prompt("Finish");
+    const release=await terminal.promise;
+    await expect(page.locator(".transcript")).toContainText("测试结束。");
+    if (scenario==="expired") {
+      await expect(page.locator(".trace-error")).toBeVisible();
+      // Retry without moving the reader to an off-screen button.
+      await page.locator(".trace-error button").evaluate(button => (button as HTMLButtonElement).click());
+      await expect(page.locator(".trace-error")).toHaveCount(0);
+    }
+    await page.waitForTimeout(1500);
+    release();
+    await expect(page.locator(".live-message")).toHaveCount(0);
+    await expect(page.locator(".run-process:has(.trace-step)")).toHaveCount(1);
+    await expect(output).toHaveCount(closed?0:1);
+    const stats=await page.evaluate(()=>(window as unknown as {finishReading:()=>Record<string,number>}).finishReading());
+    console.log(scenario,stats);
+    expect(stats.frames).toBeGreaterThan(5);
+    expect(stats).toMatchObject({lost:0,duplicate:0});
+    expect(stats.drift).toBeLessThan(1);
+  });
+}
+
+for (const stale of [false, true]) test("reader fixture keeps body and tool during wheel input and handoff, stale=" + stale, async ({ page, request }) => {
+  const id = await workspace(request, "Reader workspace");
+  const terminal = await delayFinish(page, id);
+  const prompt = (content: string) => request.post("/api/conversations/" + id + "/prompt",
+    { data: { content, allowFollowUp: true } });
+  await page.goto("/#chat/" + id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await prompt("Fixture reply: Reader history\n\n" + "Earlier message.\n\n".repeat(36));
+  await expect(page.locator("article.assistant").getByText("Reader history",{exact:true})).toBeVisible();
+  const history = "/api/conversations/" + id + "/messages?replyParts=1&compact=1";
+  const old = await (await request.get(history)).json();
+  terminal.arm();
+  await prompt("Fixture timed reader");
+  await page.locator(".process-group").filter({hasText:"Reader B"}).click();
+  const step = page.locator(".trace-step").filter({hasText:"Reader A"});
+  await step.click();
+  const detail = page.locator(".trace-step-detail pre");
+  await expect(detail).toContainText("Reader detail");
+  const view = page.locator(".transcript");
+  const samples = await view.evaluate(el => {
+    const points: number[] = [];
+    const offsets: number[] = [];
+    let active = true;
+    function sample() {
+      points.push(el.scrollTop);
+      const body = el.querySelector(".live-message .bubble p");
+      offsets.push((body?.getBoundingClientRect().top ?? 0) + el.scrollTop);
+      if (active) requestAnimationFrame(sample);
+    }
+    sample();
+    Object.assign(window,{finishWheel:()=>{active=false;return {points,offsets};}});
+    return points[0];
+  });
+  await page.mouse.wheel(0,-85);
+  await expect.poll(()=>view.evaluate(e=>e.scrollTop)).toBeLessThan(samples);
+  await page.waitForTimeout(800);
+  const {points, offsets} = await page.evaluate(()=>(window as unknown as {
+    finishWheel:()=>{ points:number[]; offsets:number[] }
+  }).finishWheel());
+  expect(Math.max(...offsets)-Math.min(...offsets)).toBeLessThanOrEqual(1);
+  expect(points.length).toBeGreaterThan(5);
+  expect(points.slice(1).every((n,i)=>n<=points[i]+1)).toBe(true);
+  const y = async () => (await step.boundingBox())!.y;
+  const before = await y();
+  let served = false;
+  if (stale) await page.route("**/conversations/"+id+"/messages?*", route => {
+    served = true;
+    return route.fulfill({json:old});
+  }, {times:1});
+  await view.evaluate(el=>{
+    const body=()=>[...el.querySelectorAll(".bubble p")].filter(n=>n.textContent==="Reading position.");
+    const y=body()[0].getBoundingClientRect().top;
+    const stats={frames:0,wrong:0,drift:0,changes:[] as string[]};
+    let active=true;
+    function sample(){
+      if(!active) return;
+      stats.frames++;
+      const paragraphs=body();
+      if(paragraphs.length!==8) stats.wrong++;
+      const top=paragraphs[0]?.getBoundingClientRect().top ?? 0;
+      stats.drift=Math.max(stats.drift,Math.abs(top-y));
+      const process=el.querySelector(".run-process:has(.trace-step)");
+      const rows=[...el.querySelectorAll("[data-message-id]")].map(e=>e.getAttribute("data-message-id")?.slice(0,6));
+      const sizes=[...process?.children??[]].map(e=>e.className+":"+e.getBoundingClientRect().height+"+"+getComputedStyle(e).marginTop);
+      const line=[top,el.scrollTop,process?.getBoundingClientRect().height,process?.querySelector(".trace-step")?.getBoundingClientRect().top,rows,sizes].join("/");
+      if(stats.changes.at(-1)!==line) stats.changes.push(line);
+      requestAnimationFrame(sample);
+    }
+    sample();
+    Object.assign(window,{endBody:()=>{active=false;return stats;}});
+  });
+  const release=await terminal.promise;
+  await page.waitForTimeout(1500);
+  release();
+  await expect(page.locator(".transcript")).toContainText("Reader finished");
+  await expect(page.locator(".live-message")).toHaveCount(0);
+  await expect(detail).toContainText("Reader detail");
+  await page.waitForTimeout(300);
+  const stats=await page.evaluate(()=>(window as unknown as {endBody:()=>Record<string,number>}).endBody());
+  console.log("body",stale,stats);
+  expect(stats.frames).toBeGreaterThan(5);
+  expect(stats.wrong).toBe(0);
+  expect(stats.drift).toBeLessThanOrEqual(1);
+  expect(served).toBe(stale);
+  expect(Math.abs(await y()-before)).toBeLessThanOrEqual(1);
+  const summary = page.locator(".run-process:has(.trace-step) > .process-toggle").first();
+  await summary.click();
+  await expect(step).toHaveCount(0);
+  await page.locator(".run-process > .process-toggle").last().click();
+  await expect(page.locator(".trace-metrics")).toContainText("首字延迟");
+});
+
+test("partial history keeps the selected live tool and its original output index", async ({page,request}) => {
+  const id=await workspace(request,"Partial history");
+  const runId=crypto.randomUUID(), createdAt=new Date().toISOString();
+  const steps=["one","two"].map(label=>({id:label,label,kind:"tool",status:"completed",hasDetail:true,durationMs:1,startedAt:createdAt}));
+  let saved=false;
+  const message={id:crypto.randomUUID(),conversationId:id,runId,createdAt,seq:1,role:"assistant",content:"Saved prefix",traceSteps:[{...steps[0],detail:"first"}],artifacts:[]};
+  await page.route("**/conversations/"+id+"/messages?*",route=>route.fulfill({json:{messages:saved?[message]:[]}}));
+  await page.route("**/runs/"+runId+"/trace?*",route=>route.fulfill({json:{detail:new URL(route.request().url()).searchParams.get("step")==="1"?"second":"first",next:null}}));
+  const ready=Promise.withResolvers<(type:string,payload?:object)=>void>();
+  await page.routeWebSocket(/\/ws\?/u,ws=>{
+    const url=new URL(ws.url());
+    let seq=Number(url.searchParams.get("lastSeq"));
+    ws.send(JSON.stringify({type:"journal",maxSeq:seq,journalGeneration:url.searchParams.get("journalGeneration")??"test"}));
+    ready.resolve((type,payload={})=>ws.send(JSON.stringify({event:{conversationId:id,runId,createdAt,type,payload,id:crypto.randomUUID(),seq:++seq}})));
+  });
+  await page.goto("/#chat/"+id);
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  const emit=await ready.promise;
+  emit("run_started");
+  for(const step of steps) emit("tool_call",{step});
+  await page.locator(".process-group").click();
+  await page.locator(".trace-step").last().click();
+  const output=page.locator(".trace-step-detail pre");
+  await expect(output).toHaveText("second");
+  saved=true;
+  emit("message_added");
+  await expect(page.locator(".transcript")).toContainText("Saved prefix");
+  await expect(page.locator(".trace-step")).toHaveCount(2);
+  await expect(output).toHaveText("second");
 });

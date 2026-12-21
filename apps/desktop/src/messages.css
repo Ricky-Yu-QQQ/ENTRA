@@ -683,7 +683,6 @@
 }
 .assistant-chat-message-focused .assistant-chat-bubble { outline: 1px solid var(--muted); }
 .delegation-details { margin: 4px auto; color: var(--text-secondary); font-size: 12px; }
-.delegation-details summary { cursor: pointer; text-align: center; }
 .assistant-chat-message > .avatar.tiny { width: var(--chat-avatar-size); height: var(--chat-avatar-size); }
 .assistant-chat-message-body { min-width: 0; max-width: var(--chat-bubble-max); }
 .assistant-chat-message header {
@@ -1542,7 +1541,6 @@ details[open].timeline-tasks > .timeline-link {
 .channel-approval .chat-approval { width: 100%; border: 0; padding: 8px 0 0; }
 
 .group-task .activity-line { max-width: 100%; }
-.group-task-summary { text-align: center; overflow-wrap: anywhere; font-size: 13px; }
 
 
 .usage-ring { flex: none; display: grid; place-items: center; width: 26px; height: 28px; padding: 0; color: var(--text-secondary); border: none; border-radius: 50%; background: transparent; }

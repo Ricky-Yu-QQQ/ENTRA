@@ -4,7 +4,7 @@ import { posix, relative, sep } from "node:path";
 import { SteerUnavailableError } from "@entra/providers";
 import { encodePromptData } from "@entra/cognition";
 import {
-  parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
+  CompleteResultSchema, parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
   type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -83,6 +83,7 @@ const terminalReplies = {
 const inboxLimit = 4;
 const userTaskUpdateKey = "user-task-update:";
 export type AssistantInboxItem = {
+  page?: { messageId:string; offset:number; total:number; unit:string; truncated:boolean; nextOffset:number|null; continuation:string };
   manual?: boolean; requestId: string; botId?:string; from: string; body: string; kind: "request" | "note" | "reply";
   artifactIds: string[]; messageId?: string;
 };
@@ -1295,6 +1296,14 @@ export class AssistantMessaging {
     const recipient = this.database.getAgent(request.recipientAgentId);
     const text = externalResult?.text ?? ((status === "COMPLETED" ? content?.trim() : undefined) || terminalReplies[status]);
     const ownWorkspace = sender.agentId === request.recipientAgentId && !!target && this.database.getThread(target.id)?.kind === "side";
+    // Legacy automatic results are read from taskOutcome by the original host.
+    // Falling through with an empty group would still publish the raw body.
+    if (ownWorkspace && this.database.sqlite.prepare(
+      "SELECT 1 FROM workspace_incoming WHERE task_id=? AND coalesce(json_extract(request,'$.manual'),0)=0"
+    ).get(sender.taskId)) {
+      this.database.updateAssistantMessage(request.id, {replyAttempt:attemptCount});
+      return;
+    }
     const groupId = request.targetTaskId ?? task.id;
     // An update runs as a separate execution. Only the last execution ends the shared task.
     const channelWorkspace = ownWorkspace && this.database.getThread(origin.id)?.kind === "channel";
@@ -1341,8 +1350,15 @@ export class AssistantMessaging {
     });
     if (privateReport && report !== undefined) {
       // Keep full results out of conversation snapshots and stream only the activity link to the UI.
+      const files = artifacts.map(({ id, name }) => ({ id, name }));
+      const original = messageId && this.database.getMessage(messageId);
+      // Keep the immutable answer separate from status and request previews.
+      const result = original && run && original.runId === run.id && original.conversationId === target.id &&
+        status === "COMPLETED" && group.length === 1
+        ? { request: request.body, ...CompleteResultSchema.parse({ messageId, runId: run.id, body: original.content, artifacts: files }) }
+        : { report, artifacts: files };
       this.database.sqlite.prepare("INSERT INTO workspace_inbox(message_id,wake_id,result) VALUES (?,?,?)")
-        .run(reply.id, reply.id, JSON.stringify({ report, artifacts: artifacts.map(({ id, name }) => ({ id, name })) }));
+        .run(reply.id, reply.id, JSON.stringify(result));
     }
     this.database.updateAssistantMessage(request.id, { replyMessageId: reply.id, replyAttempt: attemptCount, replyDeliveredRunId: null });
     if (ownWorkspace) this.publishMessage(append, target, {

@@ -2461,6 +2461,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       ]));
       expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { status: "RUNNING" } });
     }, { timeout: 5_000 }); // The source polls every 1.2 s, longer than the default wait.
+    // The fixture produces identical text for intake and worker runs.
+    // Compare IDs on either side of worker completion, not text alone.
+    const replies = async () => ((await api(linux, entryPath)).messages as Message[])
+      .filter(m => m.role === "assistant").map(m => m.id);
+    const beforeCompletion = await replies();
     worker.done.resolve();
     await vi.waitFor(async () => expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({
       task: { status: "COMPLETED", attemptCount: 1 },
@@ -2480,13 +2485,13 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(outgoingChat.messages.map(({ content }) => content)).toEqual(incomingChat.messages.map(({ content }) => content));
     expect(outgoingChat.focusMessageId).toBe(result.id);
     expect(incomingChat.focusMessageId).toBe(received.id);
-    await vi.waitFor(async () => {
-      expect(summaries).toHaveLength(1);
-      const history = await api(linux, entryPath);
-      expect(history.messages).toContainEqual(expect.objectContaining({
-        role: "assistant", runId: summaries[0], content: expect.stringContaining("fixture reply."),
-      }));
-    }, { timeout: 5_000 });
+    // Only the requesting host may receive the automatic workspace result.
+    // Polling task_status above already established completion and delivery.
+    const assertPrivate = async () => {
+      expect(await replies()).toEqual(beforeCompletion);
+      expect(summaries).toEqual([]);
+    };
+    await assertPrivate();
     const silent = await tool("send_to_agent", botEnvelope({ targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false }));
     expect(silent).toMatchObject({status:"delivered",delivered:true});
     const silentRun = await waitTurn(quiet);
@@ -2495,7 +2500,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     await vi.waitFor(async () => {
       expect(await tool("task_status", { taskId: silent.taskId })).toMatchObject({ task: { status: "COMPLETED" } });
     }, { timeout: 7_000 });
-    expect(summaries).toHaveLength(1);
+    expect(summaries).toEqual([]);
     expect((await api(mac, path)).messages.filter((m: Message) => m.assistantInteraction?.kind === "reply")).toHaveLength(1);
     expect(resumedInputs).toEqual([]);
     const botId=agents[0].id;

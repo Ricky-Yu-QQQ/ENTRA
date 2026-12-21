@@ -467,9 +467,13 @@ void main() {
           final view = find.byType(ProvidersView);
           expect(view, findsOneWidget);
           expect(find.text('Disabled (dormant)'), findsOneWidget);
-          expect(find.textContaining('L1 isolates'), findsOneWidget);
-          expect(find.textContaining('L2 adds'), findsOneWidget);
-          expect(find.textContaining('L3 uses'), findsOneWidget);
+          expect(find.text('Runtime permissions'), findsOneWidget);
+          expect(
+            find.text(
+              'Built-in runtimes use the daemon account’s CLI settings and sign-in.',
+            ),
+            findsOneWidget,
+          );
           client.status = const EdgeRelayStatus(
             enabled: true,
             status: 'connected',

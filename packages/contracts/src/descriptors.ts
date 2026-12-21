@@ -608,4 +608,121 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "updatedAt", type: "String" },
     ],
   },
+  {
+    name: "Turn",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "agentId", type: "String" },
+      { name: "conversationId", type: "String" },
+      { name: "source", type: "String" },
+      { name: "state", type: "String" },
+      { name: "priority", type: "String" },
+      { name: "attemptCount", type: "int" },
+      { name: "maxAttempts", type: "int" },
+      { name: "leaseOwner", type: "String", nullable: true },
+      { name: "leaseExpiresAt", type: "String", nullable: true },
+      { name: "createdAt", type: "String" },
+      { name: "finishedAt", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "ExecutionRun",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "turnId", type: "String" },
+      { name: "attempt", type: "int" },
+      { name: "providerId", type: "String" },
+      { name: "sessionId", type: "String", nullable: true },
+      { name: "startedAt", type: "String" },
+      { name: "finishedAt", type: "String", nullable: true },
+      { name: "state", type: "String" },
+      { name: "endReason", type: "String", nullable: true },
+    ],
+  },
+  {
+    name: "TurnInput",
+    fields: [
+      { name: "turnId", type: "String" },
+      { name: "eventId", type: "String" },
+      { name: "sourceKind", type: "String" },
+      { name: "sourceId", type: "String" },
+      { name: "ordinal", type: "int" },
+      { name: "generation", type: "int" },
+      { name: "scopeId", type: "String" },
+    ],
+  },
+  {
+    name: "AutomationRun",
+    fields: [
+      { name: "ruleId", type: "String" },
+      { name: "triggerId", type: "String" },
+      { name: "turnId", type: "String" },
+    ],
+  },
+  {
+    name: "BusinessTask",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "ownerAgentId", type: "String" },
+      { name: "originMessageId", type: "String", nullable: true },
+      { name: "originConversationId", type: "String", nullable: true },
+      { name: "workspaceId", type: "String", nullable: true },
+      { name: "revision", type: "int" },
+      { name: "status", type: "String" },
+      { name: "title", type: "String" },
+      { name: "description", type: "String" },
+    ],
+  },
+  {
+    name: "TaskTurn",
+    fields: [
+      { name: "taskId", type: "String" },
+      { name: "turnId", type: "String" },
+      { name: "role", type: "String" },
+      { name: "revision", type: "int" },
+    ],
+  },
+  {
+    name: "ExecutionEvent",
+    fields: [
+      { name: "type", type: "String" },
+      { name: "turn", type: "Turn" },
+      { name: "run", type: "ExecutionRun", nullable: true },
+    ],
+  },
+  {
+    name: "ExecutionCapabilities",
+    fields: [
+      { name: "version", type: "int" },
+      { name: "turns", type: "bool" },
+      { name: "completeResults", type: "bool" },
+      { name: "messageUnits", type: "int" },
+    ],
+  },
+  {
+    name: "ExecutionSnapshot",
+    fields: [
+      { name: "version", type: "int" },
+      { name: "turns", type: "List<Turn>" },
+      { name: "runs", type: "List<ExecutionRun>" },
+      { name: "tasks", type: "List<BusinessTask>" },
+      { name: "links", type: "List<TaskTurn>" },
+    ],
+  },
+  {
+    name: "ResultAttachment",
+    fields: [
+      { name: "id", type: "String" },
+      { name: "name", type: "String" },
+    ],
+  },
+  {
+    name: "CompleteResult",
+    fields: [
+      { name: "messageId", type: "String" },
+      { name: "runId", type: "String" },
+      { name: "body", type: "String" },
+      { name: "artifacts", type: "List<ResultAttachment>" },
+    ],
+  },
 ];

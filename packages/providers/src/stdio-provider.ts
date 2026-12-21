@@ -130,7 +130,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
   abstract prompt(sessionId: string, input: AgentInput): Promise<void>;
   abstract cancel(sessionId: string): Promise<void>;
 
-  protected abstract handshake(rpc: StdioRpc): Promise<ProviderCapabilities>;
+  protected abstract handshake(rpc: StdioRpc, config?: SessionConfig): Promise<ProviderCapabilities>;
   protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint):
     Promise<{ externalId: string; state: State; supportsDeferredSteer?: boolean; mcpServerNames?: readonly string[] }>;
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
@@ -261,7 +261,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
       else deadline.addEventListener("abort", expire, { once: true });
     }
     try {
-      const capabilities = await this.handshake(rpc);
+      const capabilities = await this.handshake(rpc, config);
       return { rpc, capabilities, cwd, home, executableSource };
     } catch (error) {
       await rpc.close();

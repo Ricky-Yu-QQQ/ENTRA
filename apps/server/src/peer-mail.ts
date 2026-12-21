@@ -533,10 +533,16 @@ export class PeerMail {
     this.stage(peer, action, id, payload);
     this.db.afterCommit(() => void this.queue(peer, action, id, payload));
   }
+  private paired(workspace: string, peer: string) {
+    const current = this.hosts.connectorDirectory();
+    return current.workspace === workspace && current.peers.some(p => p.id === peer);
+  }
   async forward(peer: string, id: string, input: { method: string; resource: string; admin: boolean }) {
     const { workspace } = this.stage(peer, "channel_write", id, input);
     try {
+      if (!this.paired(workspace, peer)) throw new ServiceError(403, "Pairing unavailable");
       const result = await this.hosts.relay(peer, input);
+      if (!this.paired(workspace, peer)) throw new ServiceError(503, "Unverified channel delivery");
       if (this.sql.isOpen)
         this.sql
           .prepare(
@@ -545,7 +551,7 @@ export class PeerMail {
           .run(workspace, peer, id);
       return result;
     } catch (e) {
-      const rejected = e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
+      const rejected = this.paired(workspace, peer) && e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
       if (this.sql.isOpen)
         this.sql
           .prepare(
@@ -559,7 +565,7 @@ export class PeerMail {
     const row = this.stage(peer, action, id, payload);
     const { workspace, serialized } = row;
     if (row.state === "delivered") return Promise.resolve("duplicate");
-    if (row.state === "rejected") return Promise.resolve("rejected");
+    if (row.state === "rejected" && action !== "result_ack" && action !== "channel_ack") return Promise.resolve("rejected");
     return this.sendStored(workspace, peer, action, id, serialized);
   }
   private sendStored(workspace: string, peer: string, action: OutboxAction, id: string, payload: string) {
@@ -584,12 +590,20 @@ export class PeerMail {
           else if (reply === "rejected" || reply === "cancelled") status = "rejected";
         }
       } catch (error) {
-        if (error instanceof ServiceError && [400, 403, 404, 409, 413].includes(error.statusCode)) status = "rejected";
+        // A receiver may still be recording its terminal state. Retry only
+        // the same acknowledgement, never the original business request.
+        const earlyAck = (action === "result_ack" || action === "channel_ack") &&
+          error instanceof ServiceError && error.statusCode === 409;
+        if (!earlyAck && error instanceof ServiceError && [400, 403, 404, 409, 413].includes(error.statusCode)) status = "rejected";
       }
       if (this.sql.isOpen) {
+        // A missing pairing is not a terminal receipt. Recheck after transport
+        // yields, including on retries after a daemon restart.
+        if (!this.paired(workspace, peer)) status = "unknown";
         this.sql
           .prepare(
-            `UPDATE mail_outbox SET state=?, attempts=attempts+1, retry=?+min(60000,500 << min(7,attempts))
+            `UPDATE mail_outbox SET state=CASE WHEN state='delivered' THEN state ELSE ? END,
+          attempts=attempts+1, retry=?+min(60000,500 << min(7,attempts))
           WHERE workspace=? AND peer=? AND action=? AND id=?`,
           )
           .run(status, this.now(), ...key);

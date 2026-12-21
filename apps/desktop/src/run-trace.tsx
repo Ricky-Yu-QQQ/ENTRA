@@ -81,9 +81,26 @@ function TraceMetricsList(p: { metrics: TraceMetrics }) {
 
 type Step = TraceStep & { hasDetail?: boolean; revision?: number };
 export type ReplyTrace = {
-  resource?: string; steps: Step[]; count?: number; durationMs?: number; metrics?: TraceMetrics | null;
+  resource?: string; start?: number; steps: Step[]; count?: number; durationMs?: number; metrics?: TraceMetrics | null;
 };
 type Page = { steps: Step[]; total: number };
+// Owned by a single chat and run. Only explicit reading choices survive handoff.
+export class TraceReading {
+  constructor(readonly runId: string) {}
+  key(step: Step) { return JSON.stringify([this.runId, step.id]); }
+  steps: Step[] = [];
+  groups = new Set<string>();
+  outputs = new Map<string, string>();
+  setGroup(items: Step[], open: boolean) {
+    for (const item of items) {
+      if (open) this.groups.add(item.id);
+      else {
+        this.groups.delete(item.id);
+        this.outputs.delete(item.id);
+      }
+    }
+  }
+}
 type Chunk = { detail: string; next: number | null };
 
 
@@ -139,7 +156,7 @@ function Retry(p: { error: string; retry(): void }) {
     <button type="button" onClick={() => p.retry()}>{t("重试", "Retry")}</button></div>;
 }
 
-function Output(p: { step: Step; url?: string }) {
+function Output(p: { reading?: TraceReading; step: Step; url?: string }) {
   const [offsets, setOffsets] = createSignal([0]);
   const offset = () => offsets().at(-1)!;
   const [revision, refresh] = createSignal(p.step.revision);
@@ -165,7 +182,13 @@ function Output(p: { step: Step; url?: string }) {
       return result;
     },
   );
-  const data = () => p.url ? chunk()?.data : { detail: p.step.detail, next: null };
+  const previous = p.reading?.outputs.get(p.step.id);
+  const data = () => p.url ? chunk()?.data ?? (chunk.loading && previous !== undefined && !offset()
+    ? { detail: previous, next: null } : undefined) : { detail: p.step.detail, next: null };
+  createEffect(() => {
+    const detail = data()?.detail;
+    if (detail != null && !offset()) p.reading?.outputs.set(p.step.id, detail);
+  });
   return <div class="trace-step-detail">
     <Show when={chunk()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
     <Show when={data()} fallback={<Show when={chunk.loading}>{t("正在加载…", "Loading…")}</Show>}>{value => <>
@@ -251,21 +274,24 @@ function keepLiveHeight(button: HTMLButtonElement, rolling: () => boolean) {
   });
 }
 
-function Stage(p: { group: Group; rolling: boolean; resource?: string; report(error: unknown): void }) {
-  const [open, setOpen] = createSignal(false);
+function Stage(p: { reading?: TraceReading; group: Group; start?: number; rolling: boolean; resource?: string; report(error: unknown): void }) {
+  const [open, setOpen] = createSignal(p.group.items.some(s => p.reading?.groups.has(s.id)));
+  createEffect(() => {
+    if (open() && p.rolling) p.reading?.setGroup(p.group.items, true);
+  });
   const items = () => p.group.items;
   const first = () => items()[0];
   const compact = () => operation(first()) === "compact";
   const available = () => !compact() || !!first().detail || !!first().hasDetail;
   const detailUrl = (step: Step, i: number) => p.resource && !step.detail
-    ? p.resource + "&step=" + (p.group.start + i) : undefined;
+    ? p.resource + "&step=" + ((p.start ?? 0) + p.group.start + i) : undefined;
   const status = () => items().find(s => s.status === "failed")?.status ??
     items().find(s => s.status !== "completed")?.status ?? "completed";
   return <Show when={items()[0].kind !== "commentary"} fallback={
     <div class="process-comment"><Markdown text={items()[0].detail ?? ""} report={p.report} /></div>
   }>
     <button ref={button => keepLiveHeight(button, () => p.rolling)} type="button" class="process-toggle" classList={{ "process-compact": compact(), "process-group": !compact() }}
-      disabled={!available()} aria-expanded={available() ? open() : undefined} data-status={status()} onClick={() => { setOpen(!open()); }}>
+      disabled={!available()} aria-expanded={available() ? open() : undefined} data-status={status()} onClick={() => { p.reading?.setGroup(items(), !open()); setOpen(!open()); }}>
       <OperationIcon step={items().find(step => step.status === "running") ?? (p.rolling ? items().at(-1)! : first())}
         parallel={items().filter(step => step.status === "running").length > 1} />
       <span>{groupLabel(items(), p.rolling)}</span>
@@ -274,22 +300,26 @@ function Stage(p: { group: Group; rolling: boolean; resource?: string; report(er
       <Show when={available()}><ChevronRight class="trace-chevron" size={14} /></Show>
     </button>
     <Show when={open() && available() && compact()}>
-      <Output step={first()} url={detailUrl(first(), 0)} />
+      <Output reading={p.reading} step={first()} url={detailUrl(first(), 0)} />
     </Show>
     <Show when={open() && !compact()}>
       <ol class="trace-timeline">
         <Index each={items()}>{(step, i) => {
-          const [expanded, setExpanded] = createSignal(false);
+          const [expanded, setExpanded] = createSignal(!!p.reading?.outputs.has(step().id));
           const available = () => !!step().detail || !!step().hasDetail;
           return <li data-status={step().status}>
-            <button type="button" class="trace-step" disabled={!available()} aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
+            <button type="button" class="trace-step" data-reading-step={p.reading?.key(step())} disabled={!available()} aria-expanded={expanded()} onClick={() => {
+              if (expanded()) p.reading?.outputs.delete(step().id);
+              else p.reading?.outputs.set(step().id, "");
+              setExpanded(!expanded());
+            }}>
               <OperationIcon step={step()} />
               <span class="trace-step-label">{toolLabel(step())}</span>
               <span class="trace-step-time" title={statusLabel(step().status)}>{step().status === "completed" ? elapsedLabel(step().durationMs) : statusLabel(step().status)}</span>
               <Show when={available()}><ChevronRight class="trace-chevron" size={14} /></Show>
             </button>
             <Show when={expanded() && available()}>
-              <Output step={step()} url={detailUrl(step(), i)} />
+              <Output reading={p.reading} step={step()} url={detailUrl(step(), i)} />
             </Show>
           </li>;
         }}</Index>
@@ -298,7 +328,7 @@ function Stage(p: { group: Group; rolling: boolean; resource?: string; report(er
   </Show>;
 }
 
-function ProcessBody(p: { reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
+function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
   const [result, { refetch }] = lazyRead(
     () => !p.live ? p.reply.resource : undefined,
     async (url, signal) => {
@@ -312,27 +342,36 @@ function ProcessBody(p: { reply: ReplyTrace; live?: boolean; report(error: unkno
       }
     },
   );
-  const stages = createMemo(() => groups(p.live || !p.reply.resource ? p.reply.steps : result()?.data ?? []));
+  const stages = createMemo(() => groups(p.live || !p.reply.resource ? p.reply.steps : result()?.data ?? p.reply.steps));
   return <>
-    <Show when={result.loading}>{t("正在加载…", "Loading…")}</Show>
-    <Show when={result()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
-    <Show when={!result.loading}>
-      <Index each={stages()}>{(group, i) => <Stage group={group()}
+    <Show when={result.loading && !stages().length}>{t("正在加载…", "Loading…")}</Show>
+    <Show when={!result.loading || stages().length}>
+      <Index each={stages()}>{(group, i) => <Stage reading={p.reading} start={p.reply.start} group={group()}
         rolling={!!p.live && i === stages().length - 1}
         resource={p.reply.resource} report={p.report} />}</Index>
     </Show>
-    <Show when={p.reply.metrics}>{m => <TraceMetricsList metrics={m()} />}</Show>
+    <Show when={result()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
   </>;
 }
 
-export function RunProcess(p: { reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
-  const [expanded, setExpanded] = createSignal(!!p.live);
+export function RunProcess(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
+  // A transferred open group keeps its live layout. Only a deliberate
+  // expansion of the saved process reveals the newly available metrics.
+  const [expanded, setExpanded] = createSignal(!!p.live || p.reply.steps.some(s => p.reading?.groups.has(s.id)));
+  const [openedHistory, setOpenedHistory] = createSignal(false);
   return <section class="run-process" aria-label={t("执行过程", "Execution process")}>
-      <button type="button" class="process-toggle" aria-expanded={expanded()} onClick={() => setExpanded(!expanded())}>
+      <button type="button" class="process-toggle" aria-expanded={expanded()} onClick={() => {
+        if (expanded()) p.reading?.setGroup(p.reply.steps, false);
+        else if (!p.live) setOpenedHistory(true);
+        setExpanded(!expanded());
+      }}>
         <Clock3 size={14} aria-hidden="true" />
         <span>{p.reply.durationMs !== undefined ? t("用时 ", "Took ") + elapsedLabel(p.reply.durationMs) : t("执行过程", "Execution process")}</span>
         <ChevronRight class="trace-chevron" size={14} />
       </button>
-    <Show when={expanded()}><ProcessBody {...p} /></Show>
+    <Show when={expanded()}>
+      <ProcessBody {...p} />
+      <Show when={openedHistory() && p.reply.metrics}>{m => <TraceMetricsList metrics={m()} />}</Show>
+    </Show>
   </section>;
 }

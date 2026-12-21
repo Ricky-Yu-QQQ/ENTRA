@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "trace-load", "usage-selection"].includes(values.case),
+assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "trace-load", "trace-reader", "usage-selection"].includes(values.case),
   "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
@@ -119,6 +119,16 @@ try {
     const { conversation: side } = await (await request(local, `conversations/${conversation.id}/side-threads`, { title: "Process workspace" })).json();
     await request(local, `conversations/${side.id}/prompt`, { content: "Fixture reply: 保留这条验收决定。" });
     await runScreen("trace-load", local, name, side.id);
+  }
+  if (!values.case || values.case === "trace-reader") {
+    const local = { url: await startFixture("server") };
+    const name = "Linux Reader Bot";
+    const { conversation } = await (await request(local, "agents", {
+      name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
+    })).json();
+    const { conversation: side } = await (await request(local, `conversations/${conversation.id}/side-threads`, { title: "Reader workspace" })).json();
+    await request(local, `conversations/${side.id}/prompt`, { content: "Fixture reply: Reader history\n\n" + "Earlier message.\n\n".repeat(36) });
+    await runScreen("trace-reader", local, name, side.id);
   }
   if (!values.case || values.case === "local-stream-scroll") {
     const local = { url: await startFixture("server") };

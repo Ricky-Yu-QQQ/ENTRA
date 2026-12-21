@@ -1,5 +1,6 @@
 import { createChatScroll } from "./chat-scroll";
-import { taskActivityLabel } from "./task-activity";
+import type { TaskActivity } from "./task-activity";
+import { TaskRow } from "./task-row";
 import { parseWorkspaceItemId, workspaceItemId, channelAudience, filterOpenRecipients, type AssistantInteraction, type Recipient } from "@entra/contracts";
 import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
@@ -16,7 +17,7 @@ import { api, ApiError } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
-import { ArrowUp, ChevronRight, ListChecks, Plus } from "./icons";
+import { ArrowUp, ChevronRight, Plus } from "./icons";
 import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
@@ -26,7 +27,7 @@ import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
 
 type ChannelRun = { conversationId: string; requestId: string; durationMs: number | null };
-type ChannelTaskActivity = Pick<AssistantInteraction, "workspaceActivity" | "channelSummary"> & {
+type ChannelTaskActivity = TaskActivity & {
   id: string; agentId: string; createdAt: string; taskId: string; taskTitle: string; workspaceId?: string;
 };
 type ChannelSnapshot = {
@@ -577,22 +578,16 @@ export function ChannelsPage(p: {
                     <For each={activities().get(message.id)}>{item =>
                       <article class="message-activity group-task">
                         <div class="activity-line">
-                          <button type="button" class="timeline-summary collaboration-link" data-hint={item.taskTitle}
-                            onClick={() => {
-                              location.hash = item.workspaceActivity === "started" && item.workspaceId
-                                ? "chat/" + enc(item.workspaceId) : "tasks/" + enc(item.taskId);
-                            }}>
+                          <TaskRow item={item} open={!room().replica && room().members.some(m=>m.agentId===item.agentId) ? () => {
+                            location.hash = item.workspaceActivity === "started" && item.workspaceId
+                              ? "chat/" + enc(item.workspaceId) : "tasks/" + enc(item.taskId);
+                          } : undefined} member={<>
                             <Avatar agent={agent(item.agentId) ?? {id:item.agentId}} state={p.w.avatarStateFor(item.agentId)} size="tiny" />
                             <span class="timeline-name member-name" style={{"--tag":memberColor(item.agentId)}}>
                               {memberName(item.agentId) ?? t("群成员","Member")}
                             </span>
-                            <ListChecks size={14} aria-hidden="true" />
-                            <span>{taskActivityLabel(item)}</span>
-                            <strong class="timeline-name timeline-task-name">{item.taskTitle}</strong>
-                            <ChevronRight size={14} aria-hidden="true" />
-                          </button>
+                          </>} />
                         </div>
-                        <Show when={item.channelSummary}><div class="group-task-summary">{item.channelSummary}</div></Show>
                       </article>
                     }</For>
                     <For each={room().approvalRefs?.filter(a => a.prompt === message.id && a.status !== "pending")}>{item =>

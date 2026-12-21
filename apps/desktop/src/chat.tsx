@@ -1,6 +1,6 @@
 import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
-import { taskActivityLabel } from "./task-activity";
+import { TaskRow } from "./task-row";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
@@ -11,11 +11,9 @@ import {
   CircleAlert,
   ChevronRight,
   ChevronDown,
-  ListChecks,
   LoaderCircle,
   Plus,
   Square,
-  Waypoints,
   WifiOff,
   X,
 } from "./icons";
@@ -31,7 +29,7 @@ import { continueOrderedList } from "./chat-editor";
 import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
-import { elapsedBetween, RunProcess, type ReplyTrace } from "./run-trace";
+import { elapsedBetween, RunProcess, TraceReading, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
 import type { Workspace } from "./workspace";
@@ -271,7 +269,7 @@ export function Chat(p: {
     const phase = execution() === "thinking" ? t("思考中", "Thinking") : t("执行中", "Working");
     return content ? phase + " · " + content : phase;
   });
-  const approvals = createMemo(() => Object.values(w.approvals()).filter((a) => a.conversationId === w.id()));
+  const approvals = createMemo(() => [...Object.values(w.approvals()).filter((a) => a.conversationId === w.id()), ...w.pendingExecutionApprovals()]);
   const approvalMessageIds = createMemo(() => new Set(w.messages().flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? [])));
   const messagesById = createMemo(() => new Map(w.messages().map((message) => [message.id, message])));
   const timeline = createMemo(() => {
@@ -333,7 +331,7 @@ export function Chat(p: {
       }}>
         <div class="message-line">
           <div class="message-content">
-            <div class="bubble streaming"><Markdown text={part().content} report={w.report} /></div>
+            <div class="bubble streaming"><Markdown streaming text={part().content} report={w.report} /></div>
           </div>
           <Show when={p.active && w.run()}>{(run) =>
             <MessageActions content={part().content} createdAt={part().createdAt} runId={run().id}
@@ -343,10 +341,41 @@ export function Chat(p: {
       </div>
     </>}</Show>;
   }
-  const processSteps = createMemo(() => workbench() ? w.run()?.steps : undefined);
+  // A run may persist several replies, each owning a consecutive slice of its trace.
+  const readings = createMemo(on(w.id, () => new Map<string, TraceReading>()));
+  function liveReading(id: string) {
+    const map = readings();
+    if (!map.has(id)) {
+      // A completed handoff no longer needs its preview once the next run starts.
+      map.clear();
+      map.set(id, new TraceReading(id));
+    }
+    return map.get(id)!;
+  }
+  const traceRanges = createMemo(() => {
+    const ends = new Map<string, number>(), starts = new Map<string, number>();
+    for (const m of w.messages()) {
+      if (m.role !== "assistant" || !m.runId) continue;
+      const start = ends.get(m.runId) ?? 0;
+      starts.set(m.id, start);
+      ends.set(m.runId, start + (w.traceRef(m.id)?.count || m.traceSteps?.length || 0));
+    }
+    return { starts, ends };
+  });
+  const processSteps = createMemo(() => {
+    const run = workbench() && w.run();
+    if (!run || !run.steps.length) return;
+    const reading = liveReading(run.id);
+    reading.steps = run.steps;
+    const start = traceRanges().ends.get(run.id);
+    return start ? run.steps.slice(start) : run.steps;
+  });
   function liveProcess() {
-    return <Show when={p.active && processSteps()?.length && w.run()?.id} keyed>{id =>
-      <RunProcess live reply={{ steps: processSteps() ?? [], resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+    return <Show when={p.active && !!processSteps()?.length && w.run()?.id} keyed>{id =>
+      <Show when={processSteps()?.[0]?.id} keyed>{_first =>
+        <RunProcess live reading={liveReading(id)} reply={{ steps: processSteps() ?? [], start: traceRanges().ends.get(id),
+          resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+      }</Show>
     }</Show>;
   }
 
@@ -373,8 +402,11 @@ export function Chat(p: {
   }
   function savedTrace(message: Message): ReplyTrace {
     const ref = w.traceRef(message.id);
+    const reading = message.runId && readings().get(message.runId);
+    const start = traceRanges().starts.get(message.id) ?? 0;
+    const preview = ref && reading && reading.groups.size ? reading.steps.slice(start, start + ref.count) : undefined;
     return {
-      count: ref?.count, steps: message.traceSteps ?? [], ...replyTiming().get(message.id),
+      count: ref?.count, steps: preview ?? message.traceSteps ?? [], ...replyTiming().get(message.id),
       resource: ref && `conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/trace?version=${ref.version}`,
     };
   }
@@ -597,8 +629,8 @@ export function Chat(p: {
         on:click={(event) => {
           // Pause bottom following before Solid's delegated click opens a row.
           // Its placeholder and lazy output can resize the feed on separate frames.
-          if (!(event.target instanceof Element && event.target.closest(".run-process button"))) return;
-          if (scroll.scrollHeight > scroll.clientHeight) scrolling.holdOffset();
+          const button = event.target instanceof Element && event.target.closest<HTMLElement>(".run-process button");
+          if (button && scroll.scrollHeight > scroll.clientHeight) scrolling.holdOffset(button);
         }}
       >
         <div ref={feed} class="feed" data-workbench={workbench() || undefined}>
@@ -653,7 +685,6 @@ export function Chat(p: {
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const own = () => peer()?.peerAgentId === w.agent()?.id;
-                const linkedName = () => peer()?.workspaceTitle ?? w.chats().find(({ id }) => id === linkedThread())?.title;
                 const peerIdentity = (interaction: AssistantInteraction) => <>
                   <Avatar agent={w.agents().find(({ id }) => id === interaction.peerAgentId) ?? { id: interaction.peerAgentId }} size="tiny" />
                   <span class="timeline-name" data-hint={interaction.peerName}>{interaction.peerName}</span>
@@ -779,7 +810,8 @@ export function Chat(p: {
                     </article>
                   </>
                 );
-                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string, linkOnly = false) => (
+                const [expanded,setExpanded]=createSignal(false);
+                const activity = (label: JSX.Element, open: (trigger: HTMLButtonElement) => void, title?: string, linkOnly = false, details?: () => JSX.Element) => (
                   <>
                     <Show when={!linkOnly && isUnread()}>
                       <UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} />
@@ -791,15 +823,19 @@ export function Chat(p: {
                           {label}
                           <ChevronRight size={14} aria-hidden="true" />
                         </button>
+                        <Show when={details && delegationFor(peer()?.workspaceDelegationId)}>
+                          <button type="button" class="timeline-summary" aria-expanded={expanded()} onClick={()=>setExpanded(v=>!v)}>{t("消息详情","Message details")}</button>
+                        </Show>
                         <Show when={!linkOnly}>{actions()}</Show>
                       </div>
+                      <Show when={expanded()}>{details?.()}</Show>
                     </article>
                   </>
                 );
                 return <>
                   {dateDivider(i, createdAt())}
                   <Show when={p.active && workbench() && m.role === "assistant" && (w.traceRef(m.id)?.count || m.traceSteps?.length)}>
-                    <RunProcess reply={savedTrace(m)} report={w.report} />
+                    <RunProcess reading={m.runId ? readings().get(m.runId) : undefined} reply={savedTrace(m)} report={w.report} />
                   </Show>
                   <Show when={peer()} fallback={
                     <>
@@ -845,13 +881,9 @@ export function Chat(p: {
                             : t("已发消息给", "Message sent to")}</span>
                           {peerIdentity(interaction())}
                         </>, (trigger) => setAssistantChat({ conversationId: m.conversationId, messageId: m.id,
-                          trigger }), t("查看 Bot 私聊", "View bot chat"))}
-                        <Show when={interaction().kind === "sent" && delegationFor(interaction().workspaceDelegationId)}>{(task) =>
-                          <details class="delegation-details">
-                            <summary>{t("委派任务", "Delegated task")}</summary>
-                            <DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} />
-                          </details>
-                        }</Show>
+                          trigger }), t("查看 Bot 私聊", "View bot chat"), false,
+                          interaction().kind === "sent" ? () =>
+                            <Show when={delegationFor(interaction().workspaceDelegationId)}>{task => <div class="delegation-details"><DelegationCard entry={task()} w={w} updated={() => void refreshDelegations()} /></div>}</Show> : undefined)}
                         <Show when={w.threadFor(w.id())?.kind === "side" && interaction().kind !== "sent"}>
                           {row(body, undefined, "reply")}
                         </Show>
@@ -862,13 +894,15 @@ export function Chat(p: {
                         {row(body, undefined, "origin")}
                       </Match>
                       <Match when={linkedThread() && interaction().kind === "reply" && !interaction().taskId && w.threadFor(w.id())?.kind === "side"}>
-                        <Show when={interaction().workspaceActivity === "completed" && interaction().workspaceDelivery}>
-                          {activity(<span>{t("执行结果", "Execution result")}</span>, openLinkedMessage)}
+                        {/* A workspace result is not evidence of business closure. Nonempty
+                            replies already link to the parent through MessageActions. */}
+                        <Show when={interaction().workspaceActivity === "completed" && !body() && interaction().workspaceDelivery}>
+                          {activity(<span>{t("查看主聊天", "View main chat")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={interaction().workspaceActivity !== "completed"}>
                           {activity(<span>{interaction().workspaceActivity === "progress"
-                            ? interaction().workspaceStage ? t("阶段完成", "Stage finished") : t("上报任务进度", "Task progress sent")
-                            : t("已回复主聊天", "Replied to the main chat")}</span>, openLinkedMessage)}
+                            ? t("上报任务进度", "Task progress sent")
+                            : interaction().workspaceDelivery === "reported" ? t("已回复主聊天", "Replied to the main chat") : t("查看主聊天", "View main chat")}</span>, openLinkedMessage)}
                         </Show>
                         <Show when={body() && (interaction().workspaceActivity !== "progress" ||
                           interaction().taskNeedsUserInput || interaction().traceRunId || m.artifacts.length)}>
@@ -876,11 +910,11 @@ export function Chat(p: {
                         </Show>
                       </Match>
                       <Match when={interaction().taskId}>{(id) =>
-                        activity(<>
-                          <ListChecks size={14} aria-hidden="true" />
-                          <span>{interaction().workspaceStage ? t("阶段完成", "Stage finished") : taskActivityLabel(interaction())}</span>
-                          <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
-                        </>, () => {
+                        <>
+                        <Show when={isUnread()}><UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} /></Show>
+                        <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={peer()?.kind}>
+                          <div class="activity-line">
+                          <TaskRow item={interaction()} open={() => {
                           if (!workbench() && interaction().workspaceActivity === "completed" && linkedThread() && linkedThread() !== w.id() && interaction().peerMessageId)
                             return openLinkedMessage();
                           if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
@@ -888,15 +922,13 @@ export function Chat(p: {
                             return w.report(new Error(t("找不到派发消息对应的工作台", "Dispatch workspace unavailable")));
                           }
                           openLinkedMessage();
-                        }, interaction().taskTitle)
+                        }} />
+                        {actions()}
+                        </div></article>
+                        </>
                       }</Match>
                       <Match when={linkedThread()}>
-                        {activity(<>
-                          <Waypoints size={14} aria-hidden="true" />
-                          <span>{interaction().kind === "sent" ? t("已给工作台发消息", "Message sent to workspace")
-                            : t("收到工作台回复", "Workspace reply received")}</span>
-                          <span class="timeline-name" data-hint={linkedName()}>{linkedName()}</span>
-                        </>, openLinkedMessage)}
+                        {row(body)}
                       </Match>
                     </Switch>
                   )}</Show>
@@ -909,6 +941,10 @@ export function Chat(p: {
                       </button>
                     )}
                   </Show>
+                  <For each={w.taskRows(m.id)}>{item =>
+                    <TaskRow item={{ taskTitle: item.taskTitle, resultReceived: item.stage === "received",
+                      taskStatus: item.stage === "delivered" ? "COMPLETED" : item.stage === "failed" ? "FAILED" : undefined }} />
+                  }</For>
                   <Show when={annotations().tasks.get(m.id)}>
                     {(tasks) => (
                       <Show when={tasks().length > 1} fallback={taskLink(tasks()[0])}>

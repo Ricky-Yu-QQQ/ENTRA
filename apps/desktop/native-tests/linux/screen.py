@@ -525,6 +525,9 @@ def trace_load(desktop, bot, conversation_id):
             if index == 0:
                 desktop.frame().image.save(desktop.output / (phase + ".png"))
             if phase == "stream" and index == 19:
+                # This case checks explicit collapse. trace-reader covers an open handoff.
+                desktop.click(trigger)
+                desktop.wait_for("user collapsed group", lambda: not live_step_visible())
                 assert prompt(content="Finish", allowFollowUp=True)["delivery"] == "steered"
                 desktop.wait_for("completed turn", finished, timeout=20)
                 desktop.wait_for("process collapsed", lambda: not live_group() and process_button())
@@ -538,6 +541,56 @@ def trace_load(desktop, bot, conversation_id):
     desktop.click(editor)
     command("xdotool", "type", "--clearmodifiers", "responsive")
     desktop.wait_for("editor accepts typing", lambda: "responsive" in read_text(editor))
+
+
+def trace_reader(desktop, bot, conversation_id):
+    chat = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/conversations/{conversation_id}"
+
+    def prompt(content):
+        body = json.dumps({"content": content, "allowFollowUp": True}).encode()
+        with urlopen(Request(chat + "/prompt", body, {"Content-Type": "application/json"}), timeout=5) as res:
+            return json.load(res)
+
+    def saved(text):
+        with urlopen(chat + "/messages", timeout=3) as res:
+            return any(row["role"] == "assistant" and text in row["content"] for row in json.load(res)["messages"])
+
+    def selected():
+        return next((node for node in descendants(desktop.window)
+                     if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                     and (node.get_name() or "").startswith("Reader A")
+                     and "Reader B" not in node.get_name() and has_state(node, Atspi.StateType.EXPANDED)), None)
+
+    desktop.wait_for("seeded reader", lambda: saved("Reader history"))
+    desktop.click(desktop.control(bot))
+    desktop.click(desktop.control("会话列表"))
+    desktop.click(desktop.wait_for("reader workspace tab", lambda: next((node for node in descendants(desktop.window)
+                       if node.get_name() == "Reader workspace" and visible(node)), None)))
+    desktop.control("消息", Atspi.Role.ENTRY)
+    prompt("Fixture trace reader")
+    group = desktop.control("Reader B", exact=False)
+    desktop.click(group)
+    desktop.click(desktop.control("Reader A", exact=False))
+    desktop.wait_for("live output", selected)
+    bounds = desktop.bounds
+    command("xdotool", "mousemove", str(bounds.x + bounds.width * 2 // 3), str(bounds.y + bounds.height // 2))
+    y = Rect.from_accessible(selected()).y
+    command("xdotool", "click", "4")
+    positions = [y]
+    until = time.monotonic() + 0.8
+    while time.monotonic() < until:
+        positions.append(Rect.from_accessible(desktop.wait_for("reader step", selected)).y)
+        time.sleep(0.02)
+    print("Upward wheel anchor samples", positions, flush=True)
+    assert max(positions) > y and all(b >= a - 1 for a, b in zip(positions, positions[1:])), positions
+    assert prompt("Finish").get("delivery") == "steered"
+    desktop.wait_for("reader committed", lambda: saved("Reader finished"))
+    desktop.control("发送")
+    desktop.wait_for("saved detail", lambda: any(visible(node) and "Reader detail" in
+                     (node.get_name() or read_text(node)) for node in descendants(desktop.window)))
+    after = Rect.from_accessible(desktop.wait_for("same tool expanded", selected)).y
+    assert abs(after - positions[-1]) <= 1, (positions[-1], after)
+    desktop.frame().image.save(desktop.output / "saved-reader.png")
 
 
 def local_stream_scroll(desktop, bot, conversation_id, channel_id):
@@ -635,7 +688,7 @@ def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
 def main():
     case, binary, directory, *args = sys.argv[1:]
     test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
-            "trace-load": trace_load, "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
+            "trace-load": trace_load, "trace-reader": trace_reader, "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
     output = Path(directory)
     Gdk.init([])
     Atspi.init()

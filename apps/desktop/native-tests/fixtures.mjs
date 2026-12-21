@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -50,6 +51,38 @@ async function stageDaemon(checkout, target) {
   });
 }
 
+export function candidateAssets(html) {
+  const assets = [...html.matchAll(/(?:src|href)="\/(assets\/[\w-]+\.(?:js|css))"/g)].map(m => m[1]);
+  assert.ok(assets.some(name => name.startsWith("assets/index-") && name.endsWith(".js")), "Missing candidate entry");
+  return assets;
+}
+
+export function verifyAssets(expected, loaded) {
+  assert.deepEqual([...loaded].sort(), [...expected].sort(), "Candidate asset mismatch");
+}
+
+export function verifyNativeState(actual, port) {
+  assert.deepEqual(actual, { native: true, visible: true, focused: true, port });
+}
+
+export async function verifyCandidateWindow(win, host) {
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS !== "1") return;
+  assert.equal((await host.api("health")).execution, 2);
+  const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
+  const actual = await waitFor("candidate entry loaded", () => win.evaluate(() => {
+    const paths = [...document.querySelectorAll('script[src],link[rel="stylesheet"]')]
+      .map(el => new URL(el.src || el.href).pathname.slice(1))
+      .filter(path => path.startsWith("assets/"));
+    return document.readyState === "complete" && paths.length ? paths : null;
+  }));
+  verifyAssets(expected, actual);
+  if (win.nativeState) {
+    const state = await waitFor("focused native bridge", () => win.nativeState());
+    verifyNativeState(state, host.port);
+    console.log("Verified native candidate", expected, state.visible, state.focused);
+  }
+}
+
 export async function prepare(root) {
   assert.equal(process.platform, "darwin", "The suite requires a macOS WindowServer session");
   assert.match(process.version, /^v24\./, "The bundled daemon requires Node 24");
@@ -61,9 +94,20 @@ export async function prepare(root) {
     run(process.env.CARGO || join(homedir(), ".cargo/bin/cargo"), ["build", "--locked", "--manifest-path", manifest,
       "--features", "tauri/custom-protocol,native-ui-tests"], { env: { ...process.env, TAURI_CONFIG: buildConfig } });
   }
-  assert.ok((await readFile(binary)).includes("ENTRA_NATIVE_UI "),
+  const executable = await readFile(binary);
+  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") {
+    const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
+    if (executable.includes("assets/index-")) verifyAssets(expected, expected.filter(asset => executable.includes(asset)));
+  }
+  assert.ok(executable.includes("ENTRA_NATIVE_UI "),
     "The executable must contain the opt-in native test driver");
 
+  if (process.env.ENTRA_NATIVE_CURRENT_ONLY === "1") {
+    assert.equal(process.env.ENTRA_NATIVE_EXECUTION_TESTS, "1");
+    const bundled = join(root, "bundled");
+    await stageDaemon(repository, bundled);
+    return {binary, bundled, version};
+  }
   const legacyCheckout = join(root, "v1.1.0-source");
   await mkdir(legacyCheckout);
   const archive = execFileSync("git", ["archive", legacyRevision, "package.json", "package-lock.json", "tsconfig.base.json", "apps/desktop", "apps/server", "packages"], {
@@ -91,8 +135,8 @@ async function bundleFor(fixture, parent) {
   const executable = join(contents, "MacOS/entra-desktop");
   await mkdir(join(contents, "MacOS"), { recursive: true });
   await mkdir(resources);
-  await cp(fixture.bundled, join(resources, "daemon"), { recursive: true });
-  await copyFile(fixture.binary, executable);
+  await cp(fixture.bundled, join(resources, "daemon"), { recursive: true, mode: constants.COPYFILE_FICLONE });
+  await copyFile(fixture.binary, executable, constants.COPYFILE_FICLONE);
   await writeFile(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -109,24 +153,35 @@ async function bundleFor(fixture, parent) {
   return executable;
 }
 
-export async function workspace(fixture, directory, name, { codex = false } = {}) {
+export async function workspace(fixture, directory, name, { codex = false, execution = false } = {}) {
   await mkdir(directory);
   const data = join(directory, "workspace");
   await mkdir(data);
+  if (execution) {
+    run(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { candidate } from "./packages/core/test/turn-runtime-fixture.ts";
+      const db = candidate(process.argv[1]);
+      db.exec("DELETE FROM conversations WHERE id!='main'");
+      db.close();
+    `, join(data, "execution.sqlite")]);
+  }
   const bin = join(directory, "bin");
   await mkdir(bin);
   const codexHome = join(directory, "codex");
   if (codex) {
     const runner = await readFile(join(repository, "apps/server/test/fixtures/runner-device-login.cjs"), "utf8");
     await mkdir(codexHome);
-    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${runner}`, { mode: 0o700 });
+    const identity = execution ? "const fixtureExecutionRoot = " + JSON.stringify(await realpath(data)) + ";\n" : "";
+    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${identity}${runner}`, { mode: 0o700 });
     await writeFile(join(codexHome, "auth.json"), '{"fixture":true}', { mode: 0o600 });
   }
   const port = await privatePort();
   const url = `http://127.0.0.1:${port}`;
   const env = {
-    PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
+    HOME: directory, PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
     CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
+    ...(execution ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
+    ...(execution && codex ? { ENTRA_EXECUTION_CODEX: join(bin, "codex") } : {}),
     ENTRA_SIMULATED_PROVIDERS: codex ? "0" : "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
     ENTRA_DESKTOP_PORT: String(port), ENTRA_NATIVE_UI_TESTS: "1", HOST: "127.0.0.1", PORT: String(port),
     ...(process.env.LLVM_PROFILE_FILE ? { LLVM_PROFILE_FILE: resolve(process.env.LLVM_PROFILE_FILE) } : {}),
@@ -152,7 +207,16 @@ export async function workspace(fixture, directory, name, { codex = false } = {}
       method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
     });
     assert.ok(response.ok, `${method} ${path} returned HTTP ${response.status}`);
-    if (response.status !== 204) return response.json();
+    if (response.status === 204) return;
+    const result = await response.json();
+    if (execution && codex && method === "POST" && (path === "agents" || path.endsWith("/side-threads"))) {
+      const { agentId, id } = result.conversation;
+      for (const key of [agentId, id]) assert.match(key, /^[0-9a-f-]{36}$/);
+      const isolated = join(data, "bots", agentId, id, "home");
+      await mkdir(isolated, { recursive: true, mode: 0o700 });
+      await writeFile(join(isolated, "auth.json"), '{"fixture":true}', { mode: 0o600, flag: "wx" });
+    }
+    return result;
   }
 
   async function marker() {

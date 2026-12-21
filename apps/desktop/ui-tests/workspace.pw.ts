@@ -754,7 +754,7 @@ test("imports an invitation and keeps peer chats working after the first host st
       await expect(exchange.getByText("Run Linux regression with approval", { exact: true })).toBeVisible();
       await expect(exchange.locator(".workspace-delegation")).toHaveCount(0);
       await left.tab.getByRole("button", { name: "关闭聊天" }).click();
-      await left.tab.locator(".delegation-details summary").click();
+      await left.tab.locator(".message-activity").getByRole("button", { name: "消息详情" }).click();
       const card = left.tab.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       await read(left.tab, "批准").click();
@@ -821,7 +821,7 @@ test("imports an invitation and keeps peer chats working after the first host st
         await seedDelegation(right.context.request, linux, "Mac 开发 Bot", "Queue a review on the offline Mac");
         await right.tab.getByRole("button", { name: /等待发送给.*Mac 开发 Bot/u }).click();
         await right.tab.getByRole("button", { name: "关闭聊天" }).click();
-        await right.tab.locator(".delegation-details summary").last().click();
+        await right.tab.locator(".message-activity").getByRole("button", { name: "消息详情" }).last().click();
         const queued = right.tab.locator(".workspace-delegation").last();
         await expect(queued.getByRole("status")).toContainText(/等待送达.*主机离线/u);
         await queued.getByRole("button", { name: "取消任务" }).click();
@@ -1401,7 +1401,7 @@ test("waits for the target host memory preview before offering delegation approv
     });
     await owner.tab.goto(mac.url + "/#chat/" + mac.conversationId);
     await seedDelegation(owner.context.request, mac, "Linux 测试 Bot", "Request approval for the delegated fixture");
-    await owner.tab.locator(".delegation-details summary").click();
+    await owner.tab.locator(".message-activity").getByRole("button", { name: "消息详情" }).click();
     const card = owner.tab.locator(".workspace-delegation .chat-approval");
     const approve = card.getByRole("button", { name: "批准", exact: true });
     await expect(card.getByRole("status")).toContainText("无法读取待遗忘的记忆");
@@ -1585,7 +1585,10 @@ test("retries a failed follow-up and restarts a cancelled task from the two-Bot 
       await expect(exchange).toContainText(brief);
       await expect(exchange.locator(".workspace-delegation")).toHaveCount(0);
       await tab.getByRole("button", { name: "关闭聊天" }).click();
-      await tab.locator(".delegation-details summary").click();
+      await expect(tab.locator(".transcript summary").filter({ hasText: "委派任务" })).toHaveCount(0);
+      const details = tab.locator(".message-activity").filter({ hasText: "已发消息给" }).getByRole("button", { name: "消息详情" });
+      await details.press("Enter");
+      await expect(details).toHaveAttribute("aria-expanded", "true");
       const card = tab.locator(".workspace-delegation");
       await expect(card.getByRole("status")).toContainText("等待审批");
       const peerEvents = (url: URL) => /^\/api\/workspace\/hosts\/[^/]+\/events$/u.test(url.pathname);

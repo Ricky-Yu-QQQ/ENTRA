@@ -108,8 +108,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     super(options, "codex", ["app-server"]);
   }
 
-  protected override async handshake(rpc: StdioRpc): Promise<ProviderCapabilities> {
-    const info = record(await rpc.request("initialize", { clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" } }));
+  protected override async handshake(rpc: StdioRpc, config?: SessionConfig): Promise<ProviderCapabilities> {
+    const info = record(await rpc.request("initialize", {
+      clientInfo: { name: "entra", title: "ENTRA", version: "1.0.0" },
+      // The granular approval policy requires explicit protocol negotiation.
+      ...(config?.executionMcpApprovals?.length && { capabilities: { experimentalApi: true } }),
+    }));
     const version = asString(info.userAgent)?.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?/u)?.[0];
     if (version) this.versions.set(rpc, version);
     rpc.notify("initialized");
@@ -236,13 +240,29 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const supportsDeferredSteer = !!config.deferSteer &&
       steerEnabled("codex-app-server", "deferred", this.versions.get(rpc));
     const mode = config.permissionMode;
+    if (config.executionMcpApprovals && !(mode === "read-only" && config.disableRuntimeConnectors &&
+      config.askRuntimeConnectors && config.mcpServers?.length === 1 && config.mcpServers[0].name === "entra" &&
+      "type" in config.mcpServers[0] && config.mcpServers[0].type === "http" && !config.mcpServers[0].approvalHandledTools &&
+      !config.mcpServers[0].currentChannelReply)) throw Error("Invalid execution MCP approval scope");
+    if (config.firstReply && (externalId !== undefined || fork || !config.executionMcpApprovals?.includes("send_to_user")))
+      throw Error("First reply requires a new private execution thread");
     const sandbox = mode === "read-only" ? "read-only"
       : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";
     const params = {
       cwd,
       model: config.modelName ?? undefined,
       developerInstructions: instructions || undefined,
-      approvalPolicy: mode === "full" || mode === "read-only" ? "never" : config.approvalPolicy ?? "on-request",
+      ...(config.firstReply && { dynamicTools: [{
+        type: "function", name: "acknowledge_request",
+        description: "Give the current user a single first reply describing the work and next step. No other recipient or action.",
+        inputSchema: {
+          type: "object", additionalProperties: false, required: ["scope", "nextStep"],
+          properties: { scope: { type: "string" }, nextStep: { type: "string" } },
+        },
+      }] }),
+      approvalPolicy: config.executionMcpApprovals?.length ? { granular: {
+        mcp_elicitations: true, rules: false, sandbox_approval: false, request_permissions: false, skill_approval: false,
+      } } : mode === "full" || mode === "read-only" ? "never" : config.approvalPolicy ?? "on-request",
       config: {
         project_doc_max_bytes: 0,
         // Keep app-tool approval independent of shell and file permissions.
@@ -419,6 +439,20 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
   }
 
   protected override onRequest(session: CodexSession, id: RequestId, method: string, params: RpcRecord): void {
+    if (method === "item/tool/call" && session.config.firstReply) {
+      const run = session.run;
+      let accepted = false;
+      if (run?.turnId && !run.interrupting && params.threadId === session.handle.externalSessionId &&
+          params.turnId === run.turnId && params.tool === "acknowledge_request" && params.namespace == null) {
+        try { accepted = session.config.firstReply(run.id, params.arguments); }
+        catch { /* A failed or uncertain write is never an acceptance. */ }
+      }
+      session.rpc.reply(id, {
+        success: accepted,
+        contentItems: [{ type: "inputText", text: accepted ? "accepted" : "not accepted; stop work" }],
+      });
+      return;
+    }
     const command = method === "item/commandExecution/requestApproval";
     const file = method === "item/fileChange/requestApproval";
     const permissions = method === "item/permissions/requestApproval";
@@ -486,6 +520,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         (schema.required === undefined || (Array.isArray(schema.required) && !schema.required.length)) &&
         (schema.additionalProperties === undefined || typeof schema.additionalProperties === "boolean") &&
         Object.keys(schema).every(key => ["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(key));
+    const allowed = session.config.executionMcpApprovals;
+    if (allowed && elicitation && (!confirmationOnly || mcpServerName !== "entra" || !mcpTool || !allowed.includes(mcpTool))) {
+      session.rpc.reply(id, response("rejected"));
+      return;
+    }
     const channelReply = meta.tool_params === undefined
       ? typeof params.itemId === "string" && run.channelReplies.has(params.itemId)
       : isCurrentChannelReply(meta.tool_params);

@@ -274,15 +274,97 @@ it("rejects one target independently and wakes its sender once, without reassign
   expect(mail.status().find((s) => s.target === target)?.received).toBe(0);
 });
 
-it("persists a result acknowledgement with the result and replays only the acknowledgement", async () => {
+it.each([504,409])("persists a result acknowledgement after %i and replays only the acknowledgement", async code => {
   let mail = open();
-  route.mockRejectedValueOnce(new ServiceError(504, "ack lost")).mockResolvedValue(true);
-  db.transaction(() => mail.commitAck(host, "result_ack", prompt, { id: prompt }));
+  route
+    .mockRejectedValueOnce(new ServiceError(code, "ack not confirmed"))
+    .mockResolvedValue(true);
+  db.transaction(() =>
+    mail.commitAck(host, "result_ack", prompt, { id: prompt }),
+  );
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("unknown"));
   db.close();
+  expect(() => new EntraDatabase(path, { execution: true })).toThrow(/legacy/);
   mail = open();
   time = 5000;
   mail.tick();
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
-  expect(route.mock.calls.map((c) => c[2].kind)).toEqual(["result_ack", "result_ack"]);
+  expect(route.mock.calls.map((c) => c[2].kind)).toEqual([
+    "result_ack",
+    "result_ack",
+  ]);
+  db.close();
+  db = new EntraDatabase(path, { execution: true });
+  expect(db.sqlite.prepare("PRAGMA user_version").get()?.user_version).toBe(40);
+});
+
+it("does not reopen a confirmed channel write when its background retry loses the response", async () => {
+  const mail = open();
+  const first = Promise.withResolvers<unknown>();
+  const retry = Promise.withResolvers<unknown>();
+  const relay = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(retry.promise);
+  Object.assign(node, { relay });
+  const original = mail.forward(host, prompt, {
+    method: "POST",
+    resource: "channel",
+    admin: false,
+  });
+  time = 6000;
+  mail.tick();
+  expect(relay).toHaveBeenCalledTimes(2);
+  first.resolve(true);
+  await original;
+  expect(mail.outbox()[0].state).toBe("delivered");
+  retry.reject(new Error("lost"));
+  await vi.waitFor(() => expect(mail.outbox()[0].attempts).toBe(1));
+  expect(mail.outbox()[0].state).toBe("delivered");
+});
+
+it.each(["result_ack","channel_ack","bot_note","bot_reply"] as const)("keeps %s pending across revocation before a late reply and restart",async action=>{
+  let mail=open();
+  const reply=Promise.withResolvers<boolean>();
+  route.mockReturnValueOnce(reply.promise).mockResolvedValue(true);
+  const delivery=mail.queue(host,action,prompt,{id:prompt});
+  active=false;
+  reply.resolve(true);
+  expect(await delivery).toBe("pending");
+  db.close();
+  expect(()=>new EntraDatabase(path,{execution:true})).toThrow(/legacy/);
+  mail=open();
+  time=5000;
+  mail.tick();
+  expect(route).toHaveBeenCalledTimes(1);
+  expect(mail.outbox()[0].state).toBe("unknown");
+  await Promise.resolve(); // settle the revoked tick before starting the next timer interval
+  active=true;
+  time=10000;
+  mail.tick();
+  await vi.waitFor(()=>expect(mail.outbox()[0].state).toBe("delivered"));
+  expect(route.mock.calls[1]).toEqual(route.mock.calls[0]);
+});
+
+it("does not confirm an old channel write across lost authorization", async () => {
+  const mail = open();
+  const reply = Promise.withResolvers<boolean>();
+  const relay = vi.fn().mockReturnValueOnce(reply.promise).mockResolvedValue(true);
+  Object.assign(node, { relay });
+  const input = { method: "POST", resource: "channel", admin: false };
+  const delivery = mail.forward(host, prompt, input);
+  active = false;
+  reply.resolve(true);
+  await expect(delivery).rejects.toThrow();
+  expect(mail.outbox()[0].state).toBe("unknown");
+  time = 6000;
+  mail.tick();
+  await Promise.resolve();
+  expect(mail.outbox()[0].state).toBe("unknown");
+  expect(relay).toHaveBeenCalledTimes(1);
+  active = true;
+  time = 12000;
+  mail.tick();
+  await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
+  expect(relay.mock.calls[1]).toEqual(relay.mock.calls[0]);
 });

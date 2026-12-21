@@ -199,6 +199,21 @@ export function nativeWindow(child) {
 
   return {
     evaluate, read, click, key, text, type, replaceText, requestClose, exit, dismissNativeDialog, cancelFilePanel,
+    async nativeState() {
+      if (!await call("focusWindow")) return null;
+      return evaluate(() => {
+        if (!document.hasFocus() || document.visibilityState !== "visible") return null;
+        if (!window.__TAURI_INTERNALS__?.invoke) return { native: false };
+        if (!window.entraConnectionProbe) {
+          window.entraConnectionProbe = { pending: true };
+          window.__TAURI_INTERNALS__.invoke("connection_info").then(([port]) => {
+            window.entraConnectionProbe = {port};
+          }, () => { window.entraConnectionProbe = {port: null}; });
+        }
+        if (window.entraConnectionProbe.pending) return null;
+        return { native: true, visible: true, focused: true, port: window.entraConnectionProbe.port };
+      });
+    },
     async screenshot(name) {
       await saveArtifact(`${name}.png`, Buffer.from(await call("screenshot"), "base64"));
     },

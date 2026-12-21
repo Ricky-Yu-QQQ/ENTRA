@@ -6,3 +6,5 @@ export * from "./workspace.js";
 export * from "./connectors.js";
 export * from "./quota.js";
 export * from "./channel-routing.js";
+export * from "./execution.js";
+export * from "./fields.js";

@@ -1,8 +1,9 @@
+import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
+import { checkField, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
@@ -118,12 +119,14 @@ export class EntraDatabase {
   private nextSavepoint = 0;
   private commitCallbacks: (() => void)[] | undefined;
 
-  constructor(filename = ":memory:") {
+  constructor(filename = ":memory:", options?: { execution: true }) {
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true });
     this.sqlite = new DatabaseSync(filename);
     try {
       this.sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
-      runMigrations(this.sqlite);
+      if (!options?.execution || this.sqlite.prepare("PRAGMA user_version").get()?.user_version !== 40)
+        runMigrations(this.sqlite);
+      if (options?.execution) upgradeCopy(this.sqlite, true);
     } catch (error) {
       this.sqlite.close();
       throw error;
@@ -483,8 +486,10 @@ export class EntraDatabase {
 
   deleteMessage = (id: string): boolean => this.messages.deleteById(id);
 
-  createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord =>
-    this.assistantMessages.insert(value);
+  createAssistantMessage = (value: typeof schema.assistantMessages.$inferInsert): AssistantMessageRecord => {
+    if (value.route === "message") checkField("agentMessage", value.body);
+    return this.assistantMessages.insert(value);
+  };
 
   getAssistantMessage = (id: string): AssistantMessageRecord | undefined => this.assistantMessages.get(id);
 
@@ -530,7 +535,7 @@ export class EntraDatabase {
   }
 
   listRequestedTasks(
-    origin: Pick<TaskRun, "agentId" | "conversationId">,
+    origin: Pick<TaskRun, "agentId" | "conversationId" | "id">,
     { historyAfterSeq, taskId, limit, offset = 0 }: {
       historyAfterSeq: number; taskId?: string; limit: number; offset?: number;
     },
@@ -542,9 +547,18 @@ export class EntraDatabase {
       LEFT JOIN ${mail} ON ${mail.taskId} = ${tasks.id} AND ${mail.recipientAgentId} = ${tasks.agentId} AND ${mail.route} = 'task'
       JOIN ${runs} ON ${runs.id} = coalesce(plan.origin_run_id, ${mail.senderRunId})
       WHERE ${runs.agentId} = ${origin.agentId} AND ${runs.conversationId} = ${origin.conversationId}
-        ${historyAfterSeq > 0 ? sql`AND EXISTS (
-          SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
-            AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
+        ${historyAfterSeq > 0 ? sql`AND (
+          EXISTS (
+            SELECT 1 FROM ${messages} WHERE ${messages.runId} = ${runs.id}
+              AND ${messages.conversationId} = ${runs.conversationId} AND ${messages.seq} > ${historyAfterSeq}
+          ) OR (
+            -- A hidden wake may create work before emitting any message.
+            -- Never reopen a run whose messages are behind the history floor.
+            ${runs.id} = ${origin.id} AND ${runs.status} = 'RUNNING'
+            AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = ${runs.conversationId}
+              AND c.agent_id = ${runs.agentId} AND c.active_run_id = ${runs.id})
+            AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = ${runs.id} AND m.conversation_id = ${runs.conversationId})
+          )
         )` : sql.empty()}
         ${taskId === undefined ? sql`AND ${tasks.source} = 'task' AND ${mail.targetTaskId} IS NULL` : sql`AND ${tasks.id} = ${taskId}`}
       ORDER BY ${tasks.createdAt} DESC, ${tasks.id}
@@ -570,7 +584,7 @@ export class EntraDatabase {
     return this.hasUserPrompt(run) || !!this.sqlite.prepare(
       "SELECT 1 FROM workspace_inbox WHERE wake_id=? LIMIT 1"
     ).get(run.taskId) || !!this.sqlite.prepare(
-      "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
+      "SELECT 1 FROM workspace_incoming WHERE task_id = ? AND json_extract(request,'$.manual')=1 AND coalesce(json_extract(request, '$.expectsReply'), 1) = 1"
     ).get(run.taskId);
   }
 

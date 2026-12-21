@@ -1171,3 +1171,31 @@ test("holds an unconfirmed steer for explicit verification across reloads", asyn
   await queue.getByRole("button",{name:"已收到"}).click();
   await expect(queue).toHaveCount(0);
 });
+
+test("keeps historical workspace bodies and folds stage markers into progress", async ({ page, request }, info) => {
+  const { agent, conversation } = await (await request.post("/api/agents", { data: {
+    name: "历史记录", providerId: "codex-app-server", greetingLanguage: "zh-CN",
+  } })).json();
+  await page.route("**/api/conversations/"+conversation.id+"/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const conversationId = conversation.id;
+    const peerConversationId = crypto.randomUUID();
+    for (const [kind, content, extra] of [
+      ["sent", "旧工作区请求", {}],
+      ["reply", "旧工作区答复", {}],
+      ["reply", "中间报告", { taskId: crypto.randomUUID(), taskTitle: "校验", workspaceActivity: "progress", workspaceStage: true }],
+    ] as const) {
+      data.messages.push({ id: crypto.randomUUID(), role: "assistant", conversationId, content, artifacts: [],
+        createdAt: new Date().toISOString(), assistantInteraction: { kind, requestId: crypto.randomUUID(),
+          peerAgentId: agent.id, peerConversationId, peerName: "输入区测试", ...extra } });
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto("/#chat/" + conversation.id); await page.reload();
+  const feed = page.locator(".transcript");
+  await expect(feed.getByRole("button", { name: "收到任务进度 校验" })).toBeVisible();
+  await expect(feed).not.toContainText(/阶段完成|已给工作台发消息|收到工作台回复/u);
+  for (const body of ["旧工作区请求", "旧工作区答复"]) await expect(feed.getByText(body)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("workspace-history.png") });
+});
