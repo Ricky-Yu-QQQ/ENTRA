@@ -113,7 +113,8 @@ export const ExecutionEventSchema = z
       ? run.turnId === turn.id &&
         run.attempt === turn.attemptCount &&
         (turn.state === run.state ||
-          (turn.state === "RETRYING" && run.state === "FAILED") ||
+          (["RETRYING", "CANCELLED"].includes(turn.state) &&
+            run.state === "FAILED") ||
           (turn.state === "WAITING" && run.state === "WAITING_APPROVAL"))
       : turn.attemptCount === 0 && ["QUEUED", "CANCELLED"].includes(turn.state),
   );

@@ -1,3 +1,4 @@
+import {reviewSchema} from "./review-schema.js";
 import { ExecutionSnapshotSchema } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -175,6 +176,7 @@ export function upgradeCopy(db: DatabaseSync) {
       throw Error("Expected v39 or rehearsal v40");
     if (version === 39) {
       db.exec(expand);
+      db.exec(reviewSchema);
       db.exec(
         db
           .prepare(

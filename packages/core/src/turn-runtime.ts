@@ -291,6 +291,51 @@ export class TurnScheduler {
       if (!old) this.add(turn.id, w, this.inputs(a).length);
     });
   }
+  attachDependency(
+    s: ThreadScope,
+    id: string,
+    messageId: string,
+    body: string,
+  ) {
+    atomic(this.db, () => {
+      if (this.read(id, s).turn.state !== "QUEUED")
+        throw Error("Consumer already started");
+      const w: Wake = {
+        ...s,
+        eventId: "dependency:" + id + ":" + messageId,
+        source: "workspace",
+        sourceId: messageId,
+        body,
+      };
+      if (!this.existing(w))
+        this.add(
+          id,
+          w,
+          Number(
+            this.db
+              .prepare("SELECT count(*) n FROM turn_inputs WHERE turn_id=?")
+              .get(id)?.n,
+          ),
+        );
+    });
+  }
+  cancelWork(s: ThreadScope, id: string) {
+    atomic(this.db, () => {
+      const current = this.read(id, s);
+      if (current.turn.state === "QUEUED")
+        this.apply(current, { type: "withdraw" });
+      else if (current.turn.state === "RETRYING") {
+        // The previous failed Run is immutable. Only cancel its pending retry.
+        this.db
+          .prepare(
+            "UPDATE turns SET state='CANCELLED',finished_at=? WHERE id=?",
+          )
+          .run(new Date().toISOString(), id);
+        this.event(this.read(id, s).turn, current.runs.at(-1));
+      } else if (["RUNNING", "WAITING"].includes(current.turn.state))
+        this.apply(current, { type: "stop", runId: current.runs.at(-1)!.id });
+    });
+  }
   withdraw(s: ThreadScope, id: string) {
     return atomic(this.db, () =>
       this.apply(this.read(id, s), { type: "withdraw" }),
@@ -300,6 +345,22 @@ export class TurnScheduler {
     return atomic(this.db, () =>
       this.apply(this.current(a), { type, runId: a.run.id }),
     );
+  }
+  resumeApproval(
+    scope: ThreadScope,
+    turnId: string,
+    runId: string,
+    owner: string,
+  ): Attempt {
+    return atomic(this.db, () => {
+      const state = this.read(turnId, scope);
+      if (state.turn.state !== "WAITING" || state.runs.at(-1)?.id !== runId)
+        throw Error("Stale approval");
+      state.turn.leaseOwner = owner;
+      state.turn.leaseExpiresAt = new Date(Date.now() + 300000).toISOString();
+      const next = this.apply(state, { type: "approve", runId });
+      return { scope, owner, run: next.runs.at(-1)! };
+    });
   }
   recover(
     a: Attempt,

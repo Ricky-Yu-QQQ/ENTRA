@@ -1,0 +1,35 @@
+// Part of the same offline v40 transaction as turns and business_tasks.
+export const reviewSchema = `
+CREATE TABLE execution_messages(message_id TEXT PRIMARY KEY REFERENCES messages(id),run_id TEXT NOT NULL REFERENCES runs(id));
+CREATE TABLE work_origins(
+ task_id TEXT PRIMARY KEY REFERENCES business_tasks(id), creator TEXT NOT NULL REFERENCES turns(id),
+ request_key TEXT NOT NULL, scope_id TEXT NOT NULL,generation INTEGER NOT NULL,
+ workspace_scope TEXT NOT NULL, workspace_generation INTEGER NOT NULL,
+ UNIQUE(creator,request_key));
+CREATE TABLE requirements(task_id TEXT REFERENCES business_tasks(id), revision INTEGER NOT NULL,description TEXT NOT NULL,
+ PRIMARY KEY(task_id,revision));
+CREATE TABLE work_results(
+ task_id TEXT NOT NULL,revision INTEGER NOT NULL,run_id TEXT NOT NULL REFERENCES runs(id),
+ message_id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(task_id,revision),
+ FOREIGN KEY(task_id,revision) REFERENCES requirements(task_id,revision),
+ UNIQUE(task_id,revision,message_id));
+CREATE TRIGGER immutable_result BEFORE UPDATE ON work_results BEGIN SELECT RAISE(ABORT,'Immutable result'); END;
+CREATE TRIGGER keep_result BEFORE DELETE ON work_results BEGIN SELECT RAISE(ABORT,'Immutable result'); END;
+CREATE TABLE review_inbox(task_id TEXT NOT NULL,revision INTEGER NOT NULL,
+ review_turn TEXT REFERENCES turns(id),handled INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(task_id,revision),FOREIGN KEY(task_id,revision) REFERENCES work_results(task_id,revision));
+CREATE TABLE deliveries(id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+ body TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('ready','unknown','accepted','closed','void')),receipt TEXT UNIQUE);
+CREATE TABLE delivery_items(delivery_id TEXT NOT NULL REFERENCES deliveries(id),task_id TEXT NOT NULL,revision INTEGER NOT NULL,message_id TEXT NOT NULL,
+ PRIMARY KEY(delivery_id,task_id),FOREIGN KEY(task_id,revision,message_id) REFERENCES work_results(task_id,revision,message_id));
+
+CREATE TRIGGER outstanding_review AFTER UPDATE OF state ON turns
+ WHEN NEW.state IN ('COMPLETED','FAILED','CANCELLED')
+ BEGIN
+ UPDATE business_tasks SET status='FOR_REVIEW' WHERE status='IN_PROGRESS' AND EXISTS(
+ SELECT 1 FROM review_inbox i WHERE review_turn=NEW.id AND i.task_id=business_tasks.id AND i.revision=business_tasks.revision AND handled=0);
+ END;
+CREATE TABLE internal_receipts(task_id TEXT NOT NULL,revision INTEGER NOT NULL,message_id TEXT NOT NULL,
+ consumer TEXT NOT NULL REFERENCES business_tasks(id),PRIMARY KEY(task_id,revision),
+ FOREIGN KEY(task_id,revision,message_id) REFERENCES work_results(task_id,revision,message_id));
+`;
