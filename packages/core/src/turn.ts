@@ -1,5 +1,8 @@
 import {
   ExecutionEventSchema,
+  TaskTurnSchema,
+  TurnInputSchema,
+  type BusinessTaskSchema,
   type ExecutionRun,
   type Turn,
 } from "@entra/contracts";
@@ -105,4 +108,103 @@ export function transition(
     run: runs.at(-1),
   });
   return { turn, runs };
+}
+
+type TurnInput = ReturnType<typeof TurnInputSchema.parse>;
+type Link = ReturnType<typeof TaskTurnSchema.parse>;
+type Job = ReturnType<typeof BusinessTaskSchema.parse>;
+
+// The caller supplies the current authorized scope and the accepted attempt,
+// never a model-provided destination. Persist the result with the queue change.
+export function admitInput(
+  history: readonly { turn: Turn; input: TurnInput }[],
+  candidate: Turn,
+  event: Omit<TurnInput, "turnId" | "ordinal">,
+  accepted?: Execution,
+): TurnInput {
+  const matches = (turn: Turn) =>
+    turn.agentId === candidate.agentId &&
+    turn.conversationId === candidate.conversationId;
+  const prior = history.find(
+    ({ turn, input }) =>
+      matches(turn) &&
+      input.generation === event.generation &&
+      input.eventId === event.eventId,
+  );
+  if (prior) {
+    if (
+      prior.input.sourceKind !== event.sourceKind ||
+      prior.input.sourceId !== event.sourceId ||
+      prior.input.scopeId !== event.scopeId
+    )
+      throw Error("Conflicting delivery");
+    return prior.input;
+  }
+  if (
+    candidate.state !== "QUEUED" ||
+    candidate.attemptCount !== 0 ||
+    candidate.source !== event.sourceKind ||
+    history.some(({ turn }) => turn.id === candidate.id)
+  )
+    throw Error("Invalid queue entry");
+  if (!accepted)
+    return TurnInputSchema.parse({
+      ...event,
+      turnId: candidate.id,
+      ordinal: 0,
+    });
+  const { turn, runs } = accepted;
+  const existing = history.filter((row) => row.turn.id === turn.id);
+  if (
+    !matches(turn) ||
+    turn.state !== "RUNNING" ||
+    !existing.length ||
+    existing.some(
+      ({ input, turn: current }) =>
+        current.attemptCount !== turn.attemptCount ||
+        current.state !== turn.state ||
+        current.leaseOwner !== turn.leaseOwner ||
+        input.scopeId !== event.scopeId ||
+        input.generation !== event.generation,
+    )
+  )
+    throw Error("Invalid steer scope");
+  ExecutionEventSchema.parse({
+    type: "execution.changed",
+    turn,
+    run: runs.at(-1),
+  });
+  return TurnInputSchema.parse({
+    ...event,
+    turnId: turn.id,
+    ordinal: Math.max(...existing.map((row) => row.input.ordinal)) + 1,
+  });
+}
+
+export function linkTask(
+  links: readonly Link[],
+  task: Job,
+  turn: Turn,
+  role: Link["role"],
+  revision: number,
+  authorize: (task: Job, turn: Turn) => boolean,
+): readonly Link[] {
+  if (task.ownerAgentId !== turn.agentId || !authorize(task, turn))
+    throw Error("Unavailable task");
+  if (task.revision !== revision) throw Error("Stale requirement");
+  const next = TaskTurnSchema.parse({
+    taskId: task.id,
+    turnId: turn.id,
+    role,
+    revision,
+  });
+  return links.some(
+    (l) =>
+      l.taskId === task.id &&
+      l.turnId === turn.id &&
+      l.role === role &&
+      l.revision === revision,
+  )
+    ? links
+    : [...links, next];
 }

@@ -88,3 +88,78 @@ it("keeps approval on the same attempt and fences late callbacks", () => {
   const stopped = transition(waiting, { type: "stop", runId: "r" });
   expect(() => transition(stopped, { type: "approve", runId: "r" })).toThrow();
 });
+
+it("isolates deliveries by agent, generation and thread, and appends only on confirmed steer", async () => {
+  const { admitInput } = await import("../src/turn.js");
+  const first = TurnSchema.parse({ ...queued, source: "channel" });
+  const event = {
+    sourceKind: "channel" as const,
+    sourceId: "m",
+    eventId: "ev",
+    generation: 3,
+    scopeId: "g",
+  };
+  const once = admitInput([], first, event);
+  expect(once.turnId).toBe("t");
+  const records = [{ turn: first, input: once }];
+  expect(admitInput(records, { ...first, id: "duplicate" }, event)).toEqual(
+    once,
+  );
+  expect(
+    admitInput(records, { ...first, agentId: "b", id: "member" }, event).turnId,
+  ).toBe("member");
+  expect(
+    admitInput(
+      records,
+      { ...first, id: "rejoined" },
+      { ...event, generation: 4 },
+    ).turnId,
+  ).toBe("rejoined");
+  const active = transition({ turn: first, runs: [] }, start);
+  const history = [{ turn: active.turn, input: once }];
+  const next = { ...event, eventId: "ev2", sourceId: "m2" };
+  expect(admitInput(history, { ...first, id: "q" }, next).turnId).toBe("q");
+  expect(
+    admitInput(history, { ...first, id: "q" }, next, active),
+  ).toMatchObject({ turnId: "t", ordinal: 1 });
+  expect(() =>
+    admitInput(history, { ...first, id: "q", agentId: "b" }, next, active),
+  ).toThrow();
+  expect(() =>
+    admitInput(
+      history,
+      { ...first, id: "q" },
+      { ...next, generation: 4 },
+      active,
+    ),
+  ).toThrow();
+});
+it("links creation, work and review without a message, enforcing fresh authorization and revision", async () => {
+  const { linkTask } = await import("../src/turn.js");
+  const task = BusinessTaskSchema.parse({
+    id: "job",
+    ownerAgentId: "a",
+    revision: 1,
+    status: "IN_PROGRESS",
+    title: "work",
+    description: "do it",
+  });
+  const main = TurnSchema.parse(queued);
+  const work = { ...main, id: "w", conversationId: "side" };
+  const review = { ...main, id: "review" };
+  let links = linkTask([], task, main, "create", 1, () => true);
+  links = linkTask(links, task, work, "execute", 1, () => true);
+  links = linkTask(links, task, review, "review", 1, () => true);
+  expect(linkTask(links, task, review, "review", 1, () => true)).toHaveLength(
+    3,
+  );
+  expect(
+    linkTask(links, { ...task, id: "other" }, review, "review", 1, () => true),
+  ).toHaveLength(4);
+  expect(() =>
+    linkTask(links, task, review, "review", 1, () => false),
+  ).toThrow();
+  expect(() =>
+    linkTask(links, { ...task, revision: 2 }, review, "review", 1, () => true),
+  ).toThrow();
+});
