@@ -571,16 +571,35 @@ export class WorkspaceDelegations {
     };
   }
 
-  taskStatus(run: TaskRun, taskId: string, floor: number) {
+  taskStatus(run: TaskRun, taskId: string, floor: number, messageId?: string, offset = 0) {
     const entry = this.get(taskId);
     const receipt = entry && this.database.sqlite.prepare(`
       SELECT seq FROM messages WHERE conversation_id = ? AND json_extract(assistant_interaction, '$.requestId') = ?
         AND json_extract(assistant_interaction, '$.kind') = 'sent' ORDER BY seq LIMIT 1
     `).get(run.conversationId, taskId);
-    if (!entry || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
+    if (!entry || entry.agentId !== run.agentId || entry.conversationId !== run.conversationId || !receipt || Number(receipt.seq) <= floor) return;
     const task = WorkspaceDelegationSchema.parse(entry);
-    const result = entry.replyMessageId ? this.database.getMessage(entry.replyMessageId)?.content.slice(0, 4000) : undefined;
-    return { task: { ...task, sourceTaskId: entry.sourceTaskId, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result };
+    const key = messageId ?? entry.replyMessageId;
+    const reply = key && this.database.getMessage(key);
+    if (messageId && !reply) return;
+    let page, result;
+    if (reply) {
+      const link = reply.assistantInteraction;
+      if (reply.conversationId !== run.conversationId || reply.seq <= Math.max(floor,Number(receipt.seq)) ||
+          link?.kind !== "reply" || link.workspaceDelegationId !== taskId ||
+          link.peerAgentId !== workspaceItemId(entry.targetHostId,entry.targetAgentId)) return;
+      const text = reply.content;
+      const splitsPair = (index:number) => index > 0 && index < text.length &&
+        text.charCodeAt(index-1)>=0xd800 && text.charCodeAt(index-1)<=0xdbff &&
+        text.charCodeAt(index)>=0xdc00 && text.charCodeAt(index)<=0xdfff;
+      if (!Number.isSafeInteger(offset) || offset<0 || offset>text.length || splitsPair(offset)) return;
+      let end = Math.min(offset+4000,text.length);
+      if (splitsPair(end)) end--;
+      result = text.slice(offset,end);
+      page = { messageId:reply.id, offset, total:text.length, unit:"UTF-16", truncated:end<text.length,
+        nextOffset:end<text.length?end:null, continuation:"task_result(taskId, messageId, offset=nextOffset)" };
+    }
+    return { task: { ...task, sourceTaskId: entry.sourceTaskId, agentId: workspaceItemId(task.targetHostId, task.targetAgentId), title: task.message.slice(0, 160) }, result, page, unavailable: key && !reply ? true : undefined };
   }
 
   tasksFor(run: TaskRun, floor: number) {
@@ -648,10 +667,12 @@ export class WorkspaceDelegations {
       if (record.replyMessageId !== run.taskId && this.database.getTask(record.replyMessageId)?.status === "QUEUED") return [];
       const reply = this.database.getMessage(record.replyMessageId);
       if (!reply || reply.seq <= historyAfterSeq) return [];
-      return [{ record, reply }];
-    }).slice(0, 8).map(({ record, reply }): AssistantInboxItem => {
+      const status = this.taskStatus(run,record.id,historyAfterSeq,reply.id);
+      if (!status?.page) return [];
+      return [{ record, reply, status }];
+    }).slice(0, 8).map(({ record, reply, status }): AssistantInboxItem => {
       this.save({ ...record, deliveredRunId: run.id });
-      return { requestId: record.id, from: record.targetName, body: reply.content.slice(0, 4000),
+      return { requestId: record.id, from: record.targetName, body: status.result!, page:status.page,
         kind: "reply", artifactIds: reply.artifacts.map(a=>a.id), messageId: reply.id };
     }));
     const recipient = this.database.getAgent(run.agentId);

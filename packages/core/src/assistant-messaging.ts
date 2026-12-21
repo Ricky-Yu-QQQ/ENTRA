@@ -83,6 +83,7 @@ const terminalReplies = {
 const inboxLimit = 4;
 const userTaskUpdateKey = "user-task-update:";
 export type AssistantInboxItem = {
+  page?: { messageId:string; offset:number; total:number; unit:string; truncated:boolean; nextOffset:number|null; continuation:string };
   manual?: boolean; requestId: string; botId?:string; from: string; body: string; kind: "request" | "note" | "reply";
   artifactIds: string[]; messageId?: string;
 };

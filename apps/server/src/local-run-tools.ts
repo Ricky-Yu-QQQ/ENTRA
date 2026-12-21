@@ -485,9 +485,16 @@ export function createRunToolServer(
     }));
 
     if (assistantTools.taskResult) mcp.registerTool("task_result", {
-      description: "Read the bounded result of your own assignment. Use history_read for details with threadId and messageId.",
-      inputSchema: z.object({ taskId: id }).strict(), annotations: readOnly,
-    }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskResult!(taskId)));
+      description: "Read your assignment. For legacy replies continue with the same taskId, page.messageId and page.nextOffset as offset until null.",
+      inputSchema: z.object({ taskId: id, messageId:id.optional(), offset:position.optional() }).strict(), annotations: readOnly,
+    }, ({ taskId,messageId,offset }) => reply(() => {
+      if (messageId || offset !== undefined) {
+        const page = messageId && context.workspace?.taskStatus(run,taskId,historyAfterSeq,messageId,offset);
+        if (!page) throw new Error("Reply unavailable or invalid offset");
+        return page;
+      }
+      return context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskResult!(taskId);
+    }));
 
     mcp.registerTool("task_status", {
       description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, send_to_agent, or list_tasks.",

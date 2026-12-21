@@ -61,3 +61,37 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     expect(service.readChat("main","message").messages.map(m=>m.deliveryStatus)).toEqual([undefined,"original_chat","delivered"]);
   } finally { sql.close(); }
 });
+
+it.each([3999,4000,4001,5622])("pins legacy reply pages across followups (%i units)", length=>{
+ const sqlite=new DatabaseSync(":memory:");
+ try {
+ runMigrations(sqlite);
+ const id="12345678-1234-4123-8123-123456789abc",host="a".repeat(64);
+ const entry={id,conversationId:"main",agentId:"a",targetHostId:host,targetAgentId:"b",targetName:"B",message:"hi",status:"COMPLETED",attemptCount:1,cancellationPending:false,updatedAt:"now",replyMessageId:"one"};
+ sqlite.exec("PRAGMA foreign_keys=OFF");
+ const save=()=>sqlite.prepare("INSERT OR REPLACE INTO workspace_outgoing VALUES(?,'main','a','key',?)").run(id,JSON.stringify(entry));
+ save();
+ sqlite.prepare("INSERT INTO messages(seq,id,conversation_id,role,content,created_at,assistant_interaction) VALUES(1,'sent','main','system','hi','now',?)").run(JSON.stringify({requestId:id,kind:"sent"}));
+ const content=length<=4000?"中".repeat(length):"中".repeat(3999)+"😀"+("é".repeat(811)).slice(0,length-4001);
+ const db={sqlite,transaction:(fn:()=>unknown)=>fn(),getAgent:()=>undefined,getTask:()=>undefined,
+ getMessage:(key:string)=>({id:key,conversationId:"main",seq:2,content:key==="one"?content:"next",artifacts:[],
+ assistantInteraction:{kind:key==="bad"?"sent":"reply",workspaceDelegationId:id,requestId:id,peerAgentId:host+"~b"}})};
+ const service=new WorkspaceDelegations(db as never,{} as never,{} as never,{} as never,{workspaceNoticeForTask:()=>undefined} as never,{} as never,{} as never,{} as never);
+ const run={conversationId:"main",agentId:"a",taskId:"t",id:"r"} as TaskRun;
+ const first=service.taskStatus(run,id,0)!;
+ expect(first.page).toMatchObject({messageId:"one",total:length,nextOffset:length<=4000?null:3999});
+ expect(service.inbox(run,0).replies[0]).toMatchObject({body:first.result,page:first.page});
+ entry.replyMessageId="two";save();
+ expect(service.taskStatus(run,id,0)?.result).toBe("next");
+ const page=(key:string,offset=0,floor=0)=>service.taskStatus(run,id,floor,key,offset);
+ expect(page("bad")).toBeUndefined();
+ expect(page("one",0,1)).toBeUndefined();
+ expect(service.taskStatus({...run,agentId:"b"},id,0,"one")).toBeUndefined();
+ if(length>4000){
+ expect(page("one",4000)).toBeUndefined();
+ const tail=page("one",3999)!;
+ expect(tail.page?.nextOffset).toBeNull();
+ expect(first.result!+tail.result).toBe(content);
+ }
+ }finally{sqlite.close()}
+});
