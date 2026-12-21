@@ -125,6 +125,7 @@ type ChatSubmission = PromptRun
   | { requestId: string; taskId: string; conversationId: string; delivery: "queued" };
 
 type QueuedPrompt = {
+  withdrawn?: boolean;
   steerUnsupported?: boolean;
   type: "chat-prompt";
   artifacts: ArtifactRef[];
@@ -360,7 +361,7 @@ export class ConversationService {
     return this.database.listTasks({ conversationId }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .flatMap((task): QueuedChatPrompt[] => {
       const queued = queuedPrompt(task);
-      if (!queued) return [];
+      if (!queued || queued.withdrawn) return [];
       const { id, description: content, status } = task;
       if (status === "QUEUED") return [{
         id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
@@ -461,7 +462,7 @@ export class ExecutionCoordinator {
   private readonly userId: string;
   private readonly skills: SkillEngine;
   private readonly ownsSkills: boolean;
-  private readonly chatSubmissions = new Map<string, Promise<ChatSubmission>>();
+  private readonly chatSubmissions = new Map<string, Promise<unknown>>();
   private stopping = false;
 
   constructor(
@@ -672,7 +673,26 @@ export class ExecutionCoordinator {
     });
   }
 
-  private serializeSubmission(conversationId: string, submit: () => Promise<ChatSubmission>) {
+  // Serialize with promotion: a provider may already be accepting an item still marked QUEUED.
+  withdrawQueuedPrompt(conversationId: string, requestId: string) {
+    return this.serializeSubmission(conversationId, async () => this.journal.commit(append => {
+      const task = this.database.getTask(requestId);
+      const queued = queuedPrompt(task);
+      if (!task || task.conversationId !== conversationId || task.source !== "chat" || !queued)
+        throw new ServiceError(404, "Queued message not found.");
+      if (task.status === "CANCELLED" && queued.withdrawn) return { withdrawn: true };
+      if (task.status !== "QUEUED" || task.attemptCount !== 0 || this.database.getMessage(requestId))
+        throw new ServiceError(409, "The message has left the queue.");
+      const saved = this.database.upsertTask({
+        ...task, status: "CANCELLED", updatedAt: new Date().toISOString(),
+        checkpointJson: JSON.stringify({ ...queued, withdrawn: true }),
+      });
+      append(taskUpdatedEvent(saved));
+      return { withdrawn: true };
+    }));
+  }
+
+  private serializeSubmission<T>(conversationId: string, submit: () => Promise<T>) {
     const predecessor = this.chatSubmissions.get(conversationId);
     const pending = (predecessor ? predecessor.catch(() => undefined) : Promise.resolve()).then(submit).finally(() => {
       if (this.chatSubmissions.get(conversationId) === pending) this.chatSubmissions.delete(conversationId);
