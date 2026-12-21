@@ -36,15 +36,20 @@ test("reads delayed execution history through the desktop composer", async ({
       new RegExp("/api/conversations/" + id + "/(prompt|messages)(\\?|$)"),
       async (route) => {
         const target = new URL(route.request().url());
-        const response = await route.fetch({
-          url: url + target.pathname + target.search,
+        const response = await fetch(url + target.pathname + target.search, {
+          method: route.request().method(),
+          body: route.request().postData(),
           headers: {
             "content-type": "application/json",
             authorization: "Bearer " + token,
           },
-          maxRedirects: 0,
+          redirect: "error",
         });
-        await route.fulfill({ response });
+        await route.fulfill({
+          status: response.status,
+          contentType: "application/json",
+          body: await response.text(),
+        });
       },
     );
     await page.goto("/#chat/" + id);
@@ -60,6 +65,7 @@ test("reads delayed execution history through the desktop composer", async ({
       feed.getByText("Reviewed without a business task", { exact: true }),
     ).toHaveCount(1);
   } finally {
+    await page.unrouteAll({ behavior: "wait" });
     child.kill();
     await exited;
   }
