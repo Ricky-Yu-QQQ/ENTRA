@@ -26,6 +26,21 @@ export function executionServer(ctx: ExecutionContext) {
     );
     return server;
   }
+  if (ctx.acknowledge)
+    server.registerTool(
+      "send_to_user",
+      {
+        description:
+          "Acknowledge your scope and next step in the original conversation before work. Wait for acceptance.",
+        inputSchema: z
+          .object({
+            kind: z.literal("ack"),
+            content: fieldSchema("userContent"),
+          })
+          .strict(),
+      },
+      (args) => reply({ status: ctx.acknowledge!(args.content) }),
+    );
   if (ctx.send_to_agent)
     server.registerTool(
       "send_to_agent",

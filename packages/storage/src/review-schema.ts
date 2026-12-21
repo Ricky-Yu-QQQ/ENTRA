@@ -1,5 +1,6 @@
 // Part of the same offline v40 transaction as turns and business_tasks.
 export const reviewSchema = `
+CREATE TABLE first_receipts(id TEXT PRIMARY KEY,body TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('unknown','accepted','rejected')),attempts INTEGER NOT NULL,called_at INTEGER NOT NULL,accepted_at INTEGER,first_action_at INTEGER);
 CREATE TABLE peer_in(id TEXT PRIMARY KEY,scope TEXT NOT NULL,packet TEXT NOT NULL,turn TEXT REFERENCES turns(id));
 CREATE TABLE peer_out(id TEXT PRIMARY KEY,scope TEXT NOT NULL,packet TEXT NOT NULL,run_id TEXT NOT NULL REFERENCES runs(id),status TEXT NOT NULL CHECK(status IN ('unknown','accepted','rejected')));
 CREATE TABLE peer_tasks(task_id TEXT PRIMARY KEY REFERENCES business_tasks(id),request_id TEXT NOT NULL REFERENCES peer_in(id));

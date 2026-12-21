@@ -1,4 +1,4 @@
-import {wakeContexts} from "./wake.js";
+import { wakeContexts, checkpoint, type ReceiptService } from "./wake.js";
 import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -54,7 +54,9 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     .strict(),
 ]);
 export type ExecutionContext = {
-  wakes:ReturnType<typeof wakeContexts>;
+  acknowledge?: (content: string) => string;
+  beforeBusiness?: () => void;
+  wakes: ReturnType<typeof wakeContexts>;
   signal: AbortSignal;
   peerMessages: Packet[];
   send_to_agent?: (raw: unknown) => ReturnType<ExecutionMail["send"]>;
@@ -94,6 +96,7 @@ export class ExecutionRuntime {
       ) => { id: string; name: string } | undefined;
       maxBytes: (scope: ThreadScope) => number;
     },
+    private readonly receipts?: ReceiptService,
   ) {
     if (mail && mail.db !== db) throw Error("Wrong host");
     this.queue = new TurnScheduler(db, authorize);
@@ -346,15 +349,19 @@ export class ExecutionRuntime {
     const stopped = new Promise<undefined>((resolve) => {
       release = () => resolve(undefined);
     });
-    const inputs=this.queue.inputs(attempt);
+    const inputs = this.queue.inputs(attempt);
+    const wakes = wakeContexts(scope, inputs);
+    const gate = checkpoint(this.queue, attempt, wakes, this.receipts);
     const running = runner({
-      wakes:wakeContexts(scope,inputs),
+      wakes,
+      ...gate,
       signal: stop.signal,
       peerMessages,
       ...(!assignment &&
         this.mail && {
           send_to_agent: (raw: unknown) => {
             this.queue.current(attempt);
+            gate?.beforeBusiness();
             return this.mail!.send(attempt, raw);
           },
         }),
@@ -369,11 +376,15 @@ export class ExecutionRuntime {
       runId: attempt.run.id,
       inputs,
       results: this.fullResults(attempt),
-      status: (taskId) => this.review.status(attempt, taskId),
+      status: (taskId) => {
+        gate?.beforeBusiness();
+        return this.review.status(attempt, taskId);
+      },
       startTask: (raw) => {
         if (assignment)
           throw Error("Only the originating conversation can dispatch");
         const args = start.parse(raw);
+        gate?.beforeBusiness();
         const workspace = this.resolveWorkspace(scope, args.threadId);
         if (workspace.conversationId !== args.threadId)
           throw Error("Workspace unavailable");
@@ -406,7 +417,10 @@ export class ExecutionRuntime {
           return task;
         });
       },
-      updateTask: (raw) => this.update(attempt, raw),
+      updateTask: (raw) => {
+        gate?.beforeBusiness();
+        return this.update(attempt, raw);
+      },
     });
     const decision = await Promise.race([stopped, running]);
     if (!decision || stop.signal.aborted) return turn.id;
