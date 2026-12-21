@@ -1,3 +1,4 @@
+import { ExecutionMail, type Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { FastifyInstance } from "fastify";
@@ -12,6 +13,15 @@ export interface ExecutionHost {
   db: DatabaseSync;
   scope: ThreadScope;
   workspaces?: readonly ThreadScope[];
+  peer?: Pick<
+    ConstructorParameters<typeof ExecutionMail>[1],
+    "transport" | "capabilities" | "allow"
+  > & {
+    scope: ThreadScope;
+    identity: string;
+    remote: string;
+    secret: string;
+  };
   authorize: (scope: ThreadScope) => boolean;
   classify: ReceiptService["classify"];
   runner: Parameters<ExecutionRuntime["runNext"]>[2];
@@ -42,6 +52,17 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
     !authorize(scope)
   )
     throw Error("Requires isolated private execution");
+  const peer = host.peer;
+  const peerScope = peer && Object.freeze({ ...peer.scope });
+  const mailPath = "/api/execution/mail";
+  if (
+    peer &&
+    (!z.string().uuid().safeParse(peer.secret).success ||
+      !peer.remote ||
+      !peer.identity ||
+      peer.remote === peer.identity)
+  )
+    throw Error("Invalid isolated pairing");
   const token = randomUUID();
   app.decorate("authToken", token);
   app.setErrorHandler((_error, _req, reply) =>
@@ -50,11 +71,14 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   app.addHook("onRequest", async (req, reply) => {
     if (
       req.ip !== "127.0.0.1" ||
-      req.headers.authorization !== "Bearer " + token
+      req.headers.authorization !==
+        "Bearer " +
+          (peer && req.routeOptions.url === mailPath ? peer.secret : token)
     )
       return reply.code(401).send();
     if (
-      (req.params as { id?: string }).id !== scope.conversationId ||
+      (req.routeOptions.url !== mailPath &&
+        (req.params as { id?: string }).id !== scope.conversationId) ||
       !authorize(scope)
     )
       return reply.code(403).send();
@@ -98,16 +122,37 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
   const workspaces = (host.workspaces ?? []).map((s) =>
     Object.freeze({ ...s }),
   );
+  const mail =
+    peer && peerScope
+      ? new ExecutionMail(db, {
+          ...peer,
+          identity: () => peer.identity,
+          incoming: () => peerScope,
+          allow: (s, d, from, target, files) =>
+            authorize(s) &&
+            target.type === "agent" &&
+            !files.length &&
+            (d === "in"
+              ? from === peer.remote && target.id === peer.identity
+              : from === peer.identity && target.id === peer.remote) &&
+            peer.allow(s, d, from, target, files),
+        })
+      : undefined;
   const runtime = new ExecutionRuntime(
     db,
     authorize,
     (origin, thread) => {
       const target = workspaces.find((s) => s.conversationId === thread);
-      if (origin.conversationId !== id || !target || !authorize(target))
+      if (
+        (origin.conversationId !== id &&
+          origin.conversationId !== peerScope?.conversationId) ||
+        !target ||
+        !authorize(target)
+      )
         throw Error("No workspace binding");
       return target;
     },
-    undefined,
+    mail,
     undefined,
     receipts,
   );
@@ -116,6 +161,16 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
       throw Error("Invalid binding");
     runtime.queue.check(target);
   }
+  if (peerScope) {
+    if (
+      peerScope.agentId !== scope.agentId ||
+      peerScope.conversationId === id ||
+      workspaces.some((w) => w.conversationId === peerScope.conversationId)
+    )
+      throw Error("Invalid peer binding");
+    runtime.queue.check(peerScope);
+  }
+  const threads = [scope, ...(peerScope ? [peerScope] : []), ...workspaces];
   runtime.queue.check(scope);
   let pending = Promise.resolve();
   let failed = false;
@@ -129,7 +184,7 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         let progressed;
         do {
           progressed = false;
-          for (const thread of [scope, ...workspaces]) {
+          for (const thread of threads) {
             if (!authorize(scope)) throw Error("Access revoked");
             if (
               await runtime.runNext(
@@ -149,6 +204,17 @@ export function executionApp(app: FastifyInstance, host: ExecutionHost) {
         draining = false;
       });
   };
+  if (peer && mail)
+    app.post(mailPath, async (req, reply) => {
+      if (failed) return reply.code(503).send();
+      try {
+        const status = mail.receive(peer.remote, req.body as Packet);
+        drain();
+        return { status };
+      } catch {
+        return reply.code(403).send();
+      }
+    });
   app.addHook("onClose", async () => {
     await pending;
   });
