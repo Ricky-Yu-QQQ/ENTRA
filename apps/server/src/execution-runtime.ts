@@ -1,3 +1,4 @@
+import {wakeContexts} from "./wake.js";
 import type { ExecutionMail, Packet } from "./execution-mail.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -53,6 +54,7 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     .strict(),
 ]);
 export type ExecutionContext = {
+  wakes:ReturnType<typeof wakeContexts>;
   signal: AbortSignal;
   peerMessages: Packet[];
   send_to_agent?: (raw: unknown) => ReturnType<ExecutionMail["send"]>;
@@ -344,7 +346,9 @@ export class ExecutionRuntime {
     const stopped = new Promise<undefined>((resolve) => {
       release = () => resolve(undefined);
     });
+    const inputs=this.queue.inputs(attempt);
     const running = runner({
+      wakes:wakeContexts(scope,inputs),
       signal: stop.signal,
       peerMessages,
       ...(!assignment &&
@@ -363,7 +367,7 @@ export class ExecutionRuntime {
         },
       }),
       runId: attempt.run.id,
-      inputs: this.queue.inputs(attempt),
+      inputs,
       results: this.fullResults(attempt),
       status: (taskId) => this.review.status(attempt, taskId),
       startTask: (raw) => {
