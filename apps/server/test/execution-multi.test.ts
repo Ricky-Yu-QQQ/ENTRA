@@ -120,7 +120,9 @@ it.each([false, true])(
               CODEX_HOME: home,
               ENTRA_DATA_DIR: data,
 
-              ENTRA_ROUTINE_INTERVAL_MS: provisioned ? "100" : "0",
+              ...(phase === "reopen"
+                ? {}
+                : { ENTRA_ROUTINE_INTERVAL_MS: provisioned ? "100" : "0" }),
               ENTRA_SIMULATED_PROVIDERS: "0",
               PORT: String(port),
               ...(execution && !restart

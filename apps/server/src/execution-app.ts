@@ -1071,6 +1071,7 @@ export function executionApp(
     });
     app.addHook("onReady", async () => {
       routines.start(pollMs);
+      if (host.routineId && !failed) await routines.tick();
     });
     app.addHook("preClose", async () => {
       await routines.stop();
