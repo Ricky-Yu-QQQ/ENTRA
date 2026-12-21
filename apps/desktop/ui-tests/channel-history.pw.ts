@@ -574,9 +574,11 @@ test("shows public handoff progress and opens the receiving Bot's workspace", as
   const path = "channels/" + channel.id;
   await page.goto("/#" + path);
   await post(path + "/messages", { content: "Fixture coordinate", targetAgentIds: [memberIds[0]] });
-  const row = page.locator(".group-task").filter({ hasText: "Checked two files" });
+  const row = page.locator(".group-task").filter({ hasText: "收到任务进度" });
   await expect(row).toContainText("Review handoff", { timeout: 12000 });
   await expect(row).toContainText("收到任务进度");
+  await expect(row).not.toContainText("Checked two files");
+  await expect(page.locator(".group-task-summary")).toHaveCount(0);
   await expect(row.locator(".member-name")).toHaveText("QA");
   const snapshot = await (await request.get("/api/" + path)).json();
   expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
@@ -831,4 +833,35 @@ test("checks mention deletion geometry", async ({page, request}, info) => {
     }
     await page.screenshot({path:info.outputPath("delete-"+width+".png")});
   }
+});
+
+test("keeps ordered public task states without disclosing summaries or enabling foreign navigation",async({page,request})=>{
+ const post=async(path:string,data:object)=>(await request.post("/api/"+path,{data})).json();
+ const ids:string[]=[];
+ for(const name of ["检测","校对"])ids.push((await post("agents",{name,providerId:"codex-app-server"})).agent.id);
+ const {channel}=await post("channels",{title:"历史任务",memberIds:ids});
+ const path="channels/"+channel.id;
+ await post(path+"/messages",{content:"Fixture reply: ok",targetAgentIds:[ids[0]]});
+ const title="历史任务".repeat(30);
+ const taskId=crypto.randomUUID();
+ await page.route("**/api/"+path,async route=>{
+ const response=await route.fetch(),json=await response.json();
+ json.taskActivities=["WAITING_EXTERNAL","FOR_REVIEW","COMPLETED"].map((taskStatus,i)=>({
+ id:crypto.randomUUID(),createdAt:json.messages[0].createdAt,agentId:i===2?"unknown":ids[i],taskId,taskTitle:title,taskStatus,
+ workspaceActivity:i===2?"completed":"progress",channelSummary:i?"private marker":undefined
+ }));
+ await route.fulfill({response,json});
+ });
+ await page.setViewportSize({width:760,height:800});
+ await page.goto("/#"+path);
+ const rows=page.locator(".group-task");
+ await expect(rows).toHaveCount(3);
+ await expect(rows).toHaveText([/等待外部处理/,/待验收/,/已交付/]);
+ await expect(rows.last().locator("button")).toBeDisabled();
+ await expect(rows.first().locator("button")).toHaveAttribute("title",title);
+ await expect(page.locator(".group-task-summary")).toHaveCount(0);
+ await page.reload();
+ await expect(rows).toHaveCount(3);
+ await rows.first().locator("button").press("Enter");
+ await expect(page).toHaveURL(new RegExp("#tasks/"+taskId+"$"));
 });

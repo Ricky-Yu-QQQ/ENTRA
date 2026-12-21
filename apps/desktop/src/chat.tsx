@@ -1,6 +1,6 @@
 import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
-import { taskActivityLabel } from "./task-activity";
+import { TaskRow } from "./task-row";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
@@ -11,11 +11,9 @@ import {
   CircleAlert,
   ChevronRight,
   ChevronDown,
-  ListChecks,
   LoaderCircle,
   Plus,
   Square,
-  Waypoints,
   WifiOff,
   X,
 } from "./icons";
@@ -653,7 +651,6 @@ export function Chat(p: {
                 const runId = () => m.runId ?? peer()?.traceRunId;
                 const linkedThread = () => peer()?.peerConversationId !== w.id() ? peer()?.peerConversationId : undefined;
                 const own = () => peer()?.peerAgentId === w.agent()?.id;
-                const linkedName = () => peer()?.workspaceTitle ?? w.chats().find(({ id }) => id === linkedThread())?.title;
                 const peerIdentity = (interaction: AssistantInteraction) => <>
                   <Avatar agent={w.agents().find(({ id }) => id === interaction.peerAgentId) ?? { id: interaction.peerAgentId }} size="tiny" />
                   <span class="timeline-name" data-hint={interaction.peerName}>{interaction.peerName}</span>
@@ -877,11 +874,11 @@ export function Chat(p: {
                         </Show>
                       </Match>
                       <Match when={interaction().taskId}>{(id) =>
-                        activity(<>
-                          <ListChecks size={14} aria-hidden="true" />
-                          <span>{taskActivityLabel(interaction())}</span>
-                          <strong class="timeline-name timeline-task-name">{interaction().taskTitle}</strong>
-                        </>, () => {
+                        <>
+                        <Show when={isUnread()}><UnreadMarker clear={() => w.messageMarks.markUnread(w.id())} /></Show>
+                        <article class="message-activity" tabIndex={-1} data-message-id={m.id} data-peer-kind={peer()?.kind}>
+                          <div class="activity-line">
+                          <TaskRow item={interaction()} open={() => {
                           if (!workbench() && interaction().workspaceActivity === "completed" && linkedThread() && linkedThread() !== w.id() && interaction().peerMessageId)
                             return openLinkedMessage();
                           if (interaction().workspaceActivity !== "started") return p.go("tasks", id());
@@ -889,7 +886,10 @@ export function Chat(p: {
                             return w.report(new Error(t("找不到派发消息对应的工作台", "Dispatch workspace unavailable")));
                           }
                           openLinkedMessage();
-                        }, interaction().taskTitle)
+                        }} />
+                        {actions()}
+                        </div></article>
+                        </>
                       }</Match>
                       <Match when={linkedThread()}>
                         {row(body)}

@@ -1,7 +1,18 @@
 import type { AssistantInteraction } from "@entra/contracts";
 import { t } from "./preferences";
 
-export function taskActivityLabel(interaction: Pick<AssistantInteraction, "workspaceActivity" | "taskUpdateByUser">) {
+export type TaskActivity = Pick<AssistantInteraction, "workspaceActivity" | "taskUpdateByUser"> & {
+  taskStatus?: "WAITING_USER" | "WAITING_EXTERNAL" | "FOR_REVIEW" | "COMPLETED" | "FAILED" | "CANCELLED" | "IN_PROGRESS" | "DRAFT" | "QUEUED";
+};
+export function taskActivityLabel(interaction: TaskActivity) {
+  switch (interaction.taskStatus) {
+    case "WAITING_USER": return t("等待用户决定", "Awaiting decision");
+    case "WAITING_EXTERNAL": return t("等待外部处理", "Waiting externally");
+    case "FOR_REVIEW": return t("待验收", "Awaiting review");
+    case "COMPLETED": return t("已交付", "Delivered");
+    case "FAILED": return t("任务失败", "Task failed");
+    case "CANCELLED": return t("任务已取消", "Task cancelled");
+  }
   if (interaction.taskUpdateByUser) return t("已补充任务信息", "Task information added");
   switch (interaction.workspaceActivity) {
     case "started": return t("派发任务", "Task assigned");
