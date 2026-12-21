@@ -533,10 +533,16 @@ export class PeerMail {
     this.stage(peer, action, id, payload);
     this.db.afterCommit(() => void this.queue(peer, action, id, payload));
   }
+  private paired(workspace: string, peer: string) {
+    const current = this.hosts.connectorDirectory();
+    return current.workspace === workspace && current.peers.some(p => p.id === peer);
+  }
   async forward(peer: string, id: string, input: { method: string; resource: string; admin: boolean }) {
     const { workspace } = this.stage(peer, "channel_write", id, input);
     try {
+      if (!this.paired(workspace, peer)) throw new ServiceError(403, "Pairing unavailable");
       const result = await this.hosts.relay(peer, input);
+      if (!this.paired(workspace, peer)) throw new ServiceError(503, "Unverified channel delivery");
       if (this.sql.isOpen)
         this.sql
           .prepare(
@@ -545,7 +551,7 @@ export class PeerMail {
           .run(workspace, peer, id);
       return result;
     } catch (e) {
-      const rejected = e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
+      const rejected = this.paired(workspace, peer) && e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
       if (this.sql.isOpen)
         this.sql
           .prepare(
@@ -589,10 +595,7 @@ export class PeerMail {
       if (this.sql.isOpen) {
         // A missing pairing is not a terminal receipt. Recheck after transport
         // yields, including on retries after a daemon restart.
-        if (action === "result_ack" || action === "channel_ack") {
-          const current = this.hosts.connectorDirectory();
-          if (current.workspace !== workspace || !current.peers.some(p => p.id === peer)) status = "unknown";
-        }
+        if (!this.paired(workspace, peer)) status = "unknown";
         this.sql
           .prepare(
             `UPDATE mail_outbox SET state=CASE WHEN state='delivered' THEN state ELSE ? END,

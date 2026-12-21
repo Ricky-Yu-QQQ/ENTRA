@@ -323,7 +323,7 @@ it("does not reopen a confirmed channel write when its background retry loses th
   expect(mail.outbox()[0].state).toBe("delivered");
 });
 
-it.each(["result_ack","channel_ack"] as const)("keeps %s pending across revocation before a late reply and restart",async action=>{
+it.each(["result_ack","channel_ack","bot_note","bot_reply"] as const)("keeps %s pending across revocation before a late reply and restart",async action=>{
   let mail=open();
   const reply=Promise.withResolvers<boolean>();
   route.mockReturnValueOnce(reply.promise).mockResolvedValue(true);
@@ -344,4 +344,27 @@ it.each(["result_ack","channel_ack"] as const)("keeps %s pending across revocati
   mail.tick();
   await vi.waitFor(()=>expect(mail.outbox()[0].state).toBe("delivered"));
   expect(route.mock.calls[1]).toEqual(route.mock.calls[0]);
+});
+
+it("does not confirm an old channel write across lost authorization", async () => {
+  const mail = open();
+  const reply = Promise.withResolvers<boolean>();
+  const relay = vi.fn().mockReturnValueOnce(reply.promise).mockResolvedValue(true);
+  Object.assign(node, { relay });
+  const input = { method: "POST", resource: "channel", admin: false };
+  const delivery = mail.forward(host, prompt, input);
+  active = false;
+  reply.resolve(true);
+  await expect(delivery).rejects.toThrow();
+  expect(mail.outbox()[0].state).toBe("unknown");
+  time = 6000;
+  mail.tick();
+  await Promise.resolve();
+  expect(mail.outbox()[0].state).toBe("unknown");
+  expect(relay).toHaveBeenCalledTimes(1);
+  active = true;
+  time = 12000;
+  mail.tick();
+  await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
+  expect(relay.mock.calls[1]).toEqual(relay.mock.calls[0]);
 });
