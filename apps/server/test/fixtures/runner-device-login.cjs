@@ -546,7 +546,7 @@ if (agyUsage) {
           tick();
           break;
         }
-        if (lines.includes("Fixture trace reader")) {
+        if (lines.includes("Fixture trace reader") || lines.includes("Fixture timed reader")) {
           for (const id of ["Reader A", "Reader B"]) {
             const item = { id, type: "mcpToolCall", tool: id };
             notify("item/started", { ...scope, item: { ...item, status: "inProgress" } });
@@ -559,11 +559,14 @@ if (agyUsage) {
             streamTimer = setTimeout(append, 130);
           };
           append();
-          heldForSteer = { ...scope, complete: () => {
+          const finishReader = () => {
             clearTimeout(streamTimer);
             streamTimer = undefined;
+            notify("thread/tokenUsage/updated", { ...scope, tokenUsage: { last: { inputTokens: 42, cachedInputTokens: 0, outputTokens: 10 } } });
             complete(" Reader finished", "reader");
-          } };
+          };
+          if (lines.includes("Fixture timed reader")) setTimeout(finishReader, 4000);
+          else heldForSteer = { ...scope, complete: finishReader };
           break;
         }
         if (lines.includes("Fixture trace load")) {

@@ -454,7 +454,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const live = currentRuns[current];
       if (!peer && live?.parts.size && latest) {
         const prompt = latest.messages.find(m => m.role === "user" && m.runId === live.id);
-        if (prompt && (result.messages.at(-1)?.seq ?? 0) < prompt.seq) {
+        if (prompt?.seq !== undefined && (result.messages.at(-1)?.seq ?? 0) < prompt.seq &&
+            !result.messages.some(m => m.id === prompt.id)) {
           retryIncomplete(current);
           return;
         }

@@ -351,21 +351,27 @@ function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: bool
         resource={p.reply.resource} report={p.report} />}</Index>
     </Show>
     <Show when={result()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
-    <Show when={p.reply.metrics}>{m => <TraceMetricsList metrics={m()} />}</Show>
   </>;
 }
 
 export function RunProcess(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
+  // A transferred open group keeps its live layout. Only a deliberate
+  // expansion of the saved process reveals the newly available metrics.
   const [expanded, setExpanded] = createSignal(!!p.live || p.reply.steps.some(s => p.reading?.groups.has(s.id)));
+  const [openedHistory, setOpenedHistory] = createSignal(false);
   return <section class="run-process" aria-label={t("执行过程", "Execution process")}>
       <button type="button" class="process-toggle" aria-expanded={expanded()} onClick={() => {
         if (expanded()) p.reading?.setGroup(p.reply.steps, false);
+        else if (!p.live) setOpenedHistory(true);
         setExpanded(!expanded());
       }}>
         <Clock3 size={14} aria-hidden="true" />
         <span>{p.reply.durationMs !== undefined ? t("用时 ", "Took ") + elapsedLabel(p.reply.durationMs) : t("执行过程", "Execution process")}</span>
         <ChevronRight class="trace-chevron" size={14} />
       </button>
-    <Show when={expanded()}><ProcessBody {...p} /></Show>
+    <Show when={expanded()}>
+      <ProcessBody {...p} />
+      <Show when={openedHistory() && p.reply.metrics}>{m => <TraceMetricsList metrics={m()} />}</Show>
+    </Show>
   </section>;
 }

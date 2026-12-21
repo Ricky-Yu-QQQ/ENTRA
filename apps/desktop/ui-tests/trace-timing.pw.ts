@@ -1,4 +1,4 @@
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 
 async function workspace(request: APIRequestContext, name: string) {
@@ -339,27 +339,32 @@ test("saved trace replaces the same live process before run_finished", async ({ 
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
 });
 
+async function delayFinish(page: Page, id: string) {
+  let armed=false; const terminal = Promise.withResolvers<() => void>();
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    const remote = socket.connectToServer();
+    const delayed: (string | Buffer)[] = [];
+    remote.onMessage(frame => {
+      const event = JSON.parse(String(frame)).event;
+      if (delayed.length || (armed && event?.conversationId === id && event.type === "run_finished")) {
+        delayed.push(frame);
+        terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
+      } else socket.send(frame);
+    });
+  });
+  return { arm: () => { armed=true; }, promise: terminal.promise };
+}
+
 for (const scenario of ["reading", "expired", "closed"]) {
   test("trace handoff while history leads the terminal event: " + scenario, async ({page, request}) => {
     const id = await workspace(request, "阅读接替");
-    let armed=false; const terminal = Promise.withResolvers<() => void>();
-    await page.routeWebSocket(/\/ws\?/u, socket => {
-      const remote = socket.connectToServer();
-      const delayed: (string | Buffer)[] = [];
-      remote.onMessage(frame => {
-        const event = JSON.parse(String(frame)).event;
-        if (delayed.length || (armed && event?.conversationId === id && event.type === "run_finished")) {
-          delayed.push(frame);
-          terminal.resolve(() => { for (const item of delayed.splice(0)) socket.send(item); });
-        } else socket.send(frame);
-      });
-    });
+    const terminal = await delayFinish(page, id);
     const prompt = (content: string) => request.post("/api/conversations/"+id+"/prompt", {data:{content,allowFollowUp:true}});
     await page.goto("/#chat/" + id);
     await expect(page.locator(".composer textarea")).toBeVisible();
     await prompt("Fixture reply: Seeded\n\n"+"Earlier history.\n\n".repeat(35));
     await expect(page.locator("article.assistant").getByText("Seeded", {exact:true})).toBeVisible();
-    armed=true;
+    terminal.arm();
     await prompt("Fixture streaming output");
     const group = page.locator(".process-group"), row = page.locator(".trace-step").first();
     await group.click();
@@ -413,15 +418,19 @@ for (const scenario of ["reading", "expired", "closed"]) {
   });
 }
 
-test("reader fixture keeps an expanded step during wheel input and handoff", async ({ page, request }) => {
+for (const stale of [false, true]) test("reader fixture keeps body and tool during wheel input and handoff, stale=" + stale, async ({ page, request }) => {
   const id = await workspace(request, "Reader workspace");
+  const terminal = await delayFinish(page, id);
   const prompt = (content: string) => request.post("/api/conversations/" + id + "/prompt",
     { data: { content, allowFollowUp: true } });
   await page.goto("/#chat/" + id);
   await expect(page.locator(".composer textarea")).toBeVisible();
   await prompt("Fixture reply: Reader history\n\n" + "Earlier message.\n\n".repeat(36));
   await expect(page.locator("article.assistant").getByText("Reader history",{exact:true})).toBeVisible();
-  await prompt("Fixture trace reader");
+  const history = "/api/conversations/" + id + "/messages?replyParts=1&compact=1";
+  const old = await (await request.get(history)).json();
+  terminal.arm();
+  await prompt("Fixture timed reader");
   await page.locator(".process-group").filter({hasText:"Reader B"}).click();
   const step = page.locator(".trace-step").filter({hasText:"Reader A"});
   await step.click();
@@ -430,28 +439,75 @@ test("reader fixture keeps an expanded step during wheel input and handoff", asy
   const view = page.locator(".transcript");
   const samples = await view.evaluate(el => {
     const points: number[] = [];
+    const offsets: number[] = [];
     let active = true;
     function sample() {
       points.push(el.scrollTop);
+      const body = el.querySelector(".live-message .bubble p");
+      offsets.push((body?.getBoundingClientRect().top ?? 0) + el.scrollTop);
       if (active) requestAnimationFrame(sample);
     }
     sample();
-    Object.assign(window,{finishWheel:()=>{active=false;return points;}});
+    Object.assign(window,{finishWheel:()=>{active=false;return {points,offsets};}});
     return points[0];
   });
   await page.mouse.wheel(0,-85);
   await expect.poll(()=>view.evaluate(e=>e.scrollTop)).toBeLessThan(samples);
   await page.waitForTimeout(800);
-  const points = await page.evaluate(()=>(window as unknown as {finishWheel:()=>number[]}).finishWheel());
+  const {points, offsets} = await page.evaluate(()=>(window as unknown as {
+    finishWheel:()=>{ points:number[]; offsets:number[] }
+  }).finishWheel());
+  expect(Math.max(...offsets)-Math.min(...offsets)).toBeLessThanOrEqual(1);
   expect(points.length).toBeGreaterThan(5);
   expect(points.slice(1).every((n,i)=>n<=points[i]+1)).toBe(true);
   const y = async () => (await step.boundingBox())!.y;
   const before = await y();
-  expect((await (await prompt("Finish")).json()).delivery).toBe("steered");
+  let served = false;
+  if (stale) await page.route("**/conversations/"+id+"/messages?*", route => {
+    served = true;
+    return route.fulfill({json:old});
+  }, {times:1});
+  await view.evaluate(el=>{
+    const body=()=>[...el.querySelectorAll(".bubble p")].filter(n=>n.textContent==="Reading position.");
+    const y=body()[0].getBoundingClientRect().top;
+    const stats={frames:0,wrong:0,drift:0,changes:[] as string[]};
+    let active=true;
+    function sample(){
+      if(!active) return;
+      stats.frames++;
+      const paragraphs=body();
+      if(paragraphs.length!==8) stats.wrong++;
+      const top=paragraphs[0]?.getBoundingClientRect().top ?? 0;
+      stats.drift=Math.max(stats.drift,Math.abs(top-y));
+      const process=el.querySelector(".run-process:has(.trace-step)");
+      const rows=[...el.querySelectorAll("[data-message-id]")].map(e=>e.getAttribute("data-message-id")?.slice(0,6));
+      const sizes=[...process?.children??[]].map(e=>e.className+":"+e.getBoundingClientRect().height+"+"+getComputedStyle(e).marginTop);
+      const line=[top,el.scrollTop,process?.getBoundingClientRect().height,process?.querySelector(".trace-step")?.getBoundingClientRect().top,rows,sizes].join("/");
+      if(stats.changes.at(-1)!==line) stats.changes.push(line);
+      requestAnimationFrame(sample);
+    }
+    sample();
+    Object.assign(window,{endBody:()=>{active=false;return stats;}});
+  });
+  const release=await terminal.promise;
+  await page.waitForTimeout(1500);
+  release();
   await expect(page.locator(".transcript")).toContainText("Reader finished");
   await expect(page.locator(".live-message")).toHaveCount(0);
   await expect(detail).toContainText("Reader detail");
+  await page.waitForTimeout(300);
+  const stats=await page.evaluate(()=>(window as unknown as {endBody:()=>Record<string,number>}).endBody());
+  console.log("body",stale,stats);
+  expect(stats.frames).toBeGreaterThan(5);
+  expect(stats.wrong).toBe(0);
+  expect(stats.drift).toBeLessThanOrEqual(1);
+  expect(served).toBe(stale);
   expect(Math.abs(await y()-before)).toBeLessThanOrEqual(1);
+  const summary = page.locator(".run-process:has(.trace-step) > .process-toggle").first();
+  await summary.click();
+  await expect(step).toHaveCount(0);
+  await page.locator(".run-process > .process-toggle").last().click();
+  await expect(page.locator(".trace-metrics")).toContainText("首字延迟");
 });
 
 test("partial history keeps the selected live tool and its original output index", async ({page,request}) => {
