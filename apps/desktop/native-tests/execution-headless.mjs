@@ -51,7 +51,8 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   const page = await browser.newPage({ locale: "zh-CN" });
   page.setDefaultTimeout(5000);
   await page.addInitScript(() => {
-    if (location.protocol === "http:") sessionStorage.setItem("entra.launched", "1");
+    if (location.protocol === "http:")
+      sessionStorage.setItem("entra.launched", "1");
   });
   const token = (await readFile(join(host.data, "local-token"), "utf8")).trim();
   expect(
@@ -61,13 +62,23 @@ test("candidate desktop with isolated native fixtures", async (t) => {
       })
     ).status(),
   ).toBe(204);
+  if (process.env.ENTRA_DELAY_ROSTER === "1")
+    await page.route("**/api/agents", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      await route.continue();
+    });
   const feed = page.locator(".transcript");
   const enter = async (text) => {
     const box = page.locator(".composer textarea");
     await box.fill(text);
     await expect(box).toHaveValue(text);
+    await expect(page.locator(".composer-toolbar .send:enabled")).toHaveCount(
+      1,
+    );
     const [response] = await Promise.all([
-      page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/prompt")),
+      page.waitForResponse(
+        (r) => r.request().method() === "POST" && r.url().endsWith("/prompt"),
+      ),
       box.press("Enter"),
     ]);
     expect(response.status()).toBe(202);
