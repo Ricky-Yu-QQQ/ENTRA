@@ -30,7 +30,10 @@ export class ExecutionDirectory {
     readonly command: string,
   ) {
     storage.sqlite.exec(`CREATE TABLE IF NOT EXISTS execution_pending_steers(
-      turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id))`);
+      turn_id TEXT PRIMARY KEY REFERENCES turns(id), run_id TEXT NOT NULL REFERENCES runs(id));
+      CREATE TABLE IF NOT EXISTS execution_approval_fences(
+        id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id),
+        stage TEXT NOT NULL CHECK(stage IN ('pending','dispatching','resolved')))`);
   }
   private steering = new Map<
     string,
@@ -67,6 +70,18 @@ export class ExecutionDirectory {
       )
       .map((p) => p.approval);
   }
+  interruptedApprovals(scope: ThreadScope) {
+    if (!this.allows(scope)) return [];
+    return this.storage.sqlite
+      .prepare(
+        `SELECT f.id,f.run_id runId,f.stage FROM execution_approval_fences f
+      JOIN runs r ON r.id=f.run_id JOIN turns t ON t.id=r.turn_id JOIN turn_inputs i ON i.turn_id=t.id AND i.ordinal=0
+      WHERE t.conversation_id=? AND t.agent_id=? AND i.scope_id=? AND i.generation=? AND r.state='RUNNING'
+      AND r.attempt=t.attempt_count AND t.state='RUNNING' ORDER BY f.rowid`,
+      )
+      .all(scope.conversationId, scope.agentId, scope.scopeId, scope.generation)
+      .filter((row) => !this.pending.has(String(row.id)));
+  }
   async decide(id: string, approved: boolean) {
     const p = this.pending.get(id);
     if (!p || !this.allows(p.scope)) return;
@@ -76,6 +91,16 @@ export class ExecutionDirectory {
       )
       .get(p.approval.runId, p.scope.agentId, p.scope.conversationId);
     if (!row) return;
+    // Persist uncertainty before crossing the process boundary. A restarted
+    // daemon cannot exercise a grant from a different native session.
+    if (
+      !this.storage.sqlite
+        .prepare(
+          "UPDATE execution_approval_fences SET stage='dispatching' WHERE id=? AND run_id=? AND stage='pending'",
+        )
+        .run(id, p.approval.runId).changes
+    )
+      return;
     this.pending.delete(id);
     await p.resolve(approved);
     this.changed?.(p.scope);
@@ -169,6 +194,16 @@ export class ExecutionDirectory {
             conversationId: scope.conversationId,
             status: "pending",
           });
+          if (
+            !this.storage.sqlite
+              .prepare(
+                "INSERT OR IGNORE INTO execution_approval_fences VALUES(?,?,'pending')",
+              )
+              .run(id, ctx.runId).changes
+          ) {
+            stop();
+            return;
+          }
           this.pending.set(id, {
             scope,
             approval,
@@ -181,8 +216,15 @@ export class ExecutionDirectory {
           });
           this.changed?.(scope);
         }
-        if (event.type === "approval_resolved")
-          this.pending.delete(event.approvalId);
+        if (event.type === "approval_resolved") {
+          this.storage.sqlite
+            .prepare(
+              "UPDATE execution_approval_fences SET stage='resolved' WHERE id=? AND run_id=?",
+            )
+            .run(event.approvalId, ctx.runId);
+          if (this.pending.get(event.approvalId)?.approval.runId === ctx.runId)
+            this.pending.delete(event.approvalId);
+        }
         if (event.type === "message_delta" && event.phase === "commentary") {
           const id = "commentary:" + (event.itemId ?? "");
           const previous = steps.get(id);

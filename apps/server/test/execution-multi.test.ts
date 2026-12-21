@@ -67,13 +67,15 @@ it.each([false, true])(
       storage.close();
     }
     let trace = "";
+    let interrupted: { id: string; runId: string } | undefined;
     const ids: string[] = [];
     try {
       for (const phase of execution
-        ? ["initial", "restart", "provisioned", "reopen"]
+        ? ["initial", "restart", "provisioned", "reopen", "recover"]
         : ["initial"]) {
         const restart = phase !== "initial";
-        const provisioned = phase === "provisioned" || phase === "reopen";
+        const provisioned =
+          phase === "provisioned" || phase === "reopen" || phase === "recover";
         if (phase === "provisioned") {
           const db = new DatabaseSync(join(data, "execution.sqlite"));
           db.exec("DELETE FROM conversations WHERE id='main'");
@@ -154,6 +156,36 @@ it.each([false, true])(
             expect(
               index.conversations.map((c: { id: string }) => c.id).sort(),
             ).toEqual([...ids].sort());
+            const readApproval = async (id: string) =>
+              await (await api("conversations/" + id + "/messages")).json();
+            if (phase === "recover") {
+              expect(
+                (await (await fetch(url + "/health")).json()).executionPaused,
+              ).toBe(true);
+              const state = await readApproval(ids[8]);
+              expect(state.approvals).toEqual([]);
+              expect(state.interruptedApprovals).toEqual([
+                { ...interrupted, stage: "pending" },
+              ]);
+              expect((await readApproval(ids[0])).interruptedApprovals).toEqual(
+                [],
+              );
+              expect(
+                (
+                  await api("approvals/" + interrupted!.id + "/resolve", {
+                    approved: true,
+                  })
+                ).status,
+              ).toBe(409);
+              expect(
+                (
+                  await api("conversations/" + ids[8] + "/prompt", {
+                    content: "no replay",
+                  })
+                ).status,
+              ).toBe(503);
+              continue;
+            }
             if (phase === "provisioned") {
               const created = await api("agents", bot("Provisioned"));
               expect(created.status).toBe(201);
@@ -180,6 +212,23 @@ it.each([false, true])(
                   { timeout: 4000 },
                 )
                 .toBe(id);
+            if (phase === "reopen") {
+              expect(
+                (
+                  await api("conversations/" + ids[8] + "/prompt", {
+                    content: "Fixture uninterrupted answer",
+                  })
+                ).status,
+              ).toBe(202);
+              await expect
+                .poll(
+                  async () =>
+                    (await readApproval(ids[8])).approvals[0]?.summary,
+                )
+                .toBe("Finish the answer");
+              const { id, runId } = (await readApproval(ids[8])).approvals[0];
+              interrupted = { id, runId };
+            }
             continue;
           }
           if (!restart) {
@@ -564,7 +613,7 @@ it.each([false, true])(
               (await api("conversations/" + id + "/messages")).status,
             ).toBe(200);
         } finally {
-          child.kill("SIGTERM");
+          child.kill(phase === "reopen" ? "SIGKILL" : "SIGTERM");
           await done;
         }
       }
