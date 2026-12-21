@@ -258,3 +258,82 @@ it("returns exhausted workspace attempts to review instead of stranding an open 
   );
   db.close();
 });
+
+it.each(["resume", "cancel"])(
+  "commits one terminal wake_parent and fences late output: %s",
+  async (action) => {
+    const db = candidate();
+    let allow = true;
+    const runtime = () =>
+      new ExecutionRuntime(
+        db,
+        (s) => s.conversationId !== "main" || allow,
+        () => side,
+      );
+    const host = runtime();
+    host.queue.enqueue(input);
+    let taskId = "";
+    await host.runNext(scope, "p", async (c) => {
+      expect(c.wake_parent).toBeUndefined();
+      taskId = c.startTask({
+        threadId: "side",
+        key: "k",
+        title: "check",
+        description: "work",
+      });
+      return { type: "silent" };
+    });
+    let replay!: () => void;
+    await host.runNext(side, "p", async (c) => {
+      expect(c.wake_parent).toBeTypeOf("function");
+      const wake = c.wake_parent!;
+      const args = { reason: "blocked", message: "Need credentials" };
+      expect(() => wake({ ...args, target: "other" })).toThrow();
+      expect(() => wake({ ...args, message: "x".repeat(2001) })).toThrow();
+      allow = false;
+      expect(() => wake(args)).toThrow();
+      allow = true;
+      expect(c.signal.aborted).toBe(false);
+      const receipt = wake(args);
+      replay = () => {
+        expect(c.signal.aborted).toBe(true);
+        expect(wake(args)).toEqual(receipt);
+        expect(() => wake({ ...args, message: "different" })).toThrow();
+      };
+      return { type: "answer", body: "late" };
+    });
+    replay();
+    expect(
+      db.prepare("SELECT end_reason FROM runs ORDER BY rowid DESC").get()
+        ?.end_reason,
+    ).toBe("handed_off");
+    expect(db.prepare("SELECT * FROM messages").all()).toHaveLength(0);
+    const restarted = runtime();
+    await restarted.runNext(scope, "p", async (c) => {
+      expect(c.inputs[0].body).toContain("Need credentials");
+      expect(c.status(taskId).status).toBe("WAITING_EXTERNAL");
+      const args = {
+        action: "resume",
+        taskId,
+        revision: 1,
+        runId: JSON.parse(String(c.inputs[0].body)).runId,
+        message: "ready",
+      };
+      c.updateTask(
+        action === "resume" ? args : { action: "cancel", taskId, revision: 1 },
+      );
+      expect(() => c.updateTask(args)).toThrow();
+      return { type: "silent" };
+    });
+    if (action === "resume")
+      await expect(
+        restarted.runNext(side, "wrong", async () => ({ type: "silent" })),
+      ).rejects.toThrow();
+    const result = await restarted.runNext(side, "p", async (c) => {
+      expect(c.inputs[0].body).toContain("ready");
+      return { type: "answer", body: "done" };
+    });
+    expect(!!result).toBe(action === "resume");
+    db.close();
+  },
+);

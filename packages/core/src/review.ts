@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { BusinessTaskSchema, checkField } from "@entra/contracts";
+import {
+  BusinessTaskSchema,
+  checkField,
+  executionInputs,
+} from "@entra/contracts";
 import {
   atomic,
   TurnScheduler,
@@ -189,6 +193,121 @@ export class WorkReview {
         description,
       );
       return revision + 1;
+    });
+  }
+  interrupt(a: Attempt, raw: unknown) {
+    const args = executionInputs.wake_parent.parse(raw);
+    return atomic(this.db, () => {
+      this.queue.check(a.scope);
+      const old = this.db
+        .prepare(
+          `SELECT p.parent_turn,body,i.agent_id,i.conversation_id,i.generation,i.scope_id
+      FROM parent_requests p JOIN turn_inputs i ON i.turn_id=p.parent_turn AND i.ordinal=0
+      JOIN turn_payloads d USING(turn_id,ordinal) JOIN runs r ON r.id=p.run_id JOIN business_tasks b ON b.id=p.task_id
+      WHERE p.run_id=? AND r.turn_id=? AND b.status IN ('WAITING_USER','WAITING_EXTERNAL') AND p.resumed IS NULL`,
+        )
+        .get(a.run.id, a.run.turnId);
+      if (old) {
+        this.queue.check({
+          agentId: String(old.agent_id),
+          conversationId: String(old.conversation_id),
+          generation: Number(old.generation),
+          scopeId: String(old.scope_id),
+        });
+        const saved = JSON.parse(String(old.body));
+        if (saved.message !== args.message || saved.reason !== args.reason)
+          throw Error("Conflicting handoff");
+        return String(old.parent_turn);
+      }
+      const turn = this.active(a);
+      const row = this.db
+        .prepare(
+          `SELECT b.id,b.revision,b.origin_conversation_id,o.scope_id,o.generation
+       FROM task_turns l JOIN business_tasks b ON l.task_id=b.id JOIN work_origins o ON o.task_id=b.id
+       WHERE l.turn_id=? AND l.role='execute' AND l.revision=b.revision AND b.status='IN_PROGRESS'
+       AND b.owner_agent_id=? AND b.workspace_id=? AND o.workspace_scope=? AND o.workspace_generation=?`,
+        )
+        .get(
+          turn.id,
+          turn.agentId,
+          turn.conversationId,
+          a.scope.scopeId,
+          a.scope.generation,
+        );
+      if (!row) throw Error("Inactive workspace");
+      const parent = this.queue.enqueue({
+        agentId: turn.agentId,
+        conversationId: String(row.origin_conversation_id),
+        scopeId: String(row.scope_id),
+        generation: Number(row.generation),
+        source: "resume",
+        sourceId: String(row.id),
+        eventId: "blocked:" + a.run.id,
+        body: JSON.stringify({
+          taskId: row.id,
+          revision: row.revision,
+          runId: a.run.id,
+          ...args,
+        }),
+      });
+      this.db
+        .prepare(
+          "INSERT INTO parent_requests(run_id,task_id,revision,parent_turn,reason) VALUES(?,?,?,?,?)",
+        )
+        .run(a.run.id, row.id, row.revision, parent, args.reason);
+      this.db
+        .prepare("UPDATE business_tasks SET status=? WHERE id=?")
+        .run(
+          args.reason === "needs_decision"
+            ? "WAITING_USER"
+            : "WAITING_EXTERNAL",
+          row.id,
+        );
+      this.queue.finish(a, "handoff");
+      return parent;
+    });
+  }
+  resumeWork(
+    a: Attempt,
+    id: string,
+    revision: number,
+    runId: string,
+    message: string,
+  ) {
+    atomic(this.db, () => {
+      const job = this.status(a, id);
+      checkField("update", message);
+      const row = this.db
+        .prepare(
+          `SELECT o.workspace_scope,o.workspace_generation FROM parent_requests p
+        JOIN work_origins o ON o.task_id=p.task_id WHERE p.task_id=? AND revision=? AND run_id=? AND resumed IS NULL`,
+        )
+        .get(id, revision, runId);
+      if (
+        !row ||
+        job.revision !== revision ||
+        !["WAITING_USER", "WAITING_EXTERNAL"].includes(job.status)
+      )
+        throw Error("Inactive handoff");
+      const next = this.queue.enqueue({
+        agentId: job.ownerAgentId,
+        conversationId: job.workspaceId!,
+        scopeId: String(row.workspace_scope),
+        generation: Number(row.workspace_generation),
+        source: "workspace",
+        sourceId: id,
+        eventId: "continue:" + runId,
+        body: JSON.stringify({ description: job.description, runId, message }),
+      });
+      this.db
+        .prepare("UPDATE parent_requests SET resumed=? WHERE run_id=?")
+        .run(next, runId);
+      this.db
+        .prepare("INSERT INTO task_turns VALUES(?,?,'execute',?)")
+        .run(id, next, revision);
+      this.db
+        .prepare("UPDATE business_tasks SET status='IN_PROGRESS' WHERE id=?")
+        .run(id);
     });
   }
   record(a: Attempt, messageId: string, body: string, failed = false) {
@@ -530,7 +649,17 @@ export class WorkReview {
   }
   cancel(a: Attempt, id: string, revision: number) {
     atomic(this.db, () => {
-      this.open(a, id, revision);
+      const job = this.status(a, id);
+      if (job.revision !== revision) throw Error("Inactive revision");
+      if (["WAITING_USER", "WAITING_EXTERNAL"].includes(job.status)) {
+        const row = this.db
+          .prepare(
+            "SELECT parent_turn FROM parent_requests WHERE task_id=? AND revision=? AND resumed IS NULL",
+          )
+          .get(id, revision);
+        if (row && row.parent_turn !== a.run.turnId)
+          this.queue.cancelWork(a.scope, String(row.parent_turn));
+      } else this.open(a, id, revision);
       this.invalidate(a.scope, id, revision);
       this.stopLinked(a, id, true);
       this.db

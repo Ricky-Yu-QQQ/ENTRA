@@ -29,6 +29,15 @@ export const updateTaskInput = z.discriminatedUnion("action", [
       message: fieldSchema("update"),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal("resume"),
+      taskId: id,
+      revision,
+      runId: id,
+      message: fieldSchema("update"),
+    })
+    .strict(),
   z.object({ action: z.literal("cancel"), taskId: id, revision }).strict(),
   z
     .object({
@@ -41,6 +50,8 @@ export const updateTaskInput = z.discriminatedUnion("action", [
     .strict(),
 ]);
 type Context = {
+  signal: AbortSignal;
+  wake_parent?: (raw: unknown) => string;
   runId: string;
   inputs: ReturnType<TurnScheduler["inputs"]>;
   results: ReturnType<WorkReview["results"]>;
@@ -101,6 +112,14 @@ export class ExecutionRuntime {
   private update(a: Attempt, raw: unknown) {
     const args = updateTaskInput.parse(raw);
     return atomic(this.db, () => {
+      if (args.action === "resume")
+        return this.review.resumeWork(
+          a,
+          args.taskId,
+          args.revision,
+          args.runId,
+          args.message,
+        );
       if (args.action === "revise")
         return this.review.revise(a, args.taskId, args.revision, args.message);
       if (args.action === "cancel")
@@ -187,7 +206,21 @@ export class ExecutionRuntime {
     const assignment = this.db
       .prepare("SELECT 1 FROM task_turns WHERE turn_id=? AND role='execute'")
       .get(turn.id);
-    const decision = await runner({
+    const stop = new AbortController();
+    let release!: () => void;
+    const stopped = new Promise<undefined>((resolve) => {
+      release = () => resolve(undefined);
+    });
+    const running = runner({
+      signal: stop.signal,
+      ...(assignment && {
+        wake_parent: (raw: unknown) => {
+          const receipt = this.review.interrupt(attempt, raw);
+          release();
+          stop.abort();
+          return receipt;
+        },
+      }),
       runId: attempt.run.id,
       inputs: this.queue.inputs(attempt),
       results: this.review.results(attempt),
@@ -209,6 +242,8 @@ export class ExecutionRuntime {
       },
       updateTask: (raw) => this.update(attempt, raw),
     });
+    const decision = await Promise.race([stopped, running]);
+    if (!decision || stop.signal.aborted) return turn.id;
     return atomic(this.db, () => {
       // A final retry cannot be queued. Persist terminal failure evidence
       // through the same transaction as any other failed workspace run.

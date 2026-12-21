@@ -53,7 +53,7 @@ export class TurnScheduler {
     )
       throw Error("Requires isolated execution schema");
   }
-  private check(s: ThreadScope) {
+  check(s: ThreadScope) {
     if (
       !this.authorize(s) ||
       !this.db
@@ -249,6 +249,13 @@ export class TurnScheduler {
         )
         .get(s.conversationId, s.agentId, s.scopeId, s.generation);
       if (!row) return;
+      const original = this.db
+        .prepare(
+          "SELECT provider_id FROM parent_requests p JOIN runs r ON r.id=p.run_id WHERE resumed=?",
+        )
+        .get(row.id);
+      if (original && original.provider_id !== providerId)
+        throw Error("Resume requires original provider");
       const next = this.apply(this.read(String(row.id), s), {
         type: "start",
         owner,

@@ -6,6 +6,10 @@ CREATE TABLE work_origins(
  request_key TEXT NOT NULL, scope_id TEXT NOT NULL,generation INTEGER NOT NULL,
  workspace_scope TEXT NOT NULL, workspace_generation INTEGER NOT NULL,
  UNIQUE(creator,request_key));
+CREATE TABLE parent_requests(
+ run_id TEXT PRIMARY KEY REFERENCES runs(id),task_id TEXT NOT NULL REFERENCES business_tasks(id),
+ revision INTEGER NOT NULL,parent_turn TEXT NOT NULL UNIQUE REFERENCES turns(id),reason TEXT NOT NULL,
+ resumed TEXT UNIQUE REFERENCES turns(id));
 CREATE TABLE requirements(task_id TEXT REFERENCES business_tasks(id), revision INTEGER NOT NULL,description TEXT NOT NULL,
  PRIMARY KEY(task_id,revision));
 CREATE TABLE work_results(
