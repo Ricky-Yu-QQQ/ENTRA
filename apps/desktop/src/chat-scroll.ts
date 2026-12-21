@@ -5,6 +5,7 @@ import { onCleanup } from "solid-js";
 export function createChatScroll(view: () => HTMLElement | undefined, active: () => boolean, nearStart?: () => void) {
   const state = { follow: true, lastOffset: 0, scrollInputUntil: 0 };
   let down = false, up = false;
+  let wheelBottom = Infinity;
   let anchor: { tool?: boolean; id: string; top: number } | undefined;
 
   function remember() {
@@ -63,6 +64,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     }
   }
   function allow(scrollingDown = false, scrollingUp = false) {
+    wheelBottom = Infinity;
     up = scrollingUp;
     down = scrollingDown;
     state.scrollInputUntil = performance.now() + 250;
@@ -82,6 +84,7 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
     el.addEventListener("wheel", e => {
       if (!e.deltaY || e.ctrlKey) return;
       allow(e.deltaY > 0, e.deltaY < 0);
+      if (down) wheelBottom = el.scrollHeight - el.clientHeight;
       if (up && state.follow && el.scrollHeight > el.clientHeight) {
         state.follow = false;
         remember();
@@ -103,7 +106,14 @@ export function createChatScroll(view: () => HTMLElement | undefined, active: ()
       // WebKit can clamp the offset while replacing Markdown during a downward gesture.
       if (performance.now() >= state.scrollInputUntil || (down && el.scrollTop < state.lastOffset)) return restore();
       if (up && el.scrollTop > state.lastOffset) return restore();
-      state.follow = !up && el.scrollHeight - el.clientHeight - el.scrollTop < 70;
+      // A stream can grow between reaching the wheel's original limit and
+      // delivery of its scroll event. Do not infer arrival from deltaY alone.
+      const arrived = down && el.scrollTop > state.lastOffset && Math.abs(el.scrollTop - wheelBottom) < 1;
+      state.follow = !up && (arrived || el.scrollHeight - el.clientHeight - el.scrollTop < 70);
+      if (arrived) {
+        wheelBottom = Infinity;
+        return toEnd();
+      }
       remember();
       if (state.lastOffset < 96 && !down) nearStart?.();
     }, options);

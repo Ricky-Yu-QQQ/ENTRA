@@ -319,3 +319,30 @@ for (const reverse of [false, true]) test(reverse ? "backwards layout during upw
   },reverse);
   expect(after).toBe(before);
 });
+
+test("a downward wheel reaching the bottom before its scroll event keeps following growth", async ({page,request})=>{
+  const {conversation}=await (await request.post("/api/agents",{data:{name:"Bottom",providerId:"codex-app-server",greetingLanguage:"zh-CN"}})).json();
+  await page.goto("/#chat/"+conversation.id);
+  const editor=page.locator(".composer textarea");
+  await editor.fill("Fixture reply: Seeded\n\n"+"Earlier message.\n\n".repeat(50));
+  await editor.press("Enter");
+  const view=page.locator(".transcript");
+  await expect(view.locator("article.assistant").getByText("Seeded",{exact:true})).toBeVisible();
+  await expect.poll(()=>view.evaluate(el=>el.scrollTop)).toBeGreaterThan(300);
+  const gap=await view.evaluate(async el=>{
+    const frame=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+    await frame();
+    el.dispatchEvent(new WheelEvent("wheel",{deltaY:-200}));
+    el.scrollTop-=200;
+    el.dispatchEvent(new Event("scroll"));
+    el.dispatchEvent(new WheelEvent("wheel",{deltaY:5000}));
+    el.scrollTop=el.scrollHeight;
+    const block=document.createElement("div");
+    block.style.height="150px";
+    el.querySelector(".feed")!.append(block);
+    el.dispatchEvent(new Event("scroll"));
+    await frame();await frame();
+    return el.scrollHeight-el.clientHeight-el.scrollTop;
+  });
+  expect(gap).toBeLessThan(2);
+});
