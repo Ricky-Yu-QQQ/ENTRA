@@ -372,6 +372,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setSavedReply(value);
     save(`${draftKey()}.reply`, value ?? null);
   }
+  let executionRefresh: ReturnType<typeof setTimeout> | undefined;
   const remoteHistoryPending = new Map<string, { again: boolean; promise: Promise<void> }>();
   // Bound repair reads independently of ordinary refreshes and peer backoff.
   let repair: { conversation: string; attempt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
@@ -433,7 +434,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "&compact=1";
     if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
     try {
-      const delta = await api<ChatHistory & { from?: number }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
+      const delta = await api<ChatHistory & { from?: number; executionPending?: boolean }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
       // Acknowledged prompts may extend the cached prefix. Replace that tail with the authoritative delta.
       // A user may have paged backwards while this delta was in flight.
       const latest = histories.get(current);
@@ -498,6 +499,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         }
         if (repair?.conversation === current) stopRepair();
       });
+      if (!peer && current === id()) {
+        clearTimeout(executionRefresh);
+        if (delta.executionPending === true) executionRefresh = setTimeout(() => {
+          if (!disposed && current === id() && !historyRequests.has(current)) void history(true).catch(report);
+        }, 750);
+      }
       const conversation = peer && chats().find(({ id }) => id === current);
       if (conversation) remoteCache.remember(conversation, threadFor(current), result);
     } catch (error) {
@@ -1321,6 +1328,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   onMount(() => window.addEventListener("storage", syncReadReplies));
   onCleanup(() => {
     disposed = true;
+    clearTimeout(executionRefresh);
     stopRepair();
     if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
     stopJournal?.();
