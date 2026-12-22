@@ -196,11 +196,13 @@ it.each(["bot_note", "bot_reply"] as const)("replays a lost %s acknowledgement w
     throw new ServiceError(504, "ack lost");
   });
   expect(await mail.queue(host, action, prompt, { id: prompt })).toBe("pending");
+  db.sqlite.prepare("INSERT INTO bot_receipts VALUES(?,'internal','owner','thread',?,?,60000,'pending',0)").run("receipt",prompt,host+"~bot");
   db.close();
   mail = open();
   time = 5000;
   mail.tick();
   await vi.waitFor(() => expect(db.sqlite.prepare("SELECT state FROM mail_outbox").get()?.state).toBe("delivered"));
+  expect(db.sqlite.prepare("SELECT status FROM bot_receipts WHERE id='receipt'").get()?.status).toBe("delivered");
   expect(accepted.size).toBe(1);
   expect(await mail.queue(host, action, prompt, { id: prompt })).toBe("duplicate");
   expect(route).toHaveBeenCalledTimes(2);
