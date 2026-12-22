@@ -2429,7 +2429,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const privateCheck='"body":"Reply directly across hosts"';
   const privateReview = Promise.withResolvers<string>();
   const reviewEnd = Promise.withResolvers<void>();
-  const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
+  const turns = new Map([quiet,privateCheck,'"body":"Investigate handoff"', "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
   const resumedInputs: string[] = [];
@@ -2604,6 +2604,14 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
     const macId=(await api(mac,"workspace")).hostId;
+    const handoffKey = '"body":"Investigate handoff"';
+    const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
+    expect(privateWork.taskId).toBeTruthy();
+    const workerId = await waitTurn(handoffKey);
+    const secret = "Secret decision for the requesting peer";
+    expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});
+    turns.get(handoffKey)!.done.resolve();
+    expect(JSON.stringify(await api(linux,entryPath))).not.toContain(secret);
     const delegated = await tool("start_task", { title:"Peer evidence", description:"Check private artifact", newWorkspace:"Private evidence" },receiver);
     turns.get(privateCheck)!.done.resolve();
     const reviewer=await privateReview.promise;
