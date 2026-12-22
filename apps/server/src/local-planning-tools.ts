@@ -1,3 +1,4 @@
+import { firstReceipt } from "./first-receipt.js";
 import { createHash } from "node:crypto";
 import type { OutcomeManager, RoutineScheduler } from "@entra/cognition";
 import { OutcomeStatusSchema, RoutineScheduleSchema } from "@entra/contracts";
@@ -72,6 +73,7 @@ export function registerPlanningTools(server: McpServer, context: LocalRunMcpCon
       needs: z.array(note).max(12).optional(), results: z.array(note).max(12).optional(),
       taskIds: z.array(id).max(24).optional(), routineIds: z.array(id).max(24).optional() }).strict(), annotations: write,
   }, ({ id: outcomeId, creationReason, milestones, ...changes }) => reply(() => journal.commit((append) => {
+    firstReceipt(database,context.run).check();
     if (!outcomeId && !creationReason) throw new ServiceError(400, "Specify user_requested or long_term when creating a goal.");
     if (!outcomeId && creationReason === "long_term") {
       if (!milestones || new Set(milestones).size < 2 || !changes.needs?.length) {
@@ -106,6 +108,7 @@ export function registerPlanningTools(server: McpServer, context: LocalRunMcpCon
     inputSchema: z.object({ title, prompt: note, intervalMinutes: z.number().int().positive().default(60),
       schedule: RoutineScheduleSchema.optional(), outcomeId: id.optional(), enabled: z.boolean().optional() }).strict(), annotations: write,
   }, (input) => reply(() => journal.commit((append) => {
+    firstReceipt(database,context.run).check();
     if (input.outcomeId) checkGoal(input.outcomeId);
     const routineId = stableId("automation", input);
     const saved = database.getRoutine(routineId);

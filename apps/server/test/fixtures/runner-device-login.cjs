@@ -698,6 +698,11 @@ if (agyUsage) {
             } }),
           });
           const { result } = await response.json();
+          if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+            const ack = await call("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
+            if (!ack.messageId) throw Error("Missing acceptance receipt");
+            return call(name, args);
+          }
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };

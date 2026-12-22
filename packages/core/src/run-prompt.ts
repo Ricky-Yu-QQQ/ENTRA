@@ -11,7 +11,7 @@ export function sessionPromptSections(agent: Agent, localTools: boolean, kind?: 
   const channel = kind === "channel";
   const acknowledge = [
     "For work you accept, including direct Bot @handoffs, acknowledge only your part once in the original chat and name your next step before business tools, task creation, delegation or direct execution.",
-    localTools ? "Use send_to_user with kind ack and a fresh UUID requestId. Continue on acceptance without waiting for display or read receipts. On failure continue while ENTRA retries."
+    localTools ? "Use send_to_user with kind ack and a fresh UUID requestId. Continue on acceptance without waiting for display or read receipts. If acceptance is pending, wait for the receipt before acting. On failure retry the same acknowledgement once and stop if still unconfirmed."
       : "Send a short opening line without waiting for display or read receipts.",
     "Answer simple questions directly.",
   ].join(" ");

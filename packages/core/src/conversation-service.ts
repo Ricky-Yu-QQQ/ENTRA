@@ -1601,8 +1601,12 @@ export class ExecutionCoordinator {
     switch (event.type) {
       case "run_finished":
         if (!execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+            this.database.hasUserPrompt(run) && !this.database.sqlite.prepare(`SELECT 1 FROM task_plans WHERE origin_run_id=?
+              UNION ALL SELECT 1 FROM background_waits WHERE run_id=?
+              UNION ALL SELECT 1 FROM assistant_messages WHERE sender_run_id=? AND expects_reply=1`).get(run.id,run.id,run.id) &&
             !execution.formal?.final && !execution.replies.size && !execution.surfaces.size && !event.artifacts?.length) {
-          if (!execution.reminded && execution.handle && execution.mcp) {
+          if (!execution.reminded && execution.handle && execution.mcp && (!this.database.unified ||
+              this.database.sqlite.prepare("INSERT OR IGNORE INTO reply_reminders(turn_id) SELECT turn_id FROM runs WHERE id=?").run(run.id).changes)) {
             execution.reminded=true;
             const session=execution.handle.id;
             queueMicrotask(()=>{

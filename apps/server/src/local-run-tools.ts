@@ -1,3 +1,4 @@
+import { firstReceipt } from "./first-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
@@ -106,8 +107,13 @@ export function createRunToolServer(
   };
   const kind = database.getThread(run.conversationId)?.kind;
   const worker = kind === "side" || kind === "task";
+  const receiptGate = firstReceipt(database,run);
+  const action = (work:()=>unknown) => reply(()=>{
+    if (!worker) receiptGate.check();
+    return work();
+  });
   if (!worker) registerPlanningTools(mcp, context, database, reply);
-  if (connectors) registerConnectorTools(mcp, context, connectors, reply,
+  if (connectors) registerConnectorTools(mcp, context, connectors, action,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
@@ -344,7 +350,8 @@ export function createRunToolServer(
       inputSchema:z.object({requestId:z.string().uuid().optional(),content:fieldSchema("userContent").trim(),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
     }, ({ content, kind, to, requestId }) => reply(() => {
       const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
-      const send = () => publishOnce(key, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
+      const publish = (id?:string) => publishOnce(id, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
+      const send = () => kind==="ack" && !to ? receiptGate.submit(content,publish) : publish(key);
       try {
         return send();
       } catch (error) {
@@ -364,6 +371,7 @@ export function createRunToolServer(
         recipients:z.array(id).min(1).max(8).optional(),
       }).strict(),
     },input=>reply(async()=>{
+      if (!input.replyTo && !worker) receiptGate.check();
       if(input.recipients) {
         const current = database.getChannelDelivery(run.taskId);
         if (!context.channelTools || !current || input.target.type !== "channel" || current.channelId !== input.target.id ||
@@ -401,13 +409,13 @@ export function createRunToolServer(
       annotations: mutation,
     }, input => {
       const result = conditionalInputs.start_task.safeParse(input);
-      return result.success ? reply(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
+      return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
       inputSchema: z.object({ taskId: id, message }).strict(), annotations: mutation,
-    }, ({ taskId, message }) => reply(() => updateTask(taskId, message)));
+    }, ({ taskId, message }) => action(() => updateTask(taskId, message)));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -420,28 +428,28 @@ export function createRunToolServer(
     if (createWorkspace) mcp.registerTool("create_workspace", {
       description: "Create an empty workspace. Set autoArchive for temporary work. Keep it open for ongoing work or when requested.",
       inputSchema: z.object({ title, autoArchive: z.boolean().default(false) }).strict(), annotations: mutation,
-    }, ({ title, autoArchive }) => reply(() => createWorkspace(title, autoArchive)));
+    }, ({ title, autoArchive }) => action(() => createWorkspace(title, autoArchive)));
 
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
       inputSchema: z.object({ threadId: id, message: fieldSchema("workspaceMessage").trim(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId, message, taskId }) => reply(() => messageWorkspace(threadId, message, taskId)));
+    }, ({ threadId, message, taskId }) => action(() => messageWorkspace(threadId, message, taskId)));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {
       description: "Reopen this Bot's archived workspace only on an explicit user request to resume that work. Ask which workspace if ambiguous. Then use update_task for existing work, start_task for a new one.",
       inputSchema: z.object({ threadId: id }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId }) => reply(() => reopenWorkspace(threadId)));
+    }, ({ threadId }) => action(() => reopenWorkspace(threadId)));
 
     const archiveWorkspace = assistantTools.archiveWorkspace;
     if (archiveWorkspace) mcp.registerTool("archive_workspace", {
       description: "Archive a finished workspace when the user requests it. Keeps its history and allows it to be reopened. Requires no running or queued work in that workspace.",
       inputSchema: z.object({ threadId: id }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId }) => reply(() => archiveWorkspace(threadId)));
+    }, ({ threadId }) => action(() => archiveWorkspace(threadId)));
 
     const wakeParent = assistantTools.wakeParent;
     if (wakeParent) mcp.registerTool("wake_parent", {
