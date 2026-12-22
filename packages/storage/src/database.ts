@@ -869,12 +869,19 @@ export class EntraDatabase {
     return rows.map(({ unavailable, ...row }) => unavailable ? { ...row, cacheHitUnavailable: true } : row);
   }
 
+  turnSource(id: string): Turn["source"] | undefined {
+    if (!this.unified) return;
+    return this.sqlite.prepare("SELECT origin_kind FROM turn_metadata WHERE id=?").get(id)?.origin_kind as Turn["source"] | undefined;
+  }
+
   upsertTask = (value: typeof schema.tasks.$inferInsert, origin?: Turn["source"]): Task => {
     if (!this.unified) return this.tasks.upsert(value);
     return this.transaction(() => {
-      const prior = this.sqlite.prepare("SELECT origin_kind FROM turn_metadata WHERE id=?").get(value.id);
-      writeTurn(this.sqlite,{priority:"medium",maxAttempts:3,...this.tasks.get(value.id),...value},
-        prior ? prior.origin_kind as Turn["source"] : origin ?? value.source ?? "task");
+      const prior = this.tasks.get(value.id);
+      if (prior && (prior.agentId !== value.agentId || (prior.conversationId && value.conversationId !== undefined &&
+        prior.conversationId !== value.conversationId))) throw Error("Turn owner mismatch");
+      writeTurn(this.sqlite, { priority: "medium", maxAttempts: 3, ...prior, ...value },
+        this.turnSource(value.id) ?? origin ?? value.source ?? "task");
       return this.tasks.get(value.id)!;
     });
   };
@@ -903,7 +910,10 @@ export class EntraDatabase {
   upsertTaskRun = (value: typeof schema.taskRuns.$inferInsert): TaskRun => {
     if (!this.unified) return this.taskRuns.upsert(value);
     return this.transaction(() => {
-      writeRun(this.sqlite,{traceSteps:[],artifacts:[],...this.taskRuns.get(value.id),...value});
+      const prior = this.taskRuns.get(value.id);
+      if (prior && (prior.taskId !== value.taskId || prior.attempt !== value.attempt ||
+        prior.startedAt !== value.startedAt)) throw Error("Run identity mismatch");
+      writeRun(this.sqlite, { traceSteps: [], artifacts: [], ...prior, ...value });
       return this.taskRuns.get(value.id)!;
     });
   };

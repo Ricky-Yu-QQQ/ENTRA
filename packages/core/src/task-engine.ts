@@ -1,3 +1,4 @@
+import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
 import { TaskSchema, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
@@ -489,19 +490,9 @@ export class TaskEngine {
       append(threadEvent(this.database.archiveThread(thread.id, null)!));
     }
     const leaseOwner = randomUUID();
-    const attempt = resumed ? task.attemptCount : task.attemptCount + 1;
-    const running = this.database.upsertTask({
-      ...task, status: "RUNNING", conversationId: conversation.id, attemptCount: attempt, errorMessage: null,
-      leaseOwner, leaseExpiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString(), updatedAt: now,
-    });
-    const providerId = conversation.runtimeOverride?.providerId ?? agent.providerId;
-    const run = this.database.upsertTaskRun(resumed ? {
-      ...resumed, status: "RUNNING", providerId, sessionId: resumed.providerId === providerId ? resumed.sessionId : null,
-    } : {
-      id: randomUUID(), taskId: task.id, agentId: agent.id, providerId,
-      conversationId: conversation.id, attempt, status: "RUNNING", startedAt: now,
-    });
-    const linked = this.database.upsertConversation({ ...conversation, activeRunId: run.id, updatedAt: now });
+    const { running, run, linked } = claimThread(this.database, task, conversation,
+      conversation.runtimeOverride?.providerId ?? agent.providerId, now, resumed?.id ?? randomUUID(),
+      { owner: leaseOwner, expiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString() }, resumed);
     append(taskUpdatedEvent(running, run.id));
     if (!resumed) this.appendRunEvent(append, run, "run_started", now);
     this.database.afterCommit(() => this.execute(running, run, linked, !!resumed, leaseOwner));

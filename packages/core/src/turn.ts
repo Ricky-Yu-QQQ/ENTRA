@@ -30,6 +30,36 @@ type Action =
     };
 type Execution = { turn: Turn; runs: ExecutionRun[] };
 
+export function startAttempt(
+  turn: Turn,
+  runId: string,
+  providerId: string,
+  now: string,
+  lease?: { owner: string; expiresAt: string },
+  sessionId?: string,
+): ExecutionRun {
+  if (
+    !["QUEUED", "RETRYING"].includes(turn.state) ||
+    turn.attemptCount >= turn.maxAttempts ||
+    (lease && !(Date.parse(lease.expiresAt) > Date.parse(now)))
+  )
+    throw Error("Cannot claim turn");
+  turn.state = "RUNNING";
+  turn.leaseOwner = lease?.owner;
+  turn.leaseExpiresAt = lease?.expiresAt;
+  const run: ExecutionRun = {
+    id: runId,
+    turnId: turn.id,
+    providerId,
+    sessionId,
+    attempt: ++turn.attemptCount,
+    state: "RUNNING",
+    startedAt: now,
+  };
+  ExecutionEventSchema.parse({ type: "execution.changed", turn, run });
+  return run;
+}
+
 // Pure transition. The caller must compare the current attempt and lease in the write transaction.
 export function transition(
   current: Execution,
@@ -46,25 +76,18 @@ export function transition(
     turn.state = "CANCELLED";
     turn.finishedAt = now;
   } else if (action.type === "start") {
-    if (
-      !["QUEUED", "RETRYING"].includes(turn.state) ||
-      turn.attemptCount >= turn.maxAttempts ||
-      runs.some((r) => r.id === action.runId) ||
-      Date.parse(action.expiresAt) <= Date.parse(now)
-    )
+    if (runs.some((r) => r.id === action.runId))
       throw Error("Cannot claim turn");
-    turn.state = "RUNNING";
-    turn.leaseOwner = action.owner;
-    turn.leaseExpiresAt = action.expiresAt;
-    runs.push({
-      id: action.runId,
-      turnId: turn.id,
-      providerId: action.providerId,
-      sessionId: action.sessionId,
-      attempt: ++turn.attemptCount,
-      state: "RUNNING",
-      startedAt: now,
-    });
+    runs.push(
+      startAttempt(
+        turn,
+        action.runId,
+        action.providerId,
+        now,
+        action,
+        action.sessionId,
+      ),
+    );
   } else {
     if (
       !last ||

@@ -1,3 +1,4 @@
+import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -593,25 +594,21 @@ export class ExecutionCoordinator {
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
-      description: content, status: "RUNNING", priority: "medium", attemptCount: 1, maxAttempts: 3, source: "chat",
+      description: content, status: "QUEUED", priority: "medium", attemptCount: 0, maxAttempts: 3, source: "chat",
       createdAt: now, updatedAt: now,
     };
-    const run: TaskRun = {
-      id: options.runId ?? randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
-      attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
-    };
-    const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
+    const runId = options.runId ?? randomUUID();
     this.journal.commit((append) => {
       // Re-read under the write lock so stale callers cannot start a second run.
       const current = this.database.getConversation(conversation.id);
       if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
       if (this.database.getThread(current.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
-      if (this.database.getTaskRun(run.id)) throw new ServiceError(409, "This run ID has already been used.");
+      if (this.database.getTaskRun(runId)) throw new ServiceError(409, "This run ID has already been used.");
+      const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
+      const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
-      const savedTask = this.database.upsertTask(task);
-      this.database.upsertTaskRun(run);
       let message: MessageRecord;
       if (replacement) {
         this.editableMessage(current.id, replacement.id, replacement.runId!);
@@ -628,7 +625,6 @@ export class ExecutionCoordinator {
       const root = replacedUpdate?.promptMessageId && replacedUpdate.targetTaskId
         ? this.database.getTask(replacedUpdate.targetTaskId) : this.workspacePromptTask(current, options);
       if (root) this.options.assistantMessaging?.linkWorkspacePrompt(savedTask, root, message.id, run);
-      this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
       this.database.afterCommit(() => {
@@ -640,7 +636,7 @@ export class ExecutionCoordinator {
         else this.launch(execution, agent, current, accessKey, prompt);
       });
     });
-    return { runId: run.id, taskId: task.id, conversationId: conversation.id };
+    return { runId, taskId: task.id, conversationId: conversation.id };
   }
 
   submitChatPrompt(conversationId: string, content: string, context: () => { conversation: Conversation; replyTo?: ReplyContext },

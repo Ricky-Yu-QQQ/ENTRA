@@ -95,6 +95,15 @@ it.each([false, true])(
         expect(
           db.prepare("SELECT role FROM task_turns ORDER BY role").all(),
         ).toEqual([{ role: "create" }, { role: "execute" }]);
+        expect(() =>
+          storage.upsertTaskRun({
+            ...storage.getTaskRun("run")!,
+            taskId: "work",
+          }),
+        ).toThrow("Run identity mismatch");
+        expect(() =>
+          storage.upsertTask({ ...chat, conversationId: null }),
+        ).toThrow("Turn owner mismatch");
         db.exec("UPDATE turns SET state='CANCELLED' WHERE id='turn:work'");
         expect(storage.getTask("work")?.status).toBe("CANCELLED");
       } finally {
