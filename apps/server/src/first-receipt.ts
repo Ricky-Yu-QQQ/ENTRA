@@ -11,6 +11,8 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
     sql.prepare("SELECT * FROM first_receipts WHERE id=?").get(key);
   function required() {
     if (!database.unified) return false;
+    const kind = database.getThread(run.conversationId)?.kind;
+    if (kind === "side" || kind === "task") return false;
     const turn = sql
       .prepare(
         `SELECT source FROM turns WHERE id=? AND agent_id=? AND conversation_id=?`,

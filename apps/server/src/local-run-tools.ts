@@ -113,13 +113,13 @@ export function createRunToolServer(
     return work();
   });
   if (!worker) registerPlanningTools(mcp, context, database, reply);
-  if (connectors) registerConnectorTools(mcp, context, connectors, action,
+  if (connectors) registerConnectorTools(mcp, context, connectors, reply,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
         message.artifacts.some(item => item.id === artifactId) &&
         !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId);
-    });
+    }, receiptGate.check);
 
   mcp.registerTool("history_search", {
     description: "Search your own accessible history. Supply a nonblank query (1–300 characters). Default current thread. For several threads use scope and nextOffset. For one thread use nextBeforeSeq. Pass threadId and message ID to history_read. Never redistribute private results. Limit: integer 1–12, default 5.",
@@ -351,18 +351,7 @@ export function createRunToolServer(
     }, ({ content, kind, to, requestId }) => reply(() => {
       const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
       const publish = (id?:string) => publishOnce(id, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
-      const send = () => kind==="ack" && !to ? receiptGate.submit(content,publish) : publish(key);
-      try {
-        return send();
-      } catch (error) {
-        if (kind !== "ack" || (error instanceof ServiceError && error.statusCode < 500)) throw error;
-        console.warn("Acknowledgement failed, scheduling one retry", run.id, key);
-        setImmediate(() => {
-          if (!context.authorize(false)) return;
-          try { send(); } catch { console.warn("Acknowledgement retry failed", run.id, key); }
-        });
-        return { accepted: false, retryScheduled: true, requestId: key };
-      }
+      return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
     mcp.registerTool("send_to_agent",{
       description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",

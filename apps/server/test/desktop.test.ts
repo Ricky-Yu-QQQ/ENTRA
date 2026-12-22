@@ -1715,6 +1715,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
       .toMatchObject({ jobs: [{ id: 155337538522, steps: [{ name: "Build", conclusion: "failure" }] }] });
     const watch = { type: "github_ci", ...target, runId: 50460387466, sha: "a".repeat(40) };
     expect(await call("start_background", { job: { ...watch, repository: "team/other" } })).toMatchObject({ isError: true });
+    expect(await call("start_background", { job: watch })).toMatchObject({ isError: true });
+    expect(await call("send_to_user", { kind: "ack", content: "I will monitor your CI jobs." })).toHaveProperty("messageId");
     const ci = await call("start_background", { job: watch, onComplete: "silent" });
     const mismatch = await call("start_background", { job: { ...watch, sha: "b".repeat(40) }, onComplete: "silent" });
     await vi.waitFor(async () => {

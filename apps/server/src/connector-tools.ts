@@ -39,7 +39,7 @@ function githubOperation(call: Call, delivery: Delivery): GitHubOperation | unde
 function encode(value: string) { return encodeURIComponent(value); }
 
 export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpContext, service: ConnectorService, reply: Reply,
-  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean) {
+  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean, beforeWrite?: () => void) {
   const { agentId, id: runId } = context.run;
   const permitted = service.forBot(agentId);
   if (!permitted.length) return;
@@ -60,6 +60,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     return result;
   }
   async function write(call: Call, delivery: Delivery) {
+    beforeWrite?.();
     service.authorize(agentId, call.id, call.kind, !delivery.localOnly, call.repository);
     const entry = permitted.find(({ account }) => account.id === call.id);
     if (!entry) throw new ServiceError(403, "This connector account is not available.");
