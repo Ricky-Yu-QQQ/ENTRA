@@ -1,3 +1,4 @@
+import { recoverChat } from "./execution-history.js";
 import {
   ConversationApprovalSchema,
   fieldSchema,
@@ -475,7 +476,7 @@ export class ExecutionDirectory {
               ? "<workspace_results>\n" +
                 JSON.stringify(ctx.results) +
                 "\n</workspace_results>"
-              : String(ctx.inputs[0].body),
+              : recoverChat(this.storage.sqlite, scope, ctx.runId, String(ctx.inputs[0].body)),
       });
       if (!automated && session.supportsSteer)
         this.steering.set(scope.conversationId, {
