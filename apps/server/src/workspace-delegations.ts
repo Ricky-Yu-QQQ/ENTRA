@@ -151,7 +151,7 @@ export class WorkspaceDelegations {
       throw new ServiceError(409,"Upgrade or reconnect the paired host before sending more than 4000 UTF-16 units. Nothing was sent.");
   }
 
-  async reply(run: TaskRun, requestId: string, text: string, target?: string) {
+  async reply(run: TaskRun, requestId: string, text: string, target?: string, ids: string[] = [], floor = 0) {
     const sql = this.database.sqlite;
     const active = this.database.getConversation(run.conversationId)?.activeRunId === run.id;
     // A workspace can return work to its owner, but it cannot borrow the
@@ -203,7 +203,7 @@ export class WorkspaceDelegations {
     if (!incoming) {
       const source=this.database.getAssistantMessage(requestId);
       if(target && (!source || this.database.getTaskRun(source.senderRunId)?.agentId!==target)) return delivery("rejected");
-      return this.assistants.replyMessage(run, requestId, text);
+      return this.assistants.replyMessage(run, requestId, text, this.selectArtifacts(run.conversationId, ids, floor));
     }
     if(target && target!==workspaceItemId(incoming.hostId,incoming.sourceAgentId)) return delivery("rejected");
     if (
@@ -215,8 +215,9 @@ export class WorkspaceDelegations {
     await this.requireCapacity(incoming.hostId,incoming.sourceAgentId,text);
     if (this.database.getConversation(run.conversationId)?.activeRunId!==run.id) return delivery("cancelled");
     if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
-    if (!this.assistants.claimReply(taskId, requestId, text,run.id)) return delivery("rejected");
-    return this.sendClaimedReply(run, taskId, incoming, text);
+    const files = this.selectArtifacts(run.conversationId, ids, floor).map(file => file.id);
+    if (!this.assistants.claimReply(taskId, requestId, text, run.id, files)) return delivery("rejected");
+    return this.sendClaimedReply(run, taskId, incoming, text, files);
   }
 
   retryReply(conversationId: string, requestId: string) {
@@ -236,14 +237,14 @@ export class WorkspaceDelegations {
     return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text);
   }
 
-  private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string) {
+  private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string, files: string[] = []) {
     const sql = this.database.sqlite;
     const requestId = incoming.id;
     const botId = workspaceItemId(incoming.hostId, incoming.sourceAgentId);
     const deliveryDeadline = Date.now() + botDeliveryTimeoutMs;
     const prior = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId);
     if (prior?.status === "delivered") return { ...delivery("duplicate"), botId };
-    if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) return { ...delivery("pending"), botId };
+    if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) return { ...this.receipts.pending({owner:run.agentId,thread:run.conversationId}, requestId, botId, Number(prior.deadline)), botId };
     sql.prepare(`INSERT INTO workspace_reply_log VALUES (?,?,?,?,?,?)
       ON CONFLICT(task,origin) DO UPDATE SET status=excluded.status, deadline=excluded.deadline`)
       .run(taskId, taskId, text, "pending", new Date().toISOString(), deliveryDeadline);
@@ -260,7 +261,7 @@ export class WorkspaceDelegations {
       deliveryDeadline,
       (async () => {
         try {
-          const status = await this.mail.queue(incoming.hostId,"bot_reply",requestId,{id:requestId,text});
+          const status = await this.mail.queue(incoming.hostId,"bot_reply",requestId,{id:requestId,text,...(files.length ? {attachments:this.exportArtifacts(files)} : {})});
           return finish(z.enum(["delivered", "duplicate", "pending", "cancelled", "offline", "rejected"]).parse(status));
         } catch (error) {
           // A dropped connection can also mean the acknowledgement was lost.
@@ -296,8 +297,8 @@ export class WorkspaceDelegations {
     const {
       id: requestId,
       text,
-      deliveryDeadline,
-    } = parse(z.object({ id, text: message, deliveryDeadline: z.number().int().positive().optional() }).strict(), input);
+      deliveryDeadline, attachments = [],
+    } = parse(z.object({ id, text: message, attachments:z.array(attachment).max(4).default([]), deliveryDeadline: z.number().int().positive().optional() }).strict(), input);
     if (deliveryDeadline && Date.now() >= deliveryDeadline) throw new ServiceError(504, "timeout");
     return this.journal.commit(append => {
       // A follow-up has its own wire ID. Never substitute the parent's reply
@@ -313,7 +314,7 @@ export class WorkspaceDelegations {
       if (!entry.expectsReply || item?.failure || (item && entry.id === requestId)) return "rejected";
       const slot = item ?? entry.originalReply ?? entry;
       if (entry.cancellationPending || entry.status === "CANCELLED") return "cancelled";
-      const fingerprint = createHash("sha256").update(text).digest("hex");
+      const fingerprint = createHash("sha256").update(attachments.length ? JSON.stringify([text,attachments]) : text).digest("hex");
       if (slot.replyMessageId) return slot.explicitReply === fingerprint ? "duplicate" : "rejected";
       const origin = this.database.getConversation(entry.conversationId);
       if (
@@ -330,6 +331,7 @@ export class WorkspaceDelegations {
         { ...this.interaction(entry, "reply"), requestId },
         text,
         new Date().toISOString(),
+        { artifacts:this.importArtifacts(attachments).map(file=>this.artifacts.read(file).artifact) },
       );
       this.recordReply(entry, reply.id, item, fingerprint);
       const status = item ? item.outcome : entry.status;
@@ -352,6 +354,7 @@ export class WorkspaceDelegations {
     if (!authorize()) return delivery("cancelled");
     const remote = parseWorkspaceItemId(target);
     if (remote && input.manual && input.message.length>4000) {
+      if (status !== "online") return {...delivery(status==="offline"?"offline":"rejected"),accepted:false,botId:target,requestId:input.requestId};
       await this.requireCapacity(remote.hostId,remote.id,input.message);
       if (!authorize()) return delivery("cancelled");
     }
@@ -391,12 +394,12 @@ export class WorkspaceDelegations {
         const assets=this.selectArtifacts(run.conversationId,input.artifactIds??[],floor);
         const status = await this.mail.queue(address.hostId,"bot_note",requestId,{id:requestId,recipient:address.id,sender:sender.id,name:sender.name,
           message:input.message,attachments:this.exportArtifacts(assets.map(a=>a.id))});
-        const result=delivery(z.enum(["delivered","duplicate","pending","rejected"]).parse(status));
-        return {...result,accepted:status!=="rejected",requestId};
+        const result=status==="pending" ? this.receipts.pending({owner:run.agentId,thread:run.conversationId},requestId,target,Date.now()+botDeliveryTimeoutMs) : delivery(z.enum(["delivered","duplicate","rejected","cancelled"]).parse(status));
+        return {...result,accepted:status!=="rejected" && status!=="cancelled",requestId};
       }
       const sent = await this.send(run, input, floor, authorize);
       const current = this.requireOutgoing(sent.requestId);
-      if(offline)return {...sent,...delivery("pending"),accepted:true,botId:target};
+      if(offline)return {...sent,...this.receipts.pending({owner:run.agentId,thread:run.conversationId},sent.requestId,target,Date.now()+botDeliveryTimeoutMs),accepted:true,botId:target};
       const actionId = input.taskId ? stableFollowUpId(run.id, input) : undefined;
       const requestId = actionId ?? sent.requestId;
       const deadline =
@@ -768,7 +771,7 @@ export class WorkspaceDelegations {
     }).slice(0, 8).map(({ record, slot, reply, status }): AssistantInboxItem => {
       slot.deliveredRunId = run.id;
       this.save(record);
-      return { requestId: reply.assistantInteraction!.requestId, from: record.targetName, body: status.result!, page:status.page,
+      return { requestId: reply.assistantInteraction!.requestId, from: record.targetName, body: slot.explicitReply ? reply.content : status.result!, page:slot.explicitReply ? {...status.page!,total:reply.content.length,truncated:false,nextOffset:null} : status.page,
         kind: "reply", artifactIds: reply.artifacts.map(a=>a.id), messageId: reply.id };
     }));
     const recipient = this.database.getAgent(run.agentId);
@@ -1237,6 +1240,7 @@ export class WorkspaceDelegations {
   }
 
   private selectArtifacts(conversationId: string, ids: string[], floor: number) {
+    if (ids.length === 0) return [];
     const selected = [...new Set(ids)];
     if (this.database.conversationArtifactIds(conversationId, floor, selected).size !== selected.length) {
       throw new ServiceError(404, "An attachment is outside the source conversation");

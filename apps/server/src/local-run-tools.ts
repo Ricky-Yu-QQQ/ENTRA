@@ -370,9 +370,9 @@ export function createRunToolServer(
         return context.channelTools.assign(input.recipients,input.message);
       }
       if(input.replyTo) {
-        if(!collaboration || input.target.type!=="agent" || input.artifactIds?.length || !input.priority)
-          throw new ServiceError(400,"A reply requires an agent target, priority and text only");
-        return collaboration.reply(run,input.replyTo,input.message,input.target.id);
+        if(!collaboration || input.target.type!=="agent" || !input.priority)
+          throw new ServiceError(400,"A reply requires an agent target, priority and text");
+        return collaboration.reply(run,input.replyTo,input.message,input.target.id,input.artifactIds,historyAfterSeq);
       }
       if(input.target.type==="channel") {
         if(input.artifactIds?.length) throw new ServiceError(400,"Cross-channel attachments are not authorized");

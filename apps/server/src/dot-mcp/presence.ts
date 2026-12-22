@@ -1,3 +1,4 @@
+import { fieldSchema } from "@entra/contracts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import {
   botDeliveryTimeoutMs,
@@ -13,7 +14,7 @@ import type { deliver, Subscription } from "./webhook.js";
 
 const bot = z.string().regex(/^[a-f0-9]{16}\.[a-f0-9]{32}\.[a-f0-9]{32}$/);
 const target = z.object({ botId: bot }).strict();
-const message = target.extend({ priority:z.boolean().default(true), requestId: z.string().uuid(), text: z.string().trim().min(1).max(4000) });
+const message = target.extend({ priority:z.boolean().default(true), requestId: z.string().uuid(), text: fieldSchema("agentMessage").trim() });
 const watch = target.extend({ id: z.string().uuid(), deadline: z.number().optional() });
 export const watches = z.array(watch).max(64);
 export const onlineEvent = "entra.bot_online";

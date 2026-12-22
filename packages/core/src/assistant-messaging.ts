@@ -158,8 +158,8 @@ export class AssistantMessaging {
     return this.database.sqlite.prepare("SELECT fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
   }
 
-  claimReply(taskId: string, requestId: string, text: string, runId?: string) {
-    const fingerprint = createHash("sha256").update(text).digest("hex");
+  claimReply(taskId: string, requestId: string, text: string, runId?: string, files: string[] = []) {
+    const fingerprint = createHash("sha256").update(files.length ? JSON.stringify([text, [...files].sort()]) : text).digest("hex");
     this.database.sqlite.prepare("INSERT OR IGNORE INTO bot_reply_attempts VALUES (?,?,?)").run(taskId, requestId, fingerprint);
     if(this.explicitReply(taskId)?.fingerprint !== fingerprint) return false;
     if (runId && this.database.unified)
@@ -167,7 +167,7 @@ export class AssistantMessaging {
     return true;
   }
 
-  replyMessage(run: TaskRun, requestId: string, text: string) {
+  replyMessage(run: TaskRun, requestId: string, text: string, artifacts: ArtifactRef[] = []) {
     return this.journal.commit(append => {
       this.requireOrigin(run);
       const request = this.database.getAssistantMessage(requestId);
@@ -189,8 +189,10 @@ export class AssistantMessaging {
       )
         return delivery("rejected");
       if (task.status === "CANCELLED") return delivery("cancelled");
+      const files = artifacts.map(file => file.id).sort();
       if (request.replyMessageId)
         return delivery(
+          JSON.stringify((this.database.getMessage(request.replyMessageId)?.artifacts ?? []).map(file => file.id).sort()) === JSON.stringify(files) &&
           this.database.getMessage(request.replyMessageId)?.content.split("\n").slice(1).join("\n") === text
             ? "duplicate"
             : "rejected",
@@ -202,7 +204,7 @@ export class AssistantMessaging {
         (agent.projectId ?? null) !== request.recipientProjectId
       )
         return delivery("rejected");
-      if (!this.claimReply(task.id, requestId, text,run.id)) return delivery("rejected");
+      if (!this.claimReply(task.id, requestId, text, run.id, files)) return delivery("rejected");
       const destination = this.database.getAgent(sender.agentId);
       if (!destination || destination.status === "paused" || this.database.getProvider(destination.providerId)?.status !== "ready")
         return { ...delivery("offline"), botId: sender.agentId };
@@ -220,6 +222,7 @@ export class AssistantMessaging {
         },
         text,
         new Date().toISOString(),
+        { artifacts },
       );
       this.database.updateAssistantMessage(requestId, {
         replyMessageId: reply.id,
@@ -1470,7 +1473,7 @@ export class AssistantMessaging {
     const from = kind === "request" && record.dedupeKey.startsWith(userTaskUpdateKey) ? "User" : sender?.name ?? "Assistant";
     return { requestId: record.id, from, body, kind, botId:agentId,
       artifactIds: kind === "reply"
-        ? (this.external?.agentId === record.recipientAgentId && record.replyMessageId
+        ? (record.replyMessageId
           ? this.database.getMessage(record.replyMessageId)?.artifacts.map(file => file.id) ?? [] : [])
         : record.artifactIds,
       messageId: kind === "reply" ? record.replyMessageId ?? undefined : undefined };

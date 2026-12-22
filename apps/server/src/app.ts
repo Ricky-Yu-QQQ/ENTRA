@@ -164,7 +164,7 @@ const channelBody = z.object({
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
   attachments: z.array(attachmentBody).max(maxChatAttachments).default([]),
-  content: z.string().trim().max(16000), targetAgentIds: channelMemberIds.optional(),
+  content: z.string().max(16000).trim(), targetAgentIds: channelMemberIds.optional(),
   replyToMessageId: z.string().min(1).max(128).optional(), requestId: z.string().uuid().optional(), broadcast: z.boolean().optional(),
 }).strict().refine(({ content, attachments }) => content.length || attachments.length, "Empty channel message")
   .refine(({ attachments }) => attachments.reduce((n, file) => n + file.bytes.length, 0) <= maxChatAttachmentTotalBytes,

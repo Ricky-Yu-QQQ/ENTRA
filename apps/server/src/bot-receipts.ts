@@ -62,7 +62,14 @@ export class BotReceipts {
     }
     return receipt(row);
   }
+  pending(scope: Scope, request: string, target: string, deadline: number) {
+    const row = this.db.sqlite.prepare(`SELECT * FROM bot_receipts WHERE kind=? AND owner=? AND thread=?
+      AND request=? AND target=? AND status='pending' AND deadline>? AND notify!=-2 LIMIT 1`)
+      .get(this.kind, scope.owner, scope.thread, request, target, Date.now()) as Row | undefined;
+    return row ? receipt(row) : this.open(scope, request, target, deadline);
+  }
   finish(id: string, status: DeliveryStatus) {
+    if (status === "pending") return;
     if (this.stopped || !this.db.sqlite.isOpen) return;
     this.db.sqlite
       .prepare(
@@ -78,8 +85,9 @@ export class BotReceipts {
         timer = setTimeout(() => resolve(undefined), pendingAfterMs);
       }),
     ]).finally(() => clearTimeout(timer));
+    if (result?.status === "pending") return this.pending(scope, request, target, deadline);
     if (result) return result;
-    const pending = this.open(scope, request, target, deadline);
+    const pending = this.pending(scope, request, target, deadline);
     void work.then(
       (r) => this.finish(pending.deliveryId, r.status),
       () => this.finish(pending.deliveryId, "rejected"),

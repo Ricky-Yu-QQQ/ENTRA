@@ -591,7 +591,7 @@ export class PeerMail {
               ? await this.hosts.relay(peer, data).then(() => true)
               : await this.hosts.call(peer, "mail", { workspace, kind: action, payload: data });
           if (reply === "delivered" || reply === "duplicate" || reply === true) status = "delivered";
-          else if (reply === "rejected" || reply === "cancelled") status = "rejected";
+          else if (reply === "rejected" || reply === "cancelled") status = reply;
         }
       } catch (error) {
         // A receiver may still be recording its terminal state. Retry only
@@ -611,7 +611,12 @@ export class PeerMail {
           attempts=attempts+1, retry=?+min(60000,500 << min(7,attempts))
           WHERE workspace=? AND peer=? AND action=? AND id=?`,
           )
-          .run(status, this.now(), ...key);
+          .run(status === "cancelled" ? "rejected" : status, this.now(), ...key);
+        if ((action === "bot_note" || action === "bot_reply") && ["delivered","cancelled","rejected"].includes(status)) {
+          this.sql.prepare(`UPDATE bot_receipts SET status=CASE WHEN deadline<=? THEN 'timeout' ELSE ? END
+            WHERE kind='internal' AND request=? AND substr(target,1,instr(target,'~')-1)=? AND status='pending' AND notify!=-2`)
+            .run(this.now(),status,id,peer);
+        }
         if (action === "bot_reply" && status === "delivered")
           this.sql
             .prepare(

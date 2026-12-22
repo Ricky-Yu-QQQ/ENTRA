@@ -180,10 +180,10 @@ export class ChannelService {
     const page = rows.slice(-limit);
     return {beforeSeq: rows.length>limit ? page[0].seq : null, messages: page.map(row=>{
       const quote = row.replyToMessageId && this.database.getChannelMessage(row.replyToMessageId);
-      return {seq:row.seq, author:author(row), text:row.content.slice(0,8000), truncated:row.content.length>8000,
+      return {seq:row.seq, author:author(row), text:row.content.slice(0,16000), truncated:row.content.length>16000,
         attachments:row.artifacts.map(({name,mimeType,sizeBytes})=>({name,mimeType,sizeBytes})),
         quote:quote && quote.channelId===channel.id && quote.seq<row.seq
-          ? {seq:quote.seq,author:author(quote),text:quote.content.slice(0,8000)} : undefined};
+          ? {seq:quote.seq,author:author(quote),text:quote.content.slice(0,16000)} : undefined};
     })};
   }
 
@@ -239,7 +239,7 @@ export class ChannelService {
         recent: page
           .slice(1 - turnLimit)
           .filter((row) => row.authorAgentId !== agentId)
-          .map((row) => ({ seq: row.seq, author: author(row), text: row.content.slice(0, 8000) })),
+          .map((row) => ({ seq: row.seq, author: author(row), text: row.content.slice(0, 16000) })),
       },
     };
   }
@@ -677,7 +677,7 @@ export class ChannelService {
         kind: row.audience?.kind,
         targets: row.audience?.kind === "direct" ? row.audience.targets.map(t => t.id) : undefined,
         artifacts: row.artifacts?.length ? row.artifacts : undefined,
-        content: row.content.slice(0, 8000),
+        content: row.content.slice(0, 16000),
         quote:
           quote && quote.channelId === channel.id
             ? { seq: quote.seq, authorAgentId: quote.authorAgentId, content: quote.content }
@@ -743,7 +743,7 @@ export class ChannelService {
         const page = this.database.listChannelMessages(channel.id, limit + 1, Math.min(before ?? upper,upper));
         const messages = page
           .slice(-limit)
-          .map(({ content, runId: _runId, ...row }) => ({ ...row, content: content.slice(0, 8000) }));
+          .map(({ content, runId: _runId, ...row }) => ({ ...row, content: content.slice(0, 16000) }));
         return { messages, nextBefore: page.length > limit ? messages[0].seq : null };
       },
       post: (content, final = true) => this.post(run, content, undefined, final),
@@ -1190,7 +1190,7 @@ export class ChannelService {
       recent: this.database
         .listChannelMessages(channel.id, turnLimit - 1, message.seq)
         .filter((m) => m.seq > shown && m.authorAgentId !== agentId)
-        .map((m) => ({ seq: m.seq, authorAgentId: m.authorAgentId, content: m.content.slice(0, 8000) })),
+        .map((m) => ({ seq: m.seq, authorAgentId: m.authorAgentId, content: m.content.slice(0, 16000) })),
     };
     const replies = await this.remote
       ?.deliver(agentId, thread, channel.title, message, context, () => !!active())

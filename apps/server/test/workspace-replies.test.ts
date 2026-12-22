@@ -41,7 +41,7 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     };
     const call = vi.fn().mockResolvedValue("delivered");
     const service = new WorkspaceDelegations(db as never, {} as never, {} as never, {} as never,
-      assistants as never, {} as never, {call} as never, {queue:call} as never);
+      assistants as never, {} as never, {call,connectorDirectory:()=>({peers:[{id:hostId}]})} as never, {queue:call} as never);
     const run = (id:string) => ({id:id+"-run",agentId:"bot",conversationId:id,taskId:id} as TaskRun);
     const reply = (id:string) => service.reply(run(id),"request","Checked",target);
     expect(await reply("child")).toMatchObject({delivered:false,retryable:false,reason:"reply_from_original_chat"});
@@ -107,7 +107,7 @@ it("separates automatic return from local reports and audits an extra attempt wi
  sqlite.prepare("INSERT INTO workspace_incoming VALUES(?,?,?,?)").run(hostId,"req","in",JSON.stringify({hostId,id:"req",sourceAgentId:"b",workspacePath:"w",projectId:null,expectsReply:true}));
  const db=Object.assign(Object.create(EntraDatabase.prototype),{sqlite,getAssistantMessage:()=>undefined,getAgent:()=>({workspacePath:"w"}),getConversation:()=>({activeRunId:"r"}),getThread:()=>({kind:"main"})});
  expect.soft(db.shouldSummarizeWorkspace({taskId:"in",conversationId:"main",id:"r"})).toBe(false);
- const service=new WorkspaceDelegations(db,{} as never,{} as never,{} as never,{} as never,{} as never,{} as never,{} as never);
+ const service=new WorkspaceDelegations(db,{} as never,{} as never,{} as never,{} as never,{} as never,{connectorDirectory:()=>({peers:[{id:hostId}]})} as never,{} as never);
  const run={id:"r",agentId:"a",conversationId:"main",taskId:"summary"} as TaskRun;
  expect(await service.reply(run,"req","sensitive",hostId+"~b")).toMatchObject({reason:"automatic_return",receipt:"unknown",retryable:false});
  expect(sqlite.prepare("SELECT body,status FROM workspace_reply_log WHERE task='in' AND origin='summary'").get()).toEqual({body:"automatic_return:unknown",status:"rejected"});
