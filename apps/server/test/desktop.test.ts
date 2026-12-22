@@ -1143,8 +1143,13 @@ it.each([
     }));
     expect(cancel).toMatchObject({ recipientConversationId: normalChat.id });
     expect(await api("POST", `/api/tasks/${cancel.taskId}/cancel`, {})).toMatchObject({ task: { status: "CANCELLED" } });
+    const noteText = "Background progress".padEnd(7996, "中") + "😀é";
+    const noteId = randomUUID();
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({
+      ...brief, priority: false, expectsReply: false, requestId: noteId, message: noteText + " ",
+    }))).toMatchObject({ isError: true });
     const note = await tool(sourceRunId, "send_to_agent", botEnvelope({
-      ...brief, priority: false, expectsReply: false, message: "Background progress",
+      ...brief, priority: false, expectsReply: false, requestId: noteId, message: noteText,
     }));
     expect(note).toMatchObject({ accepted: true, requestId: expect.any(String), priority: false,status:"delivered" });
     expect(await tool(sourceRunId,"get_presence",{botId:recipient.id})).toMatchObject({online:true});
@@ -1163,7 +1168,7 @@ it.each([
     const requestText = inputs.get(recipientRunId)!;
     expect(requestText).toContain("Use the supplied brief and attachments");
     expect(requestText).not.toContain("Sender-only detail");
-    expect(requestText).not.toContain("Background progress");
+    expect(requestText).not.toContain(noteText);
     const inbox = JSON.parse(/<assistant_inbox>\n([^\n]+)\n<\/assistant_inbox>/u.exec(requestText)![1]);
     expect(inbox).toMatchObject([{ requestId: request.requestId, from: "发布助手", attachments: [{ name: "signature.txt" }] }]);
     const attachmentPath = inbox[0].attachments[0].path;
@@ -1210,7 +1215,7 @@ it.each([
       { kind: "sent", authorAgentId: sender.id, content: brief.message, artifacts: [file] },
       { kind: "reply", authorAgentId: recipient.id, content: expect.stringContaining("fixture reply.") },
     ]);
-    expect(chat.messages.map(({ content }) => content)).toContain("Background progress");
+    expect(chat.messages.map(({ content }) => content)).toContain(noteText);
     expect(chat.messages.map(({ content }) => content).join(" ")).not.toContain("Sender-only detail");
     const openedByRecipient = AssistantChatSchema.parse(await api("GET", assistantChatPath(received.conversationId, received.id)));
     expect(openedByRecipient.participants.map(({ id }) => id)).toEqual([recipient.id, sender.id]);
@@ -1219,10 +1224,10 @@ it.each([
     await api("GET", assistantChatPath(unrelated.id, reply.id), undefined, 404);
 
     const nextRecipient = await start(normalChat.id, "Continue my normal check");
-    expect(inputs.get(nextRecipient)).toContain('"body":"Background progress"');
+    expect(inputs.get(nextRecipient)).toContain(JSON.stringify(noteText));
     await waitForIdle(normalChat.id);
     const laterRecipient = await start(normalChat.id, "One more normal check");
-    expect(inputs.get(laterRecipient)).not.toContain("Background progress");
+    expect(inputs.get(laterRecipient)).not.toContain(noteText);
     const nextOrigin = await start(origin.id, "What did the verifier say?");
     expect(inputs.get(nextOrigin)).not.toContain('"kind":"reply"');
     expect(resumedInputs()).toHaveLength(1);

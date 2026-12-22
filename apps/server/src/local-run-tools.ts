@@ -344,11 +344,11 @@ export function createRunToolServer(
     }));
 
     const envelope = z.object({
-      targetAgentId: z.string().trim().min(1).max(193), message: z.string().trim().min(1).max(4000), artifactIds: z.array(z.string().uuid()).max(4).optional(),
+      targetAgentId: z.string().trim().min(1).max(193), message: fieldSchema("agentMessage"), artifactIds: z.array(z.string().uuid()).max(4).optional(),
     });
     if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Give each post a UUID requestId and reuse it on retry.",
-      inputSchema:z.object({requestId:z.string().uuid().optional(),content:z.string().trim().min(1).max(16000),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
+      inputSchema:z.object({requestId:z.string().uuid().optional(),content:fieldSchema("userContent").trim(),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
     }, ({ content, kind, to, requestId }) => reply(() => {
       const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
       const send = () => publishOnce(key, ["user", content, kind, to], () => context.publishUser!(content, kind, to));

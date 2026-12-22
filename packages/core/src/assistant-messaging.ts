@@ -556,7 +556,7 @@ export class AssistantMessaging {
         const task = requested(taskId);
         const { run: latest, content, messageId, errorMessage, artifacts } = this.taskOutcome(tasks.taskActionTarget(taskId));
         return { taskId, status: task.status, threadId: task.conversationId, messageId, runId: latest?.id,
-          summary: (errorMessage || content).slice(0, 4000), truncated: (errorMessage || content).length > 4000,
+          summary: errorMessage || content, truncated: false,
           artifacts: artifacts.map(({ id, name }) => ({ id, name })) };
       } }),
       taskStatus: (taskId) => {
@@ -1065,7 +1065,7 @@ export class AssistantMessaging {
         !items.some(({ messageId }) => messageId === responseTo.id)) {
       const peer = responseTo.assistantInteraction!;
       items.unshift({ kind: "reply", requestId: peer.requestId, from: peer.peerName, messageId: responseTo.id,
-        body: responseTo.content.slice(0, 4000), artifactIds: [] });
+        body: responseTo.content, artifactIds: [] });
     }
     if (!items.length) return { text: input };
     const directory = posix.join(relative(this.files.resolvePath("homes"), home).split(sep).join("/"), "tmp", `entra-inbox-${run.id}`);
@@ -1405,7 +1405,7 @@ export class AssistantMessaging {
     const agentId = kind === "reply" ? record.recipientAgentId : this.database.getTaskRun(record.senderRunId)?.agentId;
     const sender = agentId ? this.database.getAgent(agentId) : undefined;
     const body = kind === "reply" && record.replyMessageId
-      ? (this.database.getMessage(record.replyMessageId)?.content ?? "").slice(0, 2400) : record.body;
+      ? (this.database.getMessage(record.replyMessageId)?.content ?? "") : record.body;
     const from = kind === "request" && record.dedupeKey.startsWith(userTaskUpdateKey) ? "User" : sender?.name ?? "Assistant";
     return { requestId: record.id, from, body, kind, botId:agentId,
       artifactIds: kind === "reply"
