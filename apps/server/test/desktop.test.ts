@@ -408,11 +408,6 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
-      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-        const ack = await callTool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-        if (!ack.messageId) throw Error("Missing acceptance receipt");
-        return callTool(runId, name, args);
-      }
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
@@ -1084,11 +1079,6 @@ it.each([
     const response = await mcp(runId, "tools/call", { name, arguments: args });
     expect(response.status).toBe(200);
     const { result } = await response.json();
-    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-      const ack = await tool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-      if (!ack.messageId) throw Error("Missing acceptance receipt");
-      return tool(runId, name, args);
-    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   async function assign(runId: string, brief: { title: string; description: string }) {
@@ -1655,11 +1645,6 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
   }
   async function call(name: string, args: object) {
     const result = await mcp("tools/call", { name, arguments: args });
-    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-      const ack = await call("send_to_user", {kind:"ack",content:"I’ll verify the requested repository and mailbox."});
-      expect(ack.messageId).toBeTruthy();
-      return call(name,args);
-    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   try {
@@ -2477,11 +2462,6 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
-      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-        const ack = await tool("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."}, targetRunId);
-        if (!ack.messageId) throw Error("Missing acceptance receipt");
-        return tool(name, args, targetRunId);
-      }
       expect(result.isError).not.toBe(true);
       return JSON.parse(result.content[0].text);
     }
