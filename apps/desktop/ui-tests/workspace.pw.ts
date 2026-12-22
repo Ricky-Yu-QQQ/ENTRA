@@ -1,3 +1,4 @@
+import { seedObligation } from "../../server/test/fixtures/legacy-obligation.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -8,17 +9,17 @@ import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { fixtureLoginUrl } from "../../server/test/fixtures/workspace-tailnet.js";
 import { expect, openChatPicker, returningTab, test } from "./fixtures.js";
 
-type Host = { url: string; token: string; conversationId: string };
+type Host = { dataDir:string; url: string; token: string; conversationId: string };
 
 async function seedDelegation(request: APIRequestContext, source: Host, targetName: string, message: string) {
   const directory = await request.get(source.url + "/api/workspace");
   await expect(directory).toBeOK();
-  const { hosts } = await directory.json() as { hosts: { id: string; agents: { id: string; name: string }[] }[] };
+  const { hosts,hostId } = await directory.json() as { hostId:string; hosts: { id: string; agents: { id: string; name: string }[] }[] };
   const target = hosts.flatMap((host) => host.agents.filter(({ name }) => name === targetName)
     .map(({ id }) => workspaceItemId(host.id, id)))[0];
   expect(target).toBeTruthy();
   const result = await request.post(source.url + "/api/workspace/delegations", {
-    data: { requestId: randomUUID(), target, conversationId: source.conversationId, message },
+    data: seedObligation(source.dataDir,hostId,{ requestId: randomUUID(), target, conversationId: source.conversationId, message },targetName),
   });
   expect(result.status()).toBe(202);
 }

@@ -533,12 +533,10 @@ export class WorkspaceDelegations {
     const saved = this.get(requestId);
     if (saved) {
       if (saved.conversationId !== conversationId || target !== workspaceItemId(saved.targetHostId, saved.targetAgentId)
-        || brief !== saved.message) throw new ServiceError(409, "This request has already been used");
+        || brief !== saved.message || saved.manual || JSON.stringify([...artifactIds].sort()) !== JSON.stringify([...saved.artifactIds].sort())) throw new ServiceError(409, "This request has already been used");
       return WorkspaceDelegationSchema.parse(saved);
     }
-    const ancestors = [workspaceItemId(this.hosts.id, origin.agentId)];
-    return this.submit(origin, target, brief, artifactIds, true, ancestors, undefined, () => true, requestId)
-      .then(() => WorkspaceDelegationSchema.parse(this.requireOutgoing(requestId)));
+    throw new ServiceError(410, "Automatic delegation retired. Send a private Bot request instead.");
   }
 
   private async submit(origin: Origin, target: string, brief: string, artifactIds: string[], expectsReply: boolean,
