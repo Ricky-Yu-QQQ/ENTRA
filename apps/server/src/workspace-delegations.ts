@@ -515,6 +515,7 @@ export class WorkspaceDelegations {
         return this.receipt(existing, true);
       }
     }
+    if (!input.manual) throw new ServiceError(410, "Automatic delegations are retired");
     return this.submit(
       origin,
       input.targetAgentId,
