@@ -589,6 +589,26 @@ describe("ConversationService", () => {
     expect(conversations.listMessages(conversation.id).map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
+  it("retains pre-baseline message IDs and attachment-only evidence across two cold starts", async () => {
+    const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const conversation = conversations.createConversation(agents.listAgents()[0].id, "Imported");
+    const prompt = vi.spyOn(driver, "prompt");
+    const now = new Date().toISOString();
+    const file = { id: "file-a", name: "release.txt", path: "file-a/content", sizeBytes: 3,
+      mimeType: "text/plain", kind: "file" as const, createdAt: now };
+    for (const [id, content] of [["choice","Use option two"],["evidence",""]])
+      db.upsertMessage({ id, conversationId: conversation.id, createdAt: now, role: "user", content,
+        artifacts: content ? [] : [file] });
+    for (const text of ["Continue", "Continue again"]) {
+      vi.spyOn(driver, "resume").mockRejectedValueOnce(new Error("Expired session"));
+      const { runId } = conversations.startPromptRun(conversation.id, text);
+      await waitForEvent(journal, runId, "run_finished");
+      const recovered = recoveredHistory(prompt.mock.lastCall![1].text);
+      expect(recovered.recent).toContainEqual(expect.objectContaining({ messageId: "choice", excerpt: "Use option two" }));
+      expect(recovered.recent).toContainEqual(expect.objectContaining({ messageId: "evidence", excerpt: expect.stringContaining("release.txt") }));
+    }
+  });
+
   it("recovers an older acceptance decision by source ID and respects the new history floor", async () => {
     const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
     const agent = agents.listAgents()[0];

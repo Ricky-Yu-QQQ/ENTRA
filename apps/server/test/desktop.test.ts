@@ -1145,6 +1145,11 @@ it.each([
       database.close();
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
+    const fileBrief = { title: "File review", description: "Read the signature file", newWorkspace: "Signature files" };
+    expect(await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
+    const fileWork = await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [artifactId] });
+    expect(fileWork.threadId).toBeTruthy();
+    expect((await messages(fileWork.threadId)).some((m: Message) => m.artifacts.some(a => a.id === artifactId))).toBe(true);
     const brief = { targetAgentId: recipient.id, message: "Signature work" };
     expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, targetAgentId: sender.id }))).toMatchObject({ status:"rejected",accepted:false });
     expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [randomUUID()] }))).toMatchObject({ status:"rejected",accepted:false });

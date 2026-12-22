@@ -90,7 +90,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       if (mode === "automatic") {
         const tools = await callTool(origin, "", {}, true);
         expect(Object.keys(tools.start_task.properties).sort()).toEqual(
-          ["dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
+          ["artifactIds", "dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
         expect(tools.start_task.additionalProperties).toBe(false);
         expect(tools.history_search.properties.limit).toMatchObject({ minimum: 1, maximum: 12, default: 5, type: "integer" });
         for (const args of [{}, { title: "x", description: "y", channelSummary: "z" }, { taskId: "draft" },
