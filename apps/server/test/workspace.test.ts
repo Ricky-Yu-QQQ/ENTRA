@@ -399,6 +399,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const requestId = randomUUID();
     const target = workspaceItemId(secondId, b.agent.id);
     const draft = { requestId, target, conversationId: original, message: "Run release regression with approval and diff" };
+    await api(first, "workspace/delegations", "POST", { ...draft, requestId: randomUUID() }, 410);
     const outbound = vi.spyOn(WorkspaceWire.prototype, "call");
     try {
       await api(first, "workspace/delegations", "POST", draft, 202);
