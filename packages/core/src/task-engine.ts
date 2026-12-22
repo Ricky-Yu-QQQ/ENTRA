@@ -114,7 +114,7 @@ export class TaskEngine {
         this.database.getTask(reply.id)) return;
     const link = reply.assistantInteraction;
     const db = this.database.sqlite;
-    const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer FROM workspace_inbox WHERE message_id=?").get(reply.id);
+    const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer,json_extract(result,'$.direct') direct FROM workspace_inbox WHERE message_id=?").get(reply.id);
     const wait = link && !link.taskNeedsUserInput && link.workspaceActivity !== "progress" &&
       db.prepare(`SELECT w.id,json_extract(w.spec,'$.onComplete') AS mode FROM background_waits w
         WHERE conversation_id=? AND state='waiting' AND json_extract(w.spec,'$.condition') IS NOT 'success' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
@@ -122,10 +122,10 @@ export class TaskEngine {
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
     if (wait && !report) return;
-    if (report && !report.peer) {
+    if (report && !report.peer && !report.direct) {
       // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
       const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
-        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
+        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL AND json_extract(w.result,'$.direct') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
       const wake = wait && wait.mode === "resume" ? wait.id : queued?.wake_id;
       if (wake) {
         db.prepare("UPDATE workspace_inbox SET wake_id=? WHERE message_id=?").run(wake, reply.id);

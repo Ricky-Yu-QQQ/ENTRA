@@ -1567,12 +1567,19 @@ export class ExecutionCoordinator {
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
     if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
     const notice = reviews?.length ? this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId) : undefined;
-    if (reviews?.length && (!notice || kind !== "final" || channelDelivery || to || !this.database.unified))
+    if (reviews?.length && (!notice || kind !== "final" || to || !this.database.unified))
       throw new ServiceError(409,"Review requires the original local final delivery");
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
-      const message = tools.post(content, kind === "final");
+      const message = this.journal.commit(append=>{
+        const sent=tools.post(content,kind==="final");
+        if(notice) this.options.assistantMessaging!.recordReport(notice.id,{
+          ...sent,role:"assistant",conversationId:run.conversationId,replyToMessageId:notice.id,
+          traceSteps:[],a2uiSurfaces:[],
+        },append,execution.inboxReplyIds,reviews);
+        return sent;
+      });
       if (kind === "final" && execution.handle && execution.provider.prepareNextTurn &&
           this.database.sqlite.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state='queued' LIMIT 1")
             .get(run.conversationId)) {
