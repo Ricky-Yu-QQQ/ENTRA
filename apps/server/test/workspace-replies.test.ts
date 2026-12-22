@@ -25,7 +25,7 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     const message = {id:"message", conversationId:"main", content:"Check this", createdAt:"2025-01-01", artifacts:[],
       assistantInteraction:{kind:"received", requestId:"request", workspaceDelegationId:"request", peerAgentId:target, peerName:"Peer"}};
     const db = {
-      sqlite: sql, transaction: (fn:()=>unknown) => fn(),
+      sqlite: sql, conversationArtifactIds:()=>new Set(["file"]), transaction: (fn:()=>unknown) => fn(),
       getThread: (id:string) => ({kind:id==="main"?"main":"side"}),
       getConversation: (id:string) => ({agentId:"bot",activeRunId:id+"-run"}),
       getAgent: () => ({workspacePath:"/fixture"}), defaultConversation:()=>({id:"main"}),
@@ -41,9 +41,9 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     };
     const call = vi.fn().mockResolvedValue("delivered");
     const service = new WorkspaceDelegations(db as never, {} as never, {} as never, {} as never,
-      assistants as never, {} as never, {call,connectorDirectory:()=>({peers:[{id:hostId}]})} as never, {queue:call} as never);
+      assistants as never, {read:()=>({artifact:{id:"file",name:"note.txt",kind:"file"},content:Buffer.from("data")})} as never, {call,connectorDirectory:()=>({peers:[{id:hostId}]})} as never, {queue:call} as never);
     const run = (id:string) => ({id:id+"-run",agentId:"bot",conversationId:id,taskId:id} as TaskRun);
-    const reply = (id:string) => service.reply(run(id),"request","Checked",target);
+    const reply = (id:string) => service.reply(run(id),"request","Checked",target,["file"]);
     expect(await reply("child")).toMatchObject({delivered:false,retryable:false,reason:"reply_from_original_chat"});
     expect(await reply("unrelated")).toEqual(expect.not.objectContaining({reason:"reply_from_original_chat"}));
     expect(call).not.toHaveBeenCalled();
@@ -57,6 +57,7 @@ it("keeps a manual cross-host reply in its original chat and persists separate r
     expect(await retry).toMatchObject({status:"delivered"});
     expect(await reply("main")).toMatchObject({status:"duplicate"});
     expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1][3].attachments).toEqual([{name:"note.txt",kind:"file",bytes:"ZGF0YQ=="}]);
     expect(service.inbox(run("main"),0).request).toBeUndefined();
     expect(service.readChat("main","message").messages.map(m=>m.deliveryStatus)).toEqual([undefined,"original_chat","delivered"]);
   } finally { sql.close(); }

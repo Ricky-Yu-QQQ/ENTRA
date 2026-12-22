@@ -1172,6 +1172,9 @@ it.each([
       database.close();
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
+    expect.soft(await tool(sourceRunId,"history_search",{query:"signature.txt"})).toMatchObject({messages:[{excerpt:expect.stringContaining("signature.txt")}]});
+    expect.soft(await tool(sourceRunId,"read_attachment",{artifactId})).toMatchObject({bytes:Buffer.from("signature").toString("base64"),nextOffset:null});
+    expect.soft(await tool(sourceRunId,"read_attachment",{artifactId:randomUUID()})).toMatchObject({isError:true});
     const fileBrief = { title: "File review", description: "Read the signature file", newWorkspace: "Signature files" };
     expect(await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
     const fileWork = await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [artifactId] });
