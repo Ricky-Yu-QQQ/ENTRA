@@ -2633,6 +2633,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});
     turns.get(handoffKey)!.done.resolve();
     expect(JSON.stringify(await api(linux,entryPath))).not.toContain(secret);
+    expect.soft((await api(linux,"tasks")).tasks.map((task:{id:string})=>task.id)).not.toContain(privateWork.taskId);
+    await api(linux,"tasks/"+privateWork.taskId,undefined,404);
     const delegated = await tool("start_task", { title:"Peer evidence", description:"Check private artifact", newWorkspace:"Private evidence" },receiver);
     turns.get(privateCheck)!.done.resolve();
     const reviewer=await privateReview.promise;
