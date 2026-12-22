@@ -717,6 +717,16 @@ if (agyUsage) {
         const assign = brief => call("start_task", brief.threadId ? brief : { ...brief, newWorkspace: brief.title });
         const workspaceReport = lines.indexOf("<workspace_results>");
         const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
+        const acceptResults = (content, requests) => {
+          const reviews = JSON.parse(results).filter(row => row.revision && (requests.includes(row.request) || (row.title === "Inventory" && row.report?.includes("Verify inventory"))))
+            .map(({ taskId, revision, messageId }) => ({ taskId, revision, messageId }));
+          return call("send_to_user", { kind:"final", content, reviews }).then(() => complete(""))
+            .catch(() => complete("核验失败"));
+        };
+        if (results.includes("Verify inventory") && !results.includes("Alpha evidence END")) {
+          void acceptResults("Inventory verified.", ["Verify inventory", "Resume inventory"]);
+          break;
+        }
         if (lines.includes("<workspace_input_request>")) {
           complete("这次验收用哪张签名证书？");
           break;
@@ -784,8 +794,9 @@ if (agyUsage) {
               ({ taskId, revision, messageId })), body }).then(() => complete(body, "final")).catch(() => complete("核验失败", "final"));
             break;
           }
-          complete(results.includes("Alpha evidence END") && results.includes("Beta evidence END") &&
-            !results.includes("internal process only") ? "两个工作台的结果均已核对。" : "回报不完整。");
+          if (results.includes("Alpha evidence END") && results.includes("Beta evidence END") && !results.includes("internal process only"))
+            void acceptResults("两个工作台的结果均已核对。", ["Verify inventory","Resume inventory","Parallel check Alpha","Parallel check Beta"]);
+          else complete("回报不完整。");
           break;
         }
         const parallel = lines.join("\n").match(/"body":"Parallel check (Alpha|Beta)"/);

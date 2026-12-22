@@ -48,18 +48,22 @@ export function stageLocalReview(
   });
 }
 
+export type ReviewSelection = { taskId: string; revision: number; messageId: string };
+
 export function acceptLocalReport(
   db: DatabaseSync,
   message: Message,
   notices: ReadonlySet<string>,
+  selected: readonly ReviewSelection[] = [],
 ) {
   if (
-    !message.runId ||
+    !selected.length || !message.runId ||
     !message.replyToMessageId ||
     !notices.has(message.replyToMessageId)
   )
-    return;
-  atomic(db, () => {
+    return new Set<string>();
+  return atomic(db, () => {
+    const accepted = new Set<string>();
     const eligible =
       db.prepare(`SELECT b.id,i.revision,r.turn_id,w.message_id FROM review_notices n
       JOIN review_inbox i ON i.task_id=n.task_id AND i.revision=n.revision AND i.handled=0
@@ -80,7 +84,9 @@ export function acceptLocalReport(
         message.replyToMessageId!,
         message.content,
       );
-      if (!row) continue;
+      if (!row || !selected.some(item => item.taskId === row.id && item.revision === row.revision &&
+        item.messageId === row.message_id)) continue;
+      accepted.add(notice);
       db.prepare(
         "INSERT OR IGNORE INTO deliveries VALUES(?,?,?,'closed',?)",
       ).run(delivery, message.conversationId, message.content, message.id);
@@ -104,6 +110,8 @@ export function acceptLocalReport(
           row.revision,
         );
     }
+    if (accepted.size !== selected.length) throw Error("Stale or unavailable review selection");
+    return accepted;
   });
 }
 

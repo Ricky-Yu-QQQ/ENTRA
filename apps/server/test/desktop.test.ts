@@ -374,6 +374,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const prompt = driver.prompt;
     const stub = vi.spyOn(driver, "prompt").mockImplementation(async function (session, input) {
       inputs.set(input.runId, { session, text: input.text });
+      if (input.text.includes("<workspace_results>")) {
+        const rows = JSON.parse(input.text.split("<workspace_results>\n")[1].split("\n")[0]);
+        const reviews = Array.isArray(rows) && rows.filter((r: {revision?:number;request:string;title:string}) => r.revision &&
+          (["Check the signature","Find signature evidence"].includes(r.request) || (r.title === "Audit installer" && r.revision === 3)))
+          .map(({taskId,revision,messageId}:{taskId:string;revision:number;messageId:string}) => ({taskId,revision,messageId}));
+        if (reviews?.length) expect(await callTool(input.runId, "send_to_user",
+          { kind:"final",content:"Signature evidence verified.",reviews })).toHaveProperty("messageId");
+      }
       if (input.text.includes("Start the release verification")) await mainTurn.promise;
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
@@ -864,7 +872,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect.objectContaining({ id: outcome.id, taskIds: [first.taskId, second.taskId], routineIds: [routine.id] }),
       ]);
       expect((await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${main.id}`)).tasks).toEqual([]);
-      await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 5000 });
+      expect(await state(dependent.taskId)).toBe("QUEUED");
       expect(await callTool(maintenance, "start_task", { taskId: second.taskId, threadId: empty.threadId }))
         .toMatchObject({ isError: true });
       const handoff = { title: "Linux check", description: "Release notes complete. Check the package on Linux.",
@@ -890,6 +898,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(sustained).toMatchObject({ taskIds: [next.taskId], needs: ["Pilot", "General release", "Both builds signed"] });
       expect(await thread(manual.id)).toMatchObject({ archivedAt: null });
       maintenanceTurn.resolve();
+      await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 10000 });
       await vi.waitFor(() => {
         expect([...inputs.values()].filter(({ text }) =>
           text.includes("A workspace requests coordination") && text.includes(blocker.message),
@@ -1258,6 +1267,7 @@ it.each([
     await waitForIdle(normalChat.id);
     const laterRecipient = await start(normalChat.id, "One more normal check");
     expect(inputs.get(laterRecipient)).not.toContain(noteText);
+    await waitForIdle(origin.id);
     const nextOrigin = await start(origin.id, "What did the verifier say?");
     expect(inputs.get(nextOrigin)).not.toContain('"kind":"reply"');
     expect(resumedInputs()).toHaveLength(1);

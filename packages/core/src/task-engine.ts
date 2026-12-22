@@ -469,7 +469,10 @@ export class TaskEngine {
     if (request?.dedupeKey.startsWith("background:") && this.database.sqlite.prepare(
       "SELECT 1 FROM background_waits WHERE id=? AND state='waiting'").get(task.id)) return true;
     if (request?.promptMessageId) return false;
-    return this.database.taskDependencies(request?.targetTaskId ?? task.id).some(id => this.taskSummary(id).status !== "COMPLETED");
+    return this.database.taskDependencies(request?.targetTaskId ?? task.id).some(id => {
+      const dependency = this.taskSummary(id);
+      return dependency.status !== "COMPLETED" || !!dependency.reviewPending;
+    });
   }
 
   private claim(append: AppendEvent, task: Task, resumed?: TaskRun): Task {
