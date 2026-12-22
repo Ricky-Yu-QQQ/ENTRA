@@ -704,7 +704,7 @@ void main() {
             _ => http.Response('', 204),
           };
         }
-        if (request.url.path == '/api/execution/capabilities') {
+        if (request.url.path.endsWith('/capabilities')) {
           return http.Response('', 404);
         }
         final body = switch (request.url.pathSegments.last) {
@@ -745,12 +745,14 @@ void main() {
       'POST /api/agents',
       'POST /api/conversations',
       'GET /api/execution/capabilities',
+      'GET /api/runtime/capabilities',
       'POST /api/conversations/a%2Fb/prompt',
       'GET /api/execution/capabilities',
+      'GET /api/runtime/capabilities',
       'POST /api/conversations/a%2Fb/cancel',
       'POST /api/approvals/a%23b/resolve',
     ]);
-    expect(jsonDecode(requests[8].body), {'content': 'Hello'});
+    expect(jsonDecode(requests[9].body), {'content': 'Hello'});
     expect(jsonDecode(requests.last.body), {'approved': false});
     expect(
       requests

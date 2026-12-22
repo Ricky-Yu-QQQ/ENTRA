@@ -32,7 +32,7 @@ class CredentialsTest {
 }
 
 class ExecutionNegotiationTest {
-    @Test fun declaresVersionForPrivateWrites() {
+    @Test fun doesNotClaimV2ForLegacyWrites() {
         var version: String? = null
         val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
             if (chain.request().method == "GET") return@addInterceptor okhttp3.Response.Builder()
@@ -45,7 +45,7 @@ class ExecutionNegotiationTest {
         assertThrows(java.io.IOException::class.java) {
             connection.call("api/conversations/main/prompt", json("content" to "test"))
         }
-        assertEquals("2", version)
+        assertEquals(null, version)
     }
 }
 

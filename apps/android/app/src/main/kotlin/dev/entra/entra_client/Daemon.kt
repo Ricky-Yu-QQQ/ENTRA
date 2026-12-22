@@ -221,19 +221,25 @@ internal class Connection(
 
     fun call(path: String, body: JSONObject? = null, query: Map<String, String> = emptyMap(), method: String? = null): JSONObject {
         val prompt = body != null && path.matches(Regex("api/conversations/[^/]+/prompt"))
+        var native = false
         val caps = if (prompt) try {
             call("api/execution/capabilities")
         } catch (error: ApiError) {
             if (error.status != 404) throw error
-            null // Old daemons have no capability route.
+            try {
+                call("api/runtime/capabilities").also { native = true }
+            } catch (fallback: ApiError) {
+                if (fallback.status != 404) throw fallback
+                null
+            }
         } else null
-        if (caps != null && (caps.opt("version") != 2 || caps.opt("turns") != true ||
-                caps.opt("completeResults") != true || (caps.opt("messageUnits") as? Int ?: 0) < 8000 ||
+        if (caps != null && ((if (native) caps.opt("schemaVersion") != 41 || caps.opt("privateSubmission") != true else caps.opt("version") != 2 || caps.opt("turns") != true ||
+                caps.opt("completeResults") != true) || (caps.opt("messageUnits") as? Int ?: 0) < 8000 ||
                 body?.optString("runId").isNullOrBlank())) {
             throw ApiError(426, "执行协议不兼容，请更新工作台后重试")
         }
         val request = request(path, query).apply {
-            if (body != null || method != null) header("X-Entra-Execution", "2")
+            if (prompt && caps != null && !native) header("X-Entra-Execution", "2")
             if (body != null || method != null) method(method ?: "POST", body?.toString()?.toRequestBody("application/json".toMediaType()))
         }.build()
         val transport = if (request.method == "GET") readClient else client
@@ -245,7 +251,20 @@ internal class Connection(
             }
             if (caps != null) {
                 val receipt = runCatching { JSONObject(raw) }.getOrNull()
-                if (response.code != 202 || receipt == null || receipt.opt("requestId") != body?.opt("runId") ||
+                if (native) {
+                    val id = body?.getString("runId")
+                    val direct = receipt?.opt("runId") == id && runCatching {
+                        java.util.UUID.fromString(receipt!!.getString("taskId"))
+                    }.isSuccess
+                    val external = receipt?.optJSONObject("message")?.opt("id") == id
+                    val followUp = body?.optBoolean("allowFollowUp") == true &&
+                        receipt?.optString("delivery") in listOf("queued","steered","unconfirmed") &&
+                        !receipt?.optString("taskId").isNullOrBlank()
+                    if (response.code != 202 || receipt == null || !(direct ||
+                            (receipt.opt("requestId") == id && (external || followUp)))) {
+                        throw ApiError(502, "未确认发送结果，请先刷新会话核对，避免重复发送")
+                    }
+                } else if (response.code != 202 || receipt == null || receipt.opt("requestId") != body?.opt("runId") ||
                     runCatching { java.util.UUID.fromString(receipt.getString("turnId")) }.isFailure) {
                     throw ApiError(502, "未确认发送结果，请先刷新会话核对，避免重复发送")
                 }
