@@ -87,6 +87,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(await tool("task_result", { taskId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "message", requestId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "all", taskIds: ["foreign"] })).toMatchObject({ isError: true });
+      expect.soft(await tool("wait_for",{condition:"timer",timeout:10})).toMatchObject({isError:true});
+      expect.soft(await tool("remember",{title:"inventory",content:"user preference"})).toMatchObject({isError:true});
       if (mode === "automatic") {
         const tools = await callTool(origin, "", {}, true);
         expect(Object.keys(tools.start_task.properties).sort()).toEqual(
