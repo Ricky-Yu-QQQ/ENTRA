@@ -595,14 +595,14 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.goto("/#"+path);
   await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[agent.id]});
   const tasks=page.locator(".group-task");
-  for (const action of ["派发任务","补充任务要求","完成任务"]) {
+  for (const action of ["派发任务","补充任务要求","已交付"]) {
     const row=tasks.filter({hasText:action}).first();
     await expect(row).toContainText("整理发布说明",{timeout:12000});
     await expect(row.locator(".member-name")).toHaveText("发布助手");
     await expect(row.locator(".avatar")).toHaveCount(1);
   }
   await page.reload();
-  await expect(tasks.filter({hasText:"完成任务"})).toHaveCount(1);
+  await expect(tasks.filter({hasText:"已交付"})).toHaveCount(1);
   await expect(tasks).toHaveCount(3);
   const assigned=tasks.filter({hasText:"派发任务"});
   await expect(assigned).toHaveCount(1);
