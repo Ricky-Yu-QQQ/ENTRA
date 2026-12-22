@@ -364,6 +364,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const followUpTurn = Promise.withResolvers<void>();
     const supplementTurn = Promise.withResolvers<void>();
     const maintenanceTurn = Promise.withResolvers<void>();
+    const assignmentTurn = Promise.withResolvers<void>();
     const keptTurn = Promise.withResolvers<void>();
     const sharedWorkspaceTurn = Promise.withResolvers<void>();
     const directUpdateTurn = Promise.withResolvers<void>();
@@ -376,7 +377,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes("Start the release verification")) await mainTurn.promise;
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
-      if (input.text.includes("Manage the finished workspaces")) await maintenanceTurn.promise;
+      if (input.text.includes("Manage the finished workspaces")) await assignmentTurn.promise;
+      if (input.text.includes("Resume maintenance after delivery")) await maintenanceTurn.promise;
       if (input.text.includes('"body":"Check the checksum"')) await keptTurn.promise;
       if (input.text.includes('"body":"Verify the installer"')) await sharedWorkspaceTurn.promise;
       if (input.text.includes('"body":"Check only the desktop packages"')) {
@@ -700,7 +702,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await send(unassigned.id, "A workspace with no task");
       await waitForIdle(unassigned.id);
       expect((await history(main.id)).some(({ assistantInteraction }) => assistantInteraction?.peerConversationId === unassigned.id)).toBe(false);
-      const maintenance = await send(main.id, "Manage the finished workspaces");
+      let maintenance = await send(main.id, "Manage the finished workspaces");
       const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
       expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
@@ -715,7 +717,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await waitForIdle(work.threadId);
 
       const complete = await assign(maintenance, { title: "Signature check", description: "Check the signature" });
-      await vi.waitFor(async () => expect(await thread(complete.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
+      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
+      await vi.waitFor(async () => expect((await api("GET", `/api/tasks/${complete.taskId}`)).task.reviewPending).toBe(true));
+      expect((await thread(complete.threadId)).archivedAt).toBeNull();
+      assignmentTurn.resolve();
+      for (const item of [complete,investigation]) {
+        await vi.waitFor(async () => expect(await thread(item.threadId)).toMatchObject({ archivedAt: expect.any(String) }), {timeout:8000});
+        expect((await api("GET", `/api/tasks/${item.taskId}`)).task.reviewPending).toBeFalsy();
+      }
+      await waitForIdle(main.id);
+      maintenance = await send(main.id, "Resume maintenance after delivery");
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
         assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
       expect(delivered?.assistantInteraction?.peerMessageId).toBeTruthy();
@@ -728,7 +739,6 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
-      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
       await vi.waitFor(async () => expect(await thread(investigation.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
       const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", newWorkspace: "Issue" };
       const follow = await callTool(maintenance, "start_task", followBrief);
@@ -891,6 +901,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       workerTurn.resolve();
       followUpTurn.resolve();
       supplementTurn.resolve();
+      assignmentTurn.resolve();
       maintenanceTurn.resolve();
       keptTurn.resolve();
       sharedWorkspaceTurn.resolve();

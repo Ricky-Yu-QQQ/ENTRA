@@ -1917,6 +1917,17 @@ export class ExecutionCoordinator {
         });
       }
       archiveCompletedThread(this.database, savedTask, append);
+      if (workspaceNotice && this.database.unified) {
+        const accepted = this.database.sqlite.prepare(`SELECT r.task_id FROM review_inbox i
+          JOIN work_results w ON w.task_id=i.task_id AND i.revision=w.revision
+          JOIN task_runs r ON r.id=w.run_id
+          JOIN business_tasks b ON b.id=i.task_id AND b.revision=i.revision
+          WHERE i.review_turn='turn:'||? AND i.handled=1 AND b.status='COMPLETED'`).all(run.taskId);
+        for (const row of accepted) {
+          const work = this.database.getTask(String(row.task_id));
+          if (work) archiveCompletedThread(this.database, {...work,updatedAt:now}, append);
+        }
+      }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
         (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||

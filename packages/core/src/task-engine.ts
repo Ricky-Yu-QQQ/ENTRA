@@ -214,15 +214,17 @@ export class TaskEngine {
   private trackedTask(task: Task, preview = false): Task & { preview?: string } {
     const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
     const focus = this.taskFocus(work);
-    const external = this.database.unified && this.database.sqlite.prepare(
-      "SELECT 1 FROM business_tasks WHERE id=? AND status='WAITING_EXTERNAL'").get(task.id);
+    const business = this.database.unified ? this.database.sqlite.prepare(
+      "SELECT status FROM business_tasks WHERE id=?").get(task.id)?.status : undefined;
+    const external = business === "WAITING_EXTERNAL";
+    const reviewPending = business === "FOR_REVIEW" && focus.status === "COMPLETED";
     const status = taskWaitingForWorkspaceInput(this.database, focus)
       ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
-    if (!preview && work.length === 1 && status === task.status) return task;
+    if (!preview && !reviewPending && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
     const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
     const text = preview ? this.database.taskPreview(work.at(-1)!) : undefined;
-    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt,
+    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt, ...(reviewPending && { reviewPending: true }),
       ...(text && text !== task.description && { preview: text.slice(0, 500) }) };
   }
 

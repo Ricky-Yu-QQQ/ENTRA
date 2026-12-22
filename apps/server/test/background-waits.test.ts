@@ -148,6 +148,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(receipt).toMatchObject({state:"accepted",attempts:1});
         expect(Number(receipt!.first_action_at)).toBeGreaterThanOrEqual(Number(receipt!.accepted_at));
         for (const item of parallel) {
+          expect((await api("GET","/api/tasks/"+item.taskId)).task.reviewPending).toBe(true);
+          expect(pendingReview.getThread(item.threadId)?.archivedAt).toBeFalsy();
           expect(pendingReview.sqlite.prepare(`SELECT b.status,i.handled FROM business_tasks b
             JOIN review_inbox i ON i.task_id=b.id AND i.revision=b.revision WHERE b.id=?`).get(item.taskId))
             .toEqual({status:"FOR_REVIEW",handled:0});

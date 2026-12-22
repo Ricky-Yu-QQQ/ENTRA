@@ -46,7 +46,7 @@ private fun SheetLink(label: String, detail: String? = null, select: () -> Unit)
 @Composable
 internal fun TaskSheet(model: Workbench, task: JSONObject, close: () -> Unit, open: (String, String?) -> Unit) {
     Sheet(task.text("title"), close) {
-        StatusLabel(task.text("status"))
+        StatusLabel(task.taskDisplayStatus())
         TaskContent(model, task, open)
     }
 }

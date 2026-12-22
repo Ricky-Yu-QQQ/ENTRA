@@ -66,11 +66,11 @@ export const outcomeText = (id: Outcome["status"]) =>
     paused: t("已暂停", "Paused"),
     completed: t("已完成", "Completed"),
   })[id];
-function State(p: { id: TaskStatus }) {
+function State(p: { id: TaskStatus; reviewPending?: boolean }) {
   return (
-    <span class={"task-state " + status[p.id][3]}>
-      <Dynamic component={status[p.id][2]} size={15} />
-      {stateText(p.id)}
+    <span class={"task-state " + (p.reviewPending ? "waiting" : status[p.id][3])}>
+      <Dynamic component={p.reviewPending ? Clock3 : status[p.id][2]} size={15} />
+      {p.reviewPending ? t("待验收","Awaiting review") : stateText(p.id)}
     </span>
   );
 }
@@ -263,9 +263,9 @@ export function AgentTasks(p: AgentSectionProps) {
           return <>
             <Show when={!p.recordId && !data().record}><PlanningList restore={restore} rows={data().tasks} title={t("任务", "Tasks")} hint={t("跟踪独立派出的工作，补充要求与重试沿用同一项任务。", "Track assignments, follow-ups and retries together.")}
               preview={(row: Task & { preview?: string }) => taskSummary(row.preview || row.description)}
-              selected={p.recordId} label={row => row.status === "CREATED" ? t("待处理", "Pending")
+              selected={p.recordId} label={row => row.reviewPending ? t("待验收","Awaiting review") : row.status === "CREATED" ? t("待处理", "Pending")
                 : row.status === "RUNNING" ? t("进行中", "In progress") : stateText(row.status)}
-              tone={row => status[row.status][3]} open={(id, button) => {
+              tone={row => row.reviewPending ? "waiting" : status[row.status][3]} open={(id, button) => {
                 restore = { id, top: button.closest(".context-scroll")?.scrollTop ?? 0 };
                 p.open("tasks", id);
               }} /></Show>
@@ -273,7 +273,7 @@ export function AgentTasks(p: AgentSectionProps) {
               {(task) => (
                 <>
                   <div class="detail-meta">
-                    <State id={task().status} />
+                    <State id={task().status} reviewPending={task().reviewPending} />
                   </div>
                   <Show when={task().errorMessage}>
                     <p class="error">{task().errorMessage}</p>

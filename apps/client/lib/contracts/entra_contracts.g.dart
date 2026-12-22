@@ -1317,6 +1317,7 @@ class TaskModel {
   final String title;
   final String description;
   final String status;
+  final bool reviewPending;
   final String priority;
   final int attemptCount;
   final int maxAttempts;
@@ -1336,6 +1337,7 @@ class TaskModel {
     required this.title,
     required this.description,
     required this.status,
+    this.reviewPending = false,
     this.priority = 'medium',
     required this.attemptCount,
     this.maxAttempts = 3,
@@ -1357,6 +1359,7 @@ class TaskModel {
       title: (json['title'] as String?) ?? '',
       description: (json['description'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
+      reviewPending: (json['reviewPending'] as bool?) ?? false,
       priority: (json['priority'] as String?) ?? 'medium',
       attemptCount: (json['attemptCount'] as int?) ?? 0,
       maxAttempts: (json['maxAttempts'] as int?) ?? 3,
@@ -1379,6 +1382,7 @@ class TaskModel {
       'title': title,
       'description': description,
       'status': status,
+      'reviewPending': reviewPending,
       'priority': priority,
       'attemptCount': attemptCount,
       'maxAttempts': maxAttempts,

@@ -27,6 +27,10 @@ export function archiveCompletedThread(database: EntraDatabase, task: Task, appe
   const botWorkspace = thread.kind === "side" && thread.workspaceOrigin === "bot" && thread.autoArchive;
   if (botWorkspace) {
     if (task.status !== "COMPLETED") return;
+    // A finished run may still be waiting for its parent to accept a result.
+    if (database.unified && database.sqlite.prepare(
+      "SELECT 1 FROM business_tasks WHERE workspace_id=? AND status='FOR_REVIEW'"
+    ).get(thread.id)) return;
     // Wait for a final success notice in the originating chat, including grouped follow-ups.
     const request = database.findAssistantMessage({ taskId: task.id });
     // User chat in an open workspace keeps it available for the next message.

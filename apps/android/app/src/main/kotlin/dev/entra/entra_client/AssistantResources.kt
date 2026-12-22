@@ -98,7 +98,10 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
 internal fun planningSummary(labels: List<String>) =
     labels.groupingBy { it }.eachCount().entries.joinToString(" · ") { (label, count) -> "$count $label" }
 
-private fun taskLabel(task: JSONObject) = when (val status = task.text("status")) {
+internal fun JSONObject.taskDisplayStatus(): String =
+    if (optBoolean("reviewPending") && text("status") == "COMPLETED") "FOR_REVIEW" else text("status")
+
+private fun taskLabel(task: JSONObject) = when (val status = task.taskDisplayStatus()) {
     "CREATED", "QUEUED" -> "待处理"
     "RUNNING", "RETRYING" -> "进行中"
     else -> statusText(status)
@@ -333,7 +336,7 @@ private fun RunHistory(runs: Resource, openChat: (String, String?) -> Unit) {
         val task = run.optJSONObject("task")
         val result = run.optJSONObject("result")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatusLabel(task?.text("status").orEmpty())
+            StatusLabel(task?.taskDisplayStatus().orEmpty())
             Text(shortTime(task?.text("createdAt").orEmpty()))
         }
         (result?.string("summary")?.takeIf(String::isNotBlank) ?: task?.string("errorMessage"))?.let { Text(it) }

@@ -378,6 +378,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "title", type: "String" },
       { name: "description", type: "String" },
       { name: "status", type: "String" },
+      { name: "reviewPending", type: "bool", defaultExpr: "false" },
       { name: "priority", type: "String", defaultExpr: "'medium'" },
       { name: "attemptCount", type: "int" },
       { name: "maxAttempts", type: "int", defaultExpr: "3" },

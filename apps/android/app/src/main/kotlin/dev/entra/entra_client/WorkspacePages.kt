@@ -71,7 +71,7 @@ internal fun OutcomesPage(model: Workbench, bot: Bot? = null, recordId: String? 
                     Text("达成条件", style = MaterialTheme.typography.titleMedium)
                     Text(goal.strings("needs").joinToString("\n").ifBlank { goal.text("aim") }, style = MaterialTheme.typography.bodyMedium)
                     if (tasks.isNotEmpty() || rules.isNotEmpty()) Text("关联工作", style = MaterialTheme.typography.titleMedium)
-                    tasks.forEach { task -> DetailRow("任务 · " + task.text("title"), statusText(task.text("status"))) { linkedTask = task.text("id") } }
+                    tasks.forEach { task -> DetailRow("任务 · " + task.text("title"), statusText(task.taskDisplayStatus())) { linkedTask = task.text("id") } }
                     rules.forEach { rule -> DetailRow("自动化 · " + rule.text("title"), scheduleLabel(rule)) { linkedRule = rule.text("id") } }
                     if (goal.strings("results").isNotEmpty()) {
                         Text("已记录成果", style = MaterialTheme.typography.titleMedium)
@@ -136,7 +136,7 @@ private fun OutcomeSheet(model: Workbench, bot: Bot?, goal: JSONObject?, openCha
                 status) { status = it }
             if (tasks.isNotEmpty() || routines.isNotEmpty()) {
                 Text("关联工作", style = MaterialTheme.typography.titleMedium)
-                tasks.forEach { task -> DetailRow(task.text("title"), statusText(task.text("status"))) { linkedTask = task.text("id") } }
+                tasks.forEach { task -> DetailRow(task.text("title"), statusText(task.taskDisplayStatus())) { linkedTask = task.text("id") } }
                 routines.forEach { rule -> DetailRow(rule.text("title"), "自动化") { linkedRule = rule.text("id") } }
             }
         }

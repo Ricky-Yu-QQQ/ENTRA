@@ -951,6 +951,7 @@ class AppStrings {
     'RUNNING': '执行中',
     'WAITING_APPROVAL': '等待审批',
     'WAITING_EXTERNAL': '等待外部操作',
+    'FOR_REVIEW': '待验收',
     'WAITING_INPUT': '等待输入',
     'WAITING_HUMAN': '等待人工处理',
     'RETRYING': '重试中',
