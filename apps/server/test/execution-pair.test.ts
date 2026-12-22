@@ -5,7 +5,7 @@ import {
   candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { createEntraServer } from "../src/app.js";
+import { createFixtureServer } from "./v40-app.js";
 import type { Packet } from "../src/execution-mail.js";
 
 it("routes authenticated paired requests through two application schedulers without leaking internal output", async () => {
@@ -23,7 +23,7 @@ it("routes authenticated paired requests through two application schedulers with
     executions = 0,
     reviewed = false;
   const apps = dbs.map((db, i) =>
-    createEntraServer({
+    createFixtureServer({
       execution: {
         storage: stores[i],
         scope,

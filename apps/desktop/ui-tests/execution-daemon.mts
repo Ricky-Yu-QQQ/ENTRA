@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { createEntraServer } from "../../server/src/app.js";
+import { createFixtureServer } from "../../server/test/v40-app.js";
 import {
   candidateStorage,
   scope,
@@ -9,7 +9,7 @@ const storage = candidateStorage();
 const db = storage.sqlite;
 const conversationId = process.argv[2];
 db.prepare("UPDATE conversations SET id=? WHERE id='main'").run(conversationId);
-const app = createEntraServer({
+const app = createFixtureServer({
   webDir: process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url)),
   execution: {
     storage,

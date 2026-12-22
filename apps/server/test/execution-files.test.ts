@@ -9,7 +9,7 @@ import {
   candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { createEntraServer } from "../src/app.js";
+import { createFixtureServer } from "./v40-app.js";
 
 it("rechecks workspace, review and recipient rights independently before serving a verified result", async () => {
   const root = mkdtempSync(join(tmpdir(), "entra-files-"));
@@ -32,7 +32,7 @@ it("rechecks workspace, review and recipient rights independently before serving
     recipient = false,
     revoked = false;
   const workspace = { ...scope, conversationId: "side" };
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,

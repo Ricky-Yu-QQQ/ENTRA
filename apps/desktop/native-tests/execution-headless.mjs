@@ -12,7 +12,6 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "entra-headless-"));
   const host = await workspace({}, join(root, "case"), "Candidate", {
     codex: true,
-    execution: true,
   });
   const bin = join(root, "case", "bin");
   const child = spawn(
@@ -26,8 +25,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
         PATH: bin,
         TMPDIR: root,
         ENTRA_DATA_DIR: host.data,
-        ENTRA_EXECUTION_CODEX: join(bin, "codex"),
-        ENTRA_EXECUTION_SANDBOX: "1",
+        CODEX_HOME: join(root,"case","codex"),
         ENTRA_NATIVE_UI_TESTS: "1",
         ENTRA_ROUTINE_INTERVAL_MS: "0",
         ENTRA_SIMULATED_PROVIDERS: "0",
@@ -44,7 +42,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   });
   await waitFor(
     "candidate",
-    async () => (await host.api("health")).execution === 2,
+    async () => (await host.api("execution/capabilities")).schemaVersion === 41,
   );
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -109,6 +107,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   await t.test("process", async () => {
     await open("Process Bot", true);
     await enter("Fixture process pages");
+    await expect(feed).toContainText("检查完成。");
     await page.locator(".run-process > .process-toggle").click();
     await expect(page.locator(".process-comment")).toContainText(
       "正在核对构建结果。",

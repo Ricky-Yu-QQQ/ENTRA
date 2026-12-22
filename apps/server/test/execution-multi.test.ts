@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { PairingService } from "@entra/core";
 import { EntraDatabase } from "@entra/storage";
 import { it, expect } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -115,7 +115,7 @@ it.each([false, true])(
         const url = "http://127.0.0.1:" + port;
         const child = spawn(
           process.execPath,
-          ["--import", "tsx", "apps/server/src/index.ts"],
+          ["--import", "tsx", execution ? "apps/server/test/v40-daemon.ts" : "apps/server/src/index.ts"],
           {
             env: {
               HOME: root,
@@ -476,7 +476,24 @@ it.each([false, true])(
                 }
             }
           }
-          if (!execution) continue;
+          if (!execution) {
+            expect((await api("execution/capabilities",undefined,"wrong")).status).toBe(401);
+            const runId = crypto.randomUUID();
+            const cli = spawnSync(process.execPath, ["--import","tsx","apps/server/src/index.ts","--execution-submit"], {
+              input:JSON.stringify({port,conversationId:ids[1],token,runId,content:"Fixture reply: Confirmed"}),
+              env:{HOME:root,PATH:bin,TMPDIR:root},encoding:"utf8",timeout:10000,
+            });
+            expect(cli.status).toBe(0);
+            const receipt=JSON.parse(cli.stdout);
+            expect(receipt.requestId).toBe(runId);
+            await expect.poll(async()=> (await (await api("runs/"+runId+"/trace")).json()).run.status,
+              {timeout:8000}).toBe("COMPLETED");
+            const trace = await (await api("runs/"+runId+"/trace")).json();
+            expect(receipt.turnId).toBe("turn:"+trace.run.taskId);
+            const history=await (await api("conversations/"+ids[1]+"/messages")).json();
+            expect(history.messages.map((message:{content:string})=>message.content)).toEqual(["Fixture reply: Confirmed","Confirmed"]);
+            continue;
+          }
           expect(
             (await api("agents", { ...bot("bad"), workspacePath: "/tmp" }))
               .status,

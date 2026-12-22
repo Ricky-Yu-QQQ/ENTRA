@@ -11,7 +11,7 @@ import {
   candidate,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { createEntraServer } from "../src/app.js";
+import { createFixtureServer } from "./v40-app.js";
 
 const root = mkdtempSync(join(tmpdir(), "flutter-device-"));
 const path = join(root, "execution.sqlite");
@@ -27,7 +27,7 @@ const { device, deviceToken } = identity.redeemSession({
   platform: "android",
   tailnetNodeName: "fixture.example.ts.net",
 });
-const app = createEntraServer({
+const app = createFixtureServer({
   execution: {
     storage,
     scope,

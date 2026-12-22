@@ -1,13 +1,13 @@
-import { visibleSql, historySql } from "./execution-history.js";
-import { executionTools, toolPath } from "./execution-native-tools.js";
-import { processQuery, processView } from "./process-view.js";
+import { visibleSql, historySql } from "../src/execution-history.js";
+import { executionTools, toolPath } from "../src/execution-native-tools.js";
+import { processQuery, processView } from "../src/process-view.js";
 import {
   botInput,
   sideInput,
   type ExecutionDirectory,
-} from "./execution-directory.js";
+} from "../src/execution-directory.js";
 import serverPackage from "../package.json" with { type: "json" };
-import { LocalAuth, loadLocalToken } from "./local-auth.js";
+import { LocalAuth, loadLocalToken } from "../src/local-auth.js";
 import { PairingService } from "@entra/core";
 import serveStatic from "@fastify/static";
 import { mkdtempSync, rmSync, realpathSync } from "node:fs";
@@ -17,9 +17,9 @@ import {
   type ExecutionFiles,
   resultFiles,
   sendArtifact,
-} from "./execution-files.js";
+} from "../src/execution-files.js";
 import { RoutineScheduler } from "@entra/cognition";
-import { ExecutionMail, type Packet } from "./execution-mail.js";
+import { ExecutionMail, type Packet } from "../src/execution-mail.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import websocket from "@fastify/websocket";
@@ -27,8 +27,8 @@ import {
   streamJournal,
   journalOptions,
   type JournalQuery,
-} from "./journal-stream.js";
-import type { FastifyInstance } from "fastify";
+} from "../src/journal-stream.js";
+import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   MessageSchema,
@@ -37,18 +37,18 @@ import {
   inputLimits,
 } from "@entra/contracts";
 import { EventJournal, type ThreadScope } from "@entra/core";
-import { ExecutionRuntime } from "./execution-runtime.js";
-import { historyPage, traceVersion } from "./history-page.js";
-import type { ReceiptService } from "./wake.js";
+import { ExecutionRuntime } from "../src/execution-runtime.js";
+import { historyPage, traceVersion } from "../src/history-page.js";
+import type { ReceiptService } from "../src/wake.js";
 
 declare module "fastify" {
   interface FastifyInstance {
-    readonly executionDot?: import("./dot-mcp/bridge.js").DotBridge;
+    readonly executionDot?: import("../src/dot-mcp/bridge.js").DotBridge;
   }
 }
 export interface ExecutionHost {
   routineId?: string;
-  dot?: { bridge: import("./dot-mcp/bridge.js").DotBridge; port: number };
+  dot?: { bridge: import("../src/dot-mcp/bridge.js").DotBridge; port: number };
   storage: EntraDatabase;
   copy?: LocalFileStore;
   directory?: ExecutionDirectory;
@@ -66,7 +66,7 @@ export interface ExecutionHost {
     remoteHost: string;
     workspace: string;
     hosts: Pick<
-      import("./workspace-hosts.js").WorkspaceHosts,
+      import("../src/workspace-hosts.js").WorkspaceHosts,
       "connectorDirectory"
     >;
     secret: string;
@@ -1474,4 +1474,10 @@ export function executionApp(
     };
   });
   return app;
+}
+
+
+// Frozen v40 interoperability harness. Never imported by the production daemon.
+export function createFixtureServer(options: {execution: ExecutionHost; routinePollIntervalMs?:number; webDir?:string}) {
+  return executionApp(Fastify({routerOptions:{maxParamLength:193}}),options.execution,options.routinePollIntervalMs,options.webDir);
 }

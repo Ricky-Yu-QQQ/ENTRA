@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createEntraServer } from "../src/app.ts";
+import { createFixtureServer } from "./v40-app.ts";
 import {
   candidateStorage,
   scope,
@@ -17,7 +17,7 @@ for (const mode of ["plan", "default"]) {
       const storage = candidateStorage();
       const db = storage.sqlite;
       const finished = Promise.withResolvers();
-      const app = createEntraServer({
+      const app = createFixtureServer({
         execution: {
           storage,
           scope,

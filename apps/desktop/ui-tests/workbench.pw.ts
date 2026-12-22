@@ -813,7 +813,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
   await openChatPicker(page);
   await main.click();
-  const completed = feed.getByRole("button", { name: "完成任务 安装包验收", exact: true }).first();
+  const completed = feed.getByRole("button", { name: "已交付 安装包验收", exact: true }).first();
   await expectCentered(completed);
   await expect(completed.locator("../../*")).toHaveCount(1);
   await expect(feed.getByText("安装包验收结果已汇总。", { exact: true })).toHaveCount(1);
@@ -1083,7 +1083,7 @@ test("asks for missing task information through the main Bot and continues the e
   const feed = page.locator(".transcript");
   await expect(feed.getByText("这次验收用哪张签名证书？", { exact: true })).toBeVisible();
   await expect(feed.getByText("工作台内部记录：当前缺少签名证书名称。", { exact: true })).toHaveCount(0);
-  await expect(feed.getByRole("button", { name: "完成任务 核对签名证书", exact: true })).toHaveCount(0);
+  await expect(feed.getByRole("button", { name: "已交付 核对签名证书", exact: true })).toHaveCount(0);
   const tasks = async () => (await (await request.get(`/api/tasks?agentId=${agent.id}`)).json()).tasks;
   await expect.poll(tasks).toEqual(expect.arrayContaining([
     expect.objectContaining({ title: "核对签名证书", status: "WAITING_USER" }),
@@ -1098,7 +1098,7 @@ test("asks for missing task information through the main Bot and continues the e
   await screenshot(page, info, "main-bot-asks-for-task-input");
   await editor.fill("用发行签名证书。");
   await editor.press("Enter");
-  await expect(feed.getByRole("button", { name: "完成任务 核对签名证书", exact: true })).toBeVisible();
+  await expect(feed.getByRole("button", { name: "已交付 核对签名证书", exact: true })).toBeVisible();
   await expect(feed.getByText("已按发行签名证书完成验收。", { exact: true })).toBeVisible();
   await expect(feed.getByText("采用发行签名证书继续核对。", { exact: true })).toHaveCount(0);
   expect(await tasks()).toEqual(expect.arrayContaining([expect.objectContaining({ id: original.id, status: "COMPLETED" })]));

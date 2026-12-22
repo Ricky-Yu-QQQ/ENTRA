@@ -27,15 +27,19 @@ async function submit() {
   };
   const caps = await fetch(base + "execution/capabilities", options);
   if (!caps.ok) throw Error();
-  acceptExecution(await caps.json());
+  const capabilities = await caps.json();
+  const native = z.object({schemaVersion:z.literal(41),privateSubmission:z.literal(true)}).safeParse(capabilities).success;
+  if (!native) acceptExecution(capabilities);
   const response = await fetch(
     base + "conversations/" + conversationId + "/prompt",
     { ...options, method: "POST", body: JSON.stringify({ runId, content }) },
   );
   if (response.status !== 202) throw Error();
-  const receipt = z
+  const body = await response.json();
+  const receipt = native ? z.object({runId:z.literal(runId),taskId:z.string().uuid()})
+    .transform(({taskId})=>({requestId:runId,turnId:"turn:"+taskId})).parse(body) : z
     .object({ requestId: z.literal(runId), turnId: z.string().uuid() })
-    .parse(await response.json());
+    .parse(body);
   process.stdout.write(JSON.stringify(receipt) + "\n");
 }
 export function submitExecution() {

@@ -1,10 +1,9 @@
 import { sendArtifact } from "./execution-files.js";
-import { executionApp, type ExecutionHost } from "./execution-app.js";
 import { readMessageFile } from "./message-files.js";
 import { delimiter } from "node:path";
 import { processEvent, processQuery, processView } from "./process-view.js";
 import { createHash, randomUUID } from "node:crypto";
-import { realpathSync, statSync, rmSync } from "node:fs";
+import { existsSync, realpathSync, statSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { streamJournal, journalOptions, type JournalQuery } from "./journal-stream.js";
 import {
@@ -59,7 +58,6 @@ import { shareDot, revision } from "./dot-mcp/workspace.js";
 import { DotBridge } from "./dot-mcp/bridge.js";
 
 export interface EntraServerOptions {
-  execution?: ExecutionHost;
   dotMcp?: DotConfig;
   /** In-process transport used by integration tests. */
   externalChat?: DotBridge;
@@ -297,8 +295,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
   });
-  if (options.execution) return executionApp(app, options.execution, options.routinePollIntervalMs, options.webDir);
   const files = new LocalFileStore(resolve(options.dataDir ?? process.env.ENTRA_DATA_DIR ?? ".entra-data"));
+  if (existsSync(join(files.dataDir, "execution.sqlite"))) {
+    throw Error("Found an isolated execution.sqlite. Preserve this directory and select the original ENTRA data directory before starting.");
+  }
   const artifacts = new RunArtifacts(files);
   let dot = options.externalChat;
   let dotId: string | undefined;
@@ -1087,6 +1087,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return endpoint;
       },
     });
+    routes.get("/api/execution/capabilities", () => ({
+      schemaVersion: 41, privateSubmission: true, messageUnits: 8000,
+    }));
     routes.get("/health", () => ({ ok: true, status: "ok", version: serverPackage.version }));
     routes.post(authSessionPath, (request, reply) => {
       reply.header("Cache-Control", "no-store");
