@@ -693,7 +693,7 @@ test("macOS batches two workspace reports without splitting the active main answ
   await waitFor("saved workspace summary", () => win.evaluate(() =>
     [...document.querySelectorAll(".transcript article.assistant .bubble")].some(el => el.innerText.trim() === "两个工作台的结果均已核对。")));
   const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
-  assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
+  assert.deepEqual(bubbles.slice(-3), ["我会分别核对 Alpha 和 Beta，再汇报结果。", "我在核对你的问题。", "两个工作台的结果均已核对。"]);
   await waitFor("both deliveries committed", () => win.evaluate(() =>
       [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("已交付")).length === 2));
   await win.screenshot("native-workspace-reports-finished");

@@ -764,10 +764,13 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture simultaneous reports")) {
-          emitDelta("我在核对", "stream");
           const v2 = codexMcp?.http_headers?.["x-entra-execution"] === "2";
-          const ack = v2 ? call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" }) : Promise.resolve();
-          void ack.then(() => Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title }))))
+          void call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" })
+            .then(() => {
+              acknowledged = !v2;
+              emitDelta("我在核对", "stream");
+              return Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title })));
+            })
             .then(() => askForApproval("Finish main answer", () => complete("你的问题。", "stream")))
             .catch(() => complete("派发失败。"));
           break;

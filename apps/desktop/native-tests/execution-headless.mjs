@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 // Exercise the native fixtures without a desktop window. Requires build:web.
 import { chromium, expect } from "@playwright/test";
 import { test } from "node:test";
@@ -132,6 +133,12 @@ test("candidate desktop with isolated native fixtures", async (t) => {
     await approve();
     await expect(feed).toContainText("两个工作台的结果均已核对。");
     await expect(rows.filter({ hasText: "已交付" })).toHaveCount(2);
+    const answers = await feed.locator("article.assistant .bubble").allInnerTexts();
+    assert.deepEqual(answers.slice(-3).map(text => text.trim()), [
+      "我会分别核对 Alpha 和 Beta，再汇报结果。",
+      "我在核对你的问题。",
+      "两个工作台的结果均已核对。",
+    ]);
   });
   await t.test("main", async () => {
     await open("Queue Bot");
