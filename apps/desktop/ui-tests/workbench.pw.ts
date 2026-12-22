@@ -402,8 +402,10 @@ test("keeps Stop enabled during sending and retries a failed send", async ({ pag
   await expect(replies.getByText("发送重试成功。", { exact: true })).toBeVisible();
   const { messages } = await (await request.get(`/api/conversations/${conversation.id}/messages`)).json();
   expect(messages.map(({ role }: { role: string }) => role)).toEqual([
-    "assistant", "user", "assistant", "user", "assistant", "user", "assistant",
+    "assistant", "user", "assistant", "assistant", "user", "assistant", "user", "assistant",
   ]);
+  expect([messages[2].content, messages[5].content]).toEqual(Array(2).fill("我会准备这项操作供你确认。"));
+  expect(messages[3].content).toBe("测试操作已批准。");
 });
 
 test("lists bots in the sidebar and keeps their chats, drafts, and history in the chat picker", async ({ page, request }, info) => {

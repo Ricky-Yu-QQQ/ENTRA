@@ -390,7 +390,7 @@ it("keeps notifications private, and routes group replies and a single handoff",
         }})).result.structuredContent;
         for(const entry of data.messages) {
           collected.push(entry.seq);
-          if(entry.seq===98) expect(entry).toMatchObject({text:"中".repeat(8000),truncated:true});
+          if(entry.seq===98) expect(entry).toMatchObject({text:"中".repeat(9000),truncated:false});
           if(entry.seq===100) expect(entry.quote).toMatchObject({seq:1,text:"item 1"});
         }
         cursor=data.beforeSeq;
