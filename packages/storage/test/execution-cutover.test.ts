@@ -246,3 +246,19 @@ it.each(["draft","cancel","dot","ambiguous","delete","interrupted"])("preserves 
   }finally{current.close()}
  }finally{rmSync(root,{recursive:true,force:true})}
 });
+
+it("refuses an incomplete v41 during read-only preflight without creating a backup", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "entra-incomplete-"));
+  try {
+    const db = new DatabaseSync(join(dir,"entra.sqlite"));
+    db.exec("PRAGMA user_version=41");
+    db.close();
+    const result = spawnSync(process.execPath,["--import","tsx","scripts/preflight-execution.mts",dir],{encoding:"utf8"});
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stderr.split("\n")[0])).toMatchObject({schemaReady:false});
+    expect(readdirSync(dir)).toEqual(["entra.sqlite"]);
+  } finally {
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
