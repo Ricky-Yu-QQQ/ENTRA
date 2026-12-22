@@ -1,3 +1,4 @@
+import { migrateInTransaction } from "./migrations.js";
 import {reviewSchema} from "./review-schema.js";
 import { ExecutionSnapshotSchema } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
@@ -178,6 +179,7 @@ export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: 
     throw Error("Foreign keys required");
   db.exec("BEGIN IMMEDIATE");
   try {
+    if (finalize) migrateInTransaction(db);
     const version = db.prepare("pragma user_version").get()?.user_version;
     if (version !== 39 && version !== 40)
       throw Error("Expected v39 or rehearsal v40");

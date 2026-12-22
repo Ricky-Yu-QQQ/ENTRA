@@ -131,9 +131,11 @@ export class EntraDatabase {
       const version = this.sqlite.prepare("PRAGMA user_version").get()?.user_version;
       this.unified = version === 41 || !!options?.files;
       if (version === 41) {
+        if (this.sqlite.prepare("SELECT count(*) n FROM sqlite_schema WHERE (type='view' AND name IN ('tasks','task_runs')) OR (type='table' AND name IN ('turns','runs','turn_metadata','run_metadata'))").get()?.n !== 6)
+          throw Error("Incomplete execution schema");
         if (options?.execution) throw Error("Cannot reopen unified storage as an isolated copy");
       } else {
-        if (version !== 40) runMigrations(this.sqlite);
+        if (!options?.files && version !== 40) runMigrations(this.sqlite);
         if (options?.files) {
           if (version === 40) throw Error("Unexpected isolated execution database");
           if (version !== 0) backupExecutionSource(this.sqlite, options.files);

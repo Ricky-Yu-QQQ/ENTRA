@@ -988,23 +988,28 @@ export const migrations: readonly Migration[] = [
 export function runMigrations(sqlite: DatabaseSync): void {
   sqlite.exec("BEGIN IMMEDIATE");
   try {
-    const currentVersion = Number(sqlite.prepare("PRAGMA user_version").get()?.user_version);
-    const latestVersion = migrations.at(-1)!.version;
-    if (currentVersion < 0 || currentVersion > latestVersion) {
-      throw new Error(`Unsupported ENTRA schema version ${currentVersion} (latest: ${latestVersion})`);
-    }
-
-    for (const migration of migrations) {
-      if (migration.version <= currentVersion) continue;
-      if (migration.version === 39 && !sqlite.prepare(
-        "SELECT 1 FROM pragma_table_info('agents') WHERE name='workspace_runtime'"
-      ).get()) sqlite.exec("ALTER TABLE agents ADD COLUMN workspace_runtime TEXT");
-      sqlite.exec(migration.sql);
-      sqlite.exec(`PRAGMA user_version = ${migration.version}`);
-    }
+    migrateInTransaction(sqlite);
     sqlite.exec("COMMIT");
   } catch (error) {
     if (sqlite.isTransaction) sqlite.exec("ROLLBACK");
     throw error;
+  }
+}
+
+export function migrateInTransaction(sqlite: DatabaseSync) {
+  if (!sqlite.isTransaction) throw Error("Migration requires a transaction");
+  const currentVersion = Number(sqlite.prepare("PRAGMA user_version").get()?.user_version);
+  const latestVersion = migrations.at(-1)!.version;
+  if (currentVersion < 0 || currentVersion > latestVersion) {
+    throw new Error(`Unsupported ENTRA schema version ${currentVersion} (latest: ${latestVersion})`);
+  }
+
+  for (const migration of migrations) {
+    if (migration.version <= currentVersion) continue;
+    if (migration.version === 39 && !sqlite.prepare(
+      "SELECT 1 FROM pragma_table_info('agents') WHERE name='workspace_runtime'"
+    ).get()) sqlite.exec("ALTER TABLE agents ADD COLUMN workspace_runtime TEXT");
+    sqlite.exec(migration.sql);
+    sqlite.exec(`PRAGMA user_version = ${migration.version}`);
   }
 }

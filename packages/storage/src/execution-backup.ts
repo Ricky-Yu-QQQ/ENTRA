@@ -23,7 +23,23 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
   if (typeof source !== "string" || source !== join(root, basename(source)))
     throw Error("Unexpected migration source directory");
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if (version !== 39) throw Error("Expected v39 migration source");
+  if (typeof version !== "number" || version < 1 || version > 39)
+    throw Error("Expected legacy migration source");
+  function counts(connection: DatabaseSync) {
+    if (version === 39) return inventory(connection);
+    return connection
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
+      )
+      .all()
+      .map(({ name }) => {
+        const table = '"' + String(name).replaceAll('"', '""') + '"';
+        return [
+          name,
+          connection.prepare("SELECT count(*) n FROM " + table).get()?.n,
+        ];
+      });
+  }
   const staging = mkdtempSync(join(root, ".pre-upgrade-"));
   const backup = staging + ".verified";
   try {
@@ -38,19 +54,30 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
         snapshot.prepare("PRAGMA integrity_check").get()?.integrity_check !==
           "ok" ||
         snapshot.prepare("PRAGMA foreign_key_check").get() ||
-        JSON.stringify(inventory(snapshot)) !== JSON.stringify(inventory(db))
+        JSON.stringify(counts(snapshot)) !== JSON.stringify(counts(db))
       )
         throw Error("Invalid migration snapshot");
       const target = new LocalFileStore(staging);
       const artifacts = [];
-      const refs = snapshot.prepare(`
+      const tables = ["messages", "task_runs", "channel_messages"].filter(
+        (table) =>
+          snapshot
+            .prepare(
+              "SELECT 1 FROM pragma_table_info(?) WHERE name='artifacts'",
+            )
+            .get(table),
+      );
+      const refs = tables.length
+        ? snapshot
+            .prepare(
+              `
         SELECT DISTINCT json_extract(f.value,'$.id') id, json_extract(f.value,'$.sizeBytes') bytes
-        FROM (
-          SELECT artifacts FROM messages UNION ALL SELECT artifacts FROM task_runs
-          UNION ALL SELECT artifacts FROM channel_messages
-        ) rows, json_each(rows.artifacts) f
-      `);
-      for (const { id, bytes } of refs.iterate()) {
+        FROM (${tables.map((table) => "SELECT artifacts FROM " + table).join(" UNION ALL ")}) rows, json_each(rows.artifacts) f
+      `,
+            )
+            .iterate()
+        : [];
+      for (const { id, bytes } of refs) {
         if (typeof id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(id))
           throw Error("Invalid migration attachment ID");
         const meta = files.read("artifacts", id + "/metadata.json");
@@ -78,7 +105,7 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
         JSON.stringify({
           version,
           database: basename(source),
-          counts: inventory(snapshot),
+          counts: counts(snapshot),
           artifacts,
         }),
         { mode: 0o600, flag: "wx" },

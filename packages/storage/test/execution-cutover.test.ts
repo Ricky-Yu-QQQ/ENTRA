@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -119,3 +120,33 @@ it.each([false, true])(
     }
   },
 );
+
+it("preserves the original schema and rolls back every intermediate migration on conflict", () => {
+  const root = mkdtempSync(join(tmpdir(), "entra-rollback-"));
+  const files = new LocalFileStore(root);
+  const path = join(root, "entra.sqlite");
+  try {
+    const old = new EntraDatabase(path);
+    old.sqlite.exec("PRAGMA user_version=38; CREATE TABLE turns(id TEXT)");
+    old.close();
+    expect(() => new EntraDatabase(path, { files })).toThrow(/turns/);
+    const backup = readdirSync(root).find((name) =>
+      name.endsWith(".verified"),
+    )!;
+    for (const file of [path, join(root, backup, "entra.sqlite")]) {
+      const connection = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(
+          connection.prepare("PRAGMA user_version").get()?.user_version,
+        ).toBe(38);
+        expect(
+          connection.prepare("PRAGMA integrity_check").get()?.integrity_check,
+        ).toBe("ok");
+      } finally {
+        connection.close();
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
