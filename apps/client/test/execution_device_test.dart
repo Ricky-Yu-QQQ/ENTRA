@@ -9,10 +9,12 @@ import 'package:http/testing.dart';
 void main() {
   test('validates v41 receipts and cancels the confirmed run', () async {
     String? id;
+    final probes = <String>[];
     final client = HttpEntraApiClient(
       baseUrl: Uri.parse('http://127.0.0.1:3192'),
       bearerToken: 'fixture',
       httpClient: MockClient((req) async {
+        if (req.method == 'GET') probes.add(req.url.path);
         if (req.url.path == '/api/execution/capabilities')
           return http.Response('', 404);
         if (req.url.path == '/api/runtime/capabilities')
@@ -38,6 +40,7 @@ void main() {
     );
     await client.prompt('one', 'hello');
     await client.cancel('one');
+    expect(probes, ['/api/runtime/capabilities']);
   });
 
   const caps = {
@@ -54,6 +57,7 @@ void main() {
         baseUrl: Uri.parse('http://127.0.0.1:3192'),
         bearerToken: 'fixture',
         httpClient: MockClient((req) async {
+          if (req.url.path == '/api/runtime/capabilities') return http.Response('',404);
           if (req.method == 'GET') {
             expect(req.url.path, '/api/execution/capabilities');
             return http.Response(jsonEncode(caps), 200);
@@ -112,6 +116,7 @@ void main() {
       var posts = 0;
       final client = HttpEntraApiClient(
         httpClient: MockClient((req) async {
+          if (req.url.path == '/api/runtime/capabilities') return http.Response('',404);
           if (req.method == 'GET') return http.Response(jsonEncode(caps), 200);
           posts++;
           return http.Response(
@@ -138,6 +143,7 @@ void main() {
       var posts = 0;
       final client = HttpEntraApiClient(
         httpClient: MockClient((req) async {
+          if (req.url.path == '/api/runtime/capabilities') return http.Response('',404);
           if (req.method == 'GET') return http.Response(jsonEncode(caps), 200);
           posts++;
           final id = jsonDecode(req.body)['runId'];

@@ -147,6 +147,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         const pendingTasks = (await api("GET","/api/tasks?status=FOR_REVIEW")).tasks;
         const completedTasks = (await api("GET","/api/tasks?status=COMPLETED")).tasks;
         for (const item of parallel) {
+          expect(await tool("task_status",{taskId:item.taskId})).toMatchObject({task:{reviewPending:true}});
           expect(pendingTasks).toContainEqual(expect.objectContaining({id:item.taskId, reviewPending:true}));
           expect(completedTasks).not.toContainEqual(expect.objectContaining({id:item.taskId}));
           expect((await api("GET","/api/tasks/"+item.taskId)).task.reviewPending).toBe(true);

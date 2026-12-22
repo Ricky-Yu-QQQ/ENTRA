@@ -41,7 +41,7 @@ class ExecutionNegotiationTest {
             version = chain.request().header("X-Entra-Execution")
             throw java.io.IOException("offline")
         }.build()
-        val connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
+        var connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
         assertThrows(java.io.IOException::class.java) {
             connection.call("api/conversations/main/prompt", json("content" to "test"))
         }
@@ -59,22 +59,25 @@ class ExecutionCapabilitiesTest {
             paths.add(req.url.encodedPath)
             val read = req.method == "GET"
             okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
-                .code(if (read && caps.contains("schemaVersion") && req.url.encodedPath.contains("/execution/")) 404 else if (read) 200 else 202).message("fixture")
+                .code(if (read && !caps.contains("schemaVersion") && req.url.encodedPath.contains("/runtime/")) 404 else if (read) 200 else 202).message("fixture")
                 .body(okhttp3.ResponseBody.create(null, if (read) caps else receipt)).build()
         }.build()
-        val connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
+        var connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
         val run = java.util.UUID.randomUUID().toString()
         fun submit() = connection.call("api/conversations/main/prompt", json("content" to "test", "runId" to run))
         assertThrows(ApiError::class.java) { submit() }
-        assertEquals(listOf("/api/execution/capabilities"), paths)
+        assertEquals(listOf("/api/runtime/capabilities","/api/execution/capabilities"), paths)
         caps = """{"version":2,"turns":true,"completeResults":true,"messageUnits":16000}"""
         assertThrows(ApiError::class.java) { submit() }
         receipt = json("requestId" to run, "turnId" to java.util.UUID.randomUUID().toString()).toString()
         assertEquals(run, submit().getString("requestId"))
+        connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
+        val before = paths.size
         caps = """{"schemaVersion":41,"privateSubmission":true,"messageUnits":8000}"""
         assertThrows(ApiError::class.java) { submit() }
         receipt = json("runId" to run, "taskId" to java.util.UUID.randomUUID().toString()).toString()
         assertEquals(run, submit().getString("runId"))
+        assertEquals(listOf("/api/runtime/capabilities"), paths.drop(before).filter { it.endsWith("capabilities") })
         assertEquals(4, paths.count { it.endsWith("/prompt") })
     }
 }

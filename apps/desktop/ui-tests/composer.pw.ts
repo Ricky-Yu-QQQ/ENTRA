@@ -1218,6 +1218,9 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
   await editor.press("Enter");
   await expect(page.getByRole("alert")).toContainText("主机回执与请求不匹配");
   await expect(editor).toHaveValue(text);
-  expect(probes.slice(-2)).toEqual(["/api/execution/capabilities","/api/runtime/capabilities"]);
   expect(posts).toBe(1);
+  await editor.fill("Fixture reply: 二次核对");
+  await editor.press("Enter");
+  await expect.poll(()=>posts).toBe(2);
+  expect(probes).toEqual(["/api/runtime/capabilities"]);
 });

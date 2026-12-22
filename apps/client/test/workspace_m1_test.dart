@@ -744,11 +744,9 @@ void main() {
       'GET /api/conversations/a%2Fb/messages',
       'POST /api/agents',
       'POST /api/conversations',
-      'GET /api/execution/capabilities',
       'GET /api/runtime/capabilities',
+      'GET /api/execution/capabilities',
       'POST /api/conversations/a%2Fb/prompt',
-      'GET /api/execution/capabilities',
-      'GET /api/runtime/capabilities',
       'POST /api/conversations/a%2Fb/cancel',
       'POST /api/approvals/a%23b/resolve',
     ]);

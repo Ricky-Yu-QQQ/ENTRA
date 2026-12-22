@@ -1,3 +1,5 @@
+import { EventJournal } from "../src/event-journal.js";
+import { TaskEngine } from "../src/task-engine.js";
 import { expect, it } from "vitest";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -5,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acceptLocalReport } from "../src/local-review.js";
 
-it("does not deliver two results by asking one question", () => {
+it.each([false,true])("keeps unaccepted work pending until a decision, cancel=%s", async cancel => {
   const dir = mkdtempSync(join(tmpdir(), "entra-review-"));
   const db = new EntraDatabase(join(dir, "entra.sqlite"), {
     files: new LocalFileStore(dir),
@@ -108,6 +110,15 @@ it("does not deliver two results by asking one question", () => {
       { taskId: "first", revision: 1, messageId: "resfirst" },
     ]);
     expect(states()).toEqual(["COMPLETED", "FOR_REVIEW"]);
+    if (cancel) {
+      const engine = new TaskEngine(db,new EventJournal(db),async () => {throw Error("unexpected execution")});
+      expect((await engine.cancelTrackedTask("second")).status).toBe("CANCELLED");
+      expect(engine.taskSummary("second").reviewPending).toBeFalsy();
+      expect(d.prepare("SELECT handled FROM review_inbox WHERE task_id='second'").get()?.handled).toBe(1);
+      expect(db.getTaskRun("rsecond")?.status).toBe("COMPLETED");
+      expect(db.getMessage("ressecond")?.content).toBe("result");
+      return;
+    }
     d.exec(`INSERT INTO task_plans(task_id,origin_run_id,depends_on) VALUES ('second','rwake','["first"]');
 UPDATE task_plans SET depends_on='[]' WHERE task_id='second';`);
     expect.soft(db.taskDependencies("second")).toEqual(["first"]);
