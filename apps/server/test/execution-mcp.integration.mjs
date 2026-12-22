@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { candidate } from "../../../packages/core/test/turn-runtime-fixture.ts";
 import { EntraDatabase } from "@entra/storage";
-import { ExecutionDirectory } from "../src/execution-directory.ts";
+import { ExecutionDirectory } from "./v40/execution-directory.ts";
 import { startExecutionCopy } from "./v40-daemon.ts";
 const binary = process.env.ENTRA_TEST_CODEX;
 for (const mode of ["plan", "default", "unmodified"])

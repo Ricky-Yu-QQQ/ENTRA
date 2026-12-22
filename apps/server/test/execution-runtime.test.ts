@@ -4,7 +4,7 @@ import {
   input,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { ExecutionRuntime } from "../src/execution-runtime.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
 
 const side = { ...scope, conversationId: "side" };
 it("persists one local delivery for the reviewed revision and refuses replay after revocation", async () => {

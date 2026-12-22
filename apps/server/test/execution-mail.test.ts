@@ -5,8 +5,8 @@ import {
   input,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { ExecutionRuntime } from "../src/execution-runtime.js";
-import { ExecutionMail, type Packet } from "../src/execution-mail.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
+import { ExecutionMail, type Packet } from "./v40/execution-mail.js";
 
 const peer = { ...scope, conversationId: "other", scopeId: "peer-A" };
 const side = { ...scope, conversationId: "side" };

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Message } from "@entra/contracts";
-import { atomic } from "./turn-runtime.js";
+import { atomic } from "./atomic.js";
 
 // The notice is the local receipt key. Never infer a revision from the latest
 // task status when processing a late response from an earlier review.

@@ -1,4 +1,4 @@
-import type { ThreadScope, TurnScheduler } from "@entra/core";
+import type { ThreadScope, TurnScheduler } from "./core.js";
 const instructions = {
   chat: "简单问题直接答。接手工作先用 send_to_user 在原会话说明范围与下一步，受理后再执行。派发后保持可用。",
   channel:
@@ -30,7 +30,7 @@ export function wakeContexts(
 
 import { createHash } from "node:crypto";
 import { checkField } from "@entra/contracts";
-import type { Attempt } from "@entra/core";
+import type { Attempt } from "./core.js";
 type Origin = ReturnType<typeof wakeContexts>[number];
 type Target = Origin & { key: string };
 type State = "accepted" | "unknown" | "rejected";

@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { candidate, input, scope } from "./turn-runtime-fixture.js";
-import { TurnScheduler } from "../src/turn-runtime.js";
-import { WorkReview } from "../src/review.js";
+import { TurnScheduler } from "./turn-runtime.js";
+import { WorkReview } from "./review.js";
 const side = { ...scope, conversationId: "side" };
 const other = { ...scope, conversationId: "other" };
 function setup(db = candidate()) {

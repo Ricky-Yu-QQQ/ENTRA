@@ -1,7 +1,7 @@
 import { DotBridge } from "../src/dot-mcp/bridge.js";
 import { loadLocalToken } from "../src/local-auth.js";
 import { createHash } from "node:crypto";
-import { ExecutionDirectory } from "../src/execution-directory.js";
+import { ExecutionDirectory } from "./v40/execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join, isAbsolute } from "node:path";

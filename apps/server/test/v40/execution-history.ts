@@ -1,5 +1,5 @@
 import { encodePromptData } from "@entra/cognition";
-import type { ThreadScope } from "@entra/core";
+import type { ThreadScope } from "./core.js";
 import type { DatabaseSync } from "node:sqlite";
 
 // Runner recovery and the timeline must agree on visibility, including the

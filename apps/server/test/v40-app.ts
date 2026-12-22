@@ -1,11 +1,11 @@
-import { visibleSql, historySql } from "../src/execution-history.js";
-import { executionTools, toolPath } from "../src/execution-native-tools.js";
+import { visibleSql, historySql } from "./v40/execution-history.js";
+import { executionTools, toolPath } from "./v40/execution-native-tools.js";
 import { processQuery, processView } from "../src/process-view.js";
 import {
   botInput,
   sideInput,
   type ExecutionDirectory,
-} from "../src/execution-directory.js";
+} from "./v40/execution-directory.js";
 import serverPackage from "../package.json" with { type: "json" };
 import { LocalAuth, loadLocalToken } from "../src/local-auth.js";
 import { PairingService } from "@entra/core";
@@ -17,9 +17,9 @@ import {
   type ExecutionFiles,
   resultFiles,
   sendArtifact,
-} from "../src/execution-files.js";
+} from "./v40/execution-files.js";
 import { RoutineScheduler } from "@entra/cognition";
-import { ExecutionMail, type Packet } from "../src/execution-mail.js";
+import { ExecutionMail, type Packet } from "./v40/execution-mail.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import websocket from "@fastify/websocket";
@@ -36,10 +36,11 @@ import {
   maxChatRequestBytes,
   inputLimits,
 } from "@entra/contracts";
-import { EventJournal, type ThreadScope } from "@entra/core";
-import { ExecutionRuntime } from "../src/execution-runtime.js";
+import { EventJournal } from "@entra/core";
+import type { ThreadScope } from "./v40/core.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
 import { historyPage, traceVersion } from "../src/history-page.js";
-import type { ReceiptService } from "../src/wake.js";
+import type { ReceiptService } from "./v40/wake.js";
 
 declare module "fastify" {
   interface FastifyInstance {

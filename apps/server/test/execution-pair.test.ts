@@ -6,7 +6,7 @@ import {
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
 import { createFixtureServer } from "./v40-app.js";
-import type { Packet } from "../src/execution-mail.js";
+import type { Packet } from "./v40/execution-mail.js";
 
 it("routes authenticated paired requests through two application schedulers without leaking internal output", async () => {
   const urls: string[] = [],

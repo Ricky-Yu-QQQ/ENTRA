@@ -1,11 +1,11 @@
 import { it, expect } from "vitest";
-import { TurnScheduler } from "@entra/core";
+import { TurnScheduler } from "./v40/core.js";
 import {
   candidate,
   input,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { recoverChat } from "../src/execution-history.js";
+import { recoverChat } from "./v40/execution-history.js";
 
 it("continues the authorized conversation without replaying another grant or the current input", () => {
   const db = candidate();

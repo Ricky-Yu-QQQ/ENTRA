@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { candidate, scope, input } from "./turn-runtime-fixture.js";
-import { TurnScheduler } from "../src/turn-runtime.js";
+import { TurnScheduler } from "./turn-runtime.js";
 
 it("executes greetings, notes, silent channels and deduplicated checks with zero tasks", async () => {
   const db = candidate();

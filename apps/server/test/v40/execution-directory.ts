@@ -11,7 +11,7 @@ import type { ExecutionContext } from "./execution-runtime.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
-import type { ThreadScope } from "@entra/core";
+import type { ThreadScope } from "./core.js";
 import type { EntraDatabase } from "@entra/storage";
 
 const firstReply = z.object({

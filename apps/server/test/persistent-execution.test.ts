@@ -142,7 +142,7 @@ it("rejects an unbound v39 copy before any schema change", async () => {
 
 it("reports paused recovery and refuses new work when a persisted attempt lacks evidence", async () => {
   const { startExecutionCopy } = await import("./v40-daemon.js");
-  const { TurnScheduler } = await import("@entra/core");
+  const { TurnScheduler } = await import("./v40/core.js");
   const { input, scope } = await import(
     "../../../packages/core/test/turn-runtime-fixture.js"
   );
