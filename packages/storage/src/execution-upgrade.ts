@@ -117,6 +117,8 @@ CREATE TEMP VIEW evidence AS
  SELECT t.*,m.target_task_id root,m.sender_run_id sender,m.id request,d.prompt_message_id prompt,
  CASE WHEN d.task_id IS NOT NULL THEN 'channel'
  WHEN a.task_id IS NOT NULL THEN 'automation'
+ WHEN t.source='automation' AND EXISTS(SELECT 1 FROM bot_receipts b
+   WHERE b.id=t.id AND b.owner=t.agent_id AND b.thread=t.conversation_id) THEN 'resume'
  WHEN EXISTS(SELECT 1 FROM workspace_inbox i WHERE i.wake_id=t.id)
  OR EXISTS(SELECT 1 FROM background_waits w WHERE w.id=t.id AND w.conversation_id=t.conversation_id)
  OR EXISTS(SELECT 1 FROM messages msg WHERE msg.id=t.id AND msg.conversation_id=t.conversation_id AND json_extract(msg.assistant_interaction,'$.kind')='reply') THEN 'resume'
@@ -215,7 +217,10 @@ export function upgradeCopy(db: DatabaseSync, activate = false) {
       );
       reject(
         db,
-        `SELECT 1 FROM evidence e WHERE (kind='automation' AND NOT EXISTS(SELECT 1 FROM claims WHERE task_id=e.id))
+        `SELECT 1 FROM evidence e WHERE (kind='automation'
+ -- Delivery receipts expire, and presence notifications and webhooks have no rule.
+ -- Keep their terminal history without fabricating a trigger or replaying it.
+ AND status NOT IN ('COMPLETED','CANCELLED','FAILED') AND NOT EXISTS(SELECT 1 FROM claims WHERE task_id=e.id))
  OR (status='CREATED' AND NOT EXISTS(SELECT 1 FROM business_tasks WHERE id=e.id))
  OR (kind='task' AND NOT EXISTS(SELECT 1 FROM task_plans WHERE task_id=e.id) AND NOT EXISTS(SELECT 1 FROM conversation_threads WHERE id=e.conversation_id AND kind='task'))
  OR (kind='workspace' AND root IS NULL AND source!='task' AND NOT EXISTS(

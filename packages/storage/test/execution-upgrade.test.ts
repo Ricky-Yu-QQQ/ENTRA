@@ -331,3 +331,33 @@ it.each(["peer", "side", "unlinked"] as const)(
     }
   },
 );
+
+it.each([true, false])("retains completed non-routine automation (receipt present: %s)", present => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec(`INSERT INTO tasks(id,agent_id,conversation_id,title,description,status,attempt_count,created_at,updated_at,source)
+      VALUES('delivery','a','c','x','private','COMPLETED',1,'now','now','automation');
+      INSERT INTO task_runs(id,task_id,conversation_id,agent_id,provider_id,attempt,status,started_at,finished_at)
+      VALUES('delivered','delivery','c','a','p',1,'COMPLETED','now','now')`);
+    if (present) db.exec("INSERT INTO bot_receipts VALUES('delivery','internal','a','c','request','target',0,'timeout',-1)");
+    upgradeCopy(db);
+    expect(db.prepare("SELECT t.source,t.state FROM turns t JOIN runs r ON r.turn_id=t.id WHERE r.id='delivered'").get())
+      .toEqual({source: present ? "resume" : "automation", state:"COMPLETED"});
+    expect(db.prepare("SELECT 1 FROM automation_runs WHERE turn_id='turn:delivery'").get()).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM business_tasks WHERE id='delivery'").get()).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+it("refuses an unclaimed pending automation without choosing a rule", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec("DELETE FROM cognition_routine_tasks");
+    expect(() => upgradeCopy(db)).toThrow(/ambiguous/);
+  } finally {
+    db.close();
+  }
+});
