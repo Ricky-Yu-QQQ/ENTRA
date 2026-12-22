@@ -483,6 +483,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
       const names = await callTool(worker[0], "", {});
+      expect.soft(names).not.toContain("send_to_agent");
       expect(names).not.toContain("report_workspace_progress");
       expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
@@ -899,13 +900,27 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         .toMatchObject({ tasks: [{ taskId: next.taskId }], automations: [] });
       expect(sustained).toMatchObject({ taskIds: [next.taskId], needs: ["Pilot", "General release", "Both builds signed"] });
       expect(await thread(manual.id)).toMatchObject({ archivedAt: null });
+      const cancelHandoff = providerId === "codex-app-server";
+      if (cancelHandoff) {
+        expect((await api("POST","/api/tasks/"+kept.taskId+"/cancel",{})).task.status).toBe("CANCELLED");
+        const store = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+        try {
+          expect.soft(store.sqlite.prepare(`SELECT t.state FROM turns t JOIN parent_requests p ON p.parent_turn=t.id
+            WHERE p.task_id=?`).get(kept.taskId)?.state).toBe("CANCELLED");
+        } finally { store.close(); }
+      }
       maintenanceTurn.resolve();
       await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 10000 });
       await vi.waitFor(() => {
         expect([...inputs.values()].filter(({ text }) =>
           text.includes("A workspace requests coordination") && text.includes(blocker.message),
-        )).toHaveLength(1);
+        )).toHaveLength(cancelHandoff ? 0 : 1);
       }, { timeout: 10_000 });
+      if (!cancelHandoff) {
+        const continued = await api("POST","/api/tasks/"+kept.taskId+"/resume",{});
+        expect(continued.task.id).toBe(kept.taskId);
+        expect(continued.task.status).not.toBe("WAITING_EXTERNAL");
+      }
     } finally {
       mainTurn.resolve();
       workerTurn.resolve();
