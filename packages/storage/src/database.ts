@@ -1,7 +1,7 @@
 import { installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
 import { backupExecutionSource } from "./execution-backup.js";
 import type { LocalFileStore } from "./file-store.js";
-import { upgradeCopy } from "./execution-upgrade.js";
+import { assertDrained, upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -138,6 +138,8 @@ export class EntraDatabase {
         if (!options?.files && version !== 40) runMigrations(this.sqlite);
         if (options?.files) {
           if (version === 40) throw Error("Unexpected isolated execution database");
+          // Reject outstanding work before copying files. Recheck under the migration transaction.
+          if (version === 39) assertDrained(this.sqlite, true);
           if (version !== 0) backupExecutionSource(this.sqlite, options.files);
           upgradeCopy(this.sqlite, true, installExecutionStorage);
         } else if (options?.execution) upgradeCopy(this.sqlite, true);

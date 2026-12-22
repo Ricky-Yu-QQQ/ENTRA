@@ -67,6 +67,9 @@ export function auditCopy(
     });
   return { counts: inventory(db), links };
 }
+const legacyResults = `SELECT workspace,peer,id,'result_ack' responsibility,state FROM mail_outbox WHERE action='result_ack' AND state!='delivered'
+ UNION ALL SELECT s.workspace,s.peer,e.id,s.direction,e.result FROM mail_entry e JOIN mail_stream s ON s.key=e.stream
+ WHERE e.result='pending' OR (e.result='none' AND json_extract(e.body,'$.request')=1)`;
 const expand = `
 CREATE TABLE turns(
  id TEXT PRIMARY KEY NOT NULL, legacy_id TEXT UNIQUE REFERENCES tasks(id),
@@ -108,9 +111,7 @@ CREATE TABLE task_turns(task_id TEXT NOT NULL REFERENCES business_tasks(id),turn
  PRIMARY KEY(task_id,turn_id,role,revision));
 CREATE TABLE task_dependencies(task_id TEXT NOT NULL REFERENCES business_tasks(id),requires TEXT NOT NULL REFERENCES business_tasks(id),PRIMARY KEY(task_id,requires));
 CREATE VIEW execution_files AS ${fileLinks};
-CREATE VIEW legacy_results AS SELECT workspace,peer,id,'result_ack' responsibility,state FROM mail_outbox WHERE action='result_ack' AND state!='delivered'
- UNION ALL SELECT s.workspace,s.peer,e.id,s.direction,e.result FROM mail_entry e JOIN mail_stream s ON s.key=e.stream
- WHERE e.result='pending' OR (e.result='none' AND json_extract(e.body,'$.request')=1);
+CREATE VIEW legacy_results AS ${legacyResults};
 `;
 const backfill = `
 CREATE TEMP VIEW evidence AS
@@ -172,6 +173,34 @@ INSERT INTO task_dependencies SELECT p.task_id,j.value FROM task_plans p,json_ea
 `;
 function reject(db: DatabaseSync, query: string, reason: string) {
   if (db.prepare(query).get()) throw Error("Upgrade blocked: " + reason);
+}
+
+export function assertDrained(db: DatabaseSync, carryChat: boolean) {
+  // The existing daemon owns the outbox. Never invent a receipt or
+  // consume its retry key during schema conversion.
+  // Only the normal daemon has the durable input queue and its original
+  // request IDs. A sandbox must still start with no outstanding work.
+  const transferable = carryChat ? `(status='QUEUED' AND source='chat' AND attempt_count=0
+    AND lease_owner IS NULL AND lease_expires_at IS NULL
+    AND CASE WHEN json_valid(checkpoint_json) THEN
+      json_extract(checkpoint_json,'$.type')='chat-prompt'
+      AND json_type(checkpoint_json,'$.artifacts')='array'
+      AND json_type(checkpoint_json,'$.pendingSteer') IS NULL ELSE 0 END
+    AND EXISTS(SELECT 1 FROM conversations c WHERE c.id=tasks.conversation_id AND c.agent_id=tasks.agent_id)
+    AND NOT EXISTS(SELECT 1 FROM assistant_messages m WHERE m.task_id=tasks.id))` : "0";
+  reject(db, `SELECT 1 FROM (${legacyResults})
+    UNION ALL SELECT 1 FROM mail_stream WHERE received!=bound OR reviewed!=bound
+    UNION ALL SELECT 1 FROM mail_entry WHERE intent IS NOT NULL AND activated=0
+    UNION ALL SELECT 1 FROM mail_outbox WHERE state IN ('unknown','queued')
+    UNION ALL SELECT 1 FROM tasks WHERE (status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL)
+      AND NOT coalesce(${transferable},0)
+    UNION ALL SELECT 1 FROM background_waits WHERE state='waiting'
+    UNION ALL SELECT 1 FROM approvals WHERE status='pending'
+    UNION ALL SELECT 1 FROM external_actions WHERE status='pending'
+    UNION ALL SELECT 1 FROM mail_execution WHERE verification='unknown' OR (operation IS NOT NULL AND verification IS NULL)
+    UNION ALL SELECT 1 FROM workspace_outgoing WHERE json_extract(state,'$.status') NOT IN ('COMPLETED','FAILED','CANCELLED')
+      OR EXISTS(SELECT 1 FROM json_each(state,'$.followUps') WHERE NOT coalesce(json_extract(value,'$.finished'),0))`,
+    "legacy work has not drained");
 }
 
 export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: DatabaseSync) => void) {
@@ -270,33 +299,7 @@ export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: 
       "SELECT 1 FROM pragma_integrity_check WHERE integrity_check!='ok'",
       "integrity",
     );
-    if (activate) {
-      // The existing daemon owns the outbox. Never invent a receipt or
-      // consume its retry key during schema conversion.
-      // Only the normal daemon has the durable input queue and its original
-      // request IDs. A sandbox must still start with no outstanding work.
-      const transferable = finalize ? `(status='QUEUED' AND source='chat' AND attempt_count=0
-        AND lease_owner IS NULL AND lease_expires_at IS NULL
-        AND CASE WHEN json_valid(checkpoint_json) THEN
-          json_extract(checkpoint_json,'$.type')='chat-prompt'
-          AND json_type(checkpoint_json,'$.artifacts')='array'
-          AND json_type(checkpoint_json,'$.pendingSteer') IS NULL ELSE 0 END
-        AND EXISTS(SELECT 1 FROM conversations c WHERE c.id=tasks.conversation_id AND c.agent_id=tasks.agent_id)
-        AND NOT EXISTS(SELECT 1 FROM assistant_messages m WHERE m.task_id=tasks.id))` : "0";
-      reject(db, `SELECT 1 FROM legacy_results
-        UNION ALL SELECT 1 FROM mail_stream WHERE received!=bound OR reviewed!=bound
-        UNION ALL SELECT 1 FROM mail_entry WHERE intent IS NOT NULL AND activated=0
-        UNION ALL SELECT 1 FROM mail_outbox WHERE state IN ('unknown','queued')
-        UNION ALL SELECT 1 FROM tasks WHERE (status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL)
-          AND NOT coalesce(${transferable},0)
-        UNION ALL SELECT 1 FROM background_waits WHERE state='waiting'
-        UNION ALL SELECT 1 FROM approvals WHERE status='pending'
-        UNION ALL SELECT 1 FROM external_actions WHERE status='pending'
-        UNION ALL SELECT 1 FROM mail_execution WHERE verification='unknown' OR (operation IS NOT NULL AND verification IS NULL)
-        UNION ALL SELECT 1 FROM workspace_outgoing WHERE json_extract(state,'$.status') NOT IN ('COMPLETED','FAILED','CANCELLED')
-          OR EXISTS(SELECT 1 FROM json_each(state,'$.followUps') WHERE NOT coalesce(json_extract(value,'$.finished'),0))`,
-        "legacy work has not drained");
-    }
+    if (activate) assertDrained(db, !!finalize);
     rehearsalSnapshot(db);
     if (finalize) {
       if (!activate || version !== 39) throw Error("Requires drained v39 database");

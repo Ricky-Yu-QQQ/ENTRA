@@ -185,3 +185,24 @@ it("preserves the original schema and rolls back every intermediate migration on
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("rejects repeated starts before backup while a legacy result is unacknowledged", () => {
+  const root = mkdtempSync(join(tmpdir(), "entra-undrained-"));
+  const files = new LocalFileStore(root);
+  const path = join(root, "entra.sqlite");
+  try {
+    const old = new EntraDatabase(path);
+    old.sqlite.exec(`INSERT INTO mail_outbox(workspace,peer,id,action,payload,state)
+      VALUES('w','peer','key','result_ack','{}','unknown')`);
+    old.close();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => new EntraDatabase(path, { files })).toThrow(/not drained/);
+    }
+    expect(readdirSync(root).filter(n => n.startsWith(".pre-upgrade-"))).toEqual([]);
+    const original = new EntraDatabase(path);
+    expect(original.sqlite.prepare("SELECT state FROM mail_outbox").get()?.state).toBe("unknown");
+    original.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
