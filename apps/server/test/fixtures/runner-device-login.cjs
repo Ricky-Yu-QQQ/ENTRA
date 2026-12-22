@@ -360,8 +360,19 @@ if (agyUsage) {
         if (nativeForks) writeTurns(params.threadId, [...readTurns(params.threadId), turn]);
         reply({ turn });
         const lines = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : []) ?? [];
-        const emitDelta = (delta, itemId) =>
+        let acknowledged = false;
+        const visibleItems = new Set();
+        const emitDelta = (delta, itemId) => {
+          if (acknowledged && delta) {
+            itemId ??= "fixture-final";
+            if (!visibleItems.has(itemId)) {
+              visibleItems.add(itemId);
+              notify("item/started", { threadId: params.threadId, turnId: turn.id,
+                item: { type:"agentMessage", id:itemId, phase:"final_answer" } });
+            }
+          }
           notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta, itemId });
+        };
         const complete = (delta, itemId) => {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
@@ -701,6 +712,7 @@ if (agyUsage) {
           if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
             const ack = await call("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
             if (!ack.messageId) throw Error("Missing acceptance receipt");
+            acknowledged = true;
             return call(name, args);
           }
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
@@ -784,11 +796,11 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
-          const ack = codexMcp?.http_headers?.["x-entra-execution"] === "2"
-            ? call("send_to_user", {kind:"ack",content:"我会核对三项检查。"}) : Promise.resolve();
+          const ack = call("send_to_user", {kind:"ack",content:"我会核对三项检查。"});
           void ack.then(() => assign({ title: "Linux 验收", description: "Linux 验收三项检查" }))
             .then(() => {
               if (lines.includes("Fixture wait for workspace")) {
+                notify("item/started", { ...scope, item: {type:"agentMessage", id:"dispatch", phase:"final_answer"} });
                 emitDelta("正在等待", "dispatch");
                 askForApproval("Finish the dispatch", () => complete("工作台结果。", "dispatch"));
               } else complete("已派发三项检查。");
