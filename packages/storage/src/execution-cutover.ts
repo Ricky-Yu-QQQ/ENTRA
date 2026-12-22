@@ -317,7 +317,12 @@ export function writeRun(db: DatabaseSync, r: TaskRun) {
 // Existing v41 databases have the chat-message trigger, but an assistant
 // addition can be acknowledged without inserting a new user message.
 export function ensureExecutionRules(db: DatabaseSync) {
-  db.exec(`DROP TRIGGER IF EXISTS recover_turn;
+  db.exec(`CREATE TABLE IF NOT EXISTS peer_review_events(delivery_id TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS enqueue_peer_review AFTER UPDATE OF state ON deliveries
+    WHEN NEW.state='closed' AND OLD.state='accepted' AND NEW.id LIKE 'peer:%' BEGIN
+      INSERT OR IGNORE INTO peer_review_events VALUES(NEW.id);
+    END;
+    DROP TRIGGER IF EXISTS recover_turn;
     DROP TRIGGER IF EXISTS recover_run;
     CREATE TRIGGER IF NOT EXISTS confirm_assistant_steer AFTER UPDATE OF steered_run_id ON assistant_messages
     WHEN NEW.steered_run_id IS NOT NULL AND OLD.steered_run_id IS NULL AND NEW.route='task'

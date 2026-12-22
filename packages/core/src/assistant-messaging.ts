@@ -158,6 +158,27 @@ export class AssistantMessaging {
     return this.database.sqlite.prepare("SELECT fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
   }
 
+  publishPeerReviews() {
+    if (!this.database.unified) return;
+    const db=this.database.sqlite;
+    if(!db.prepare("SELECT 1 FROM peer_review_events LIMIT 1").get()) return;
+    this.journal.commit(append=>{
+      const now=new Date().toISOString();
+      const rows=db.prepare(`SELECT b.id,r.task_id AS execution FROM peer_review_events e
+        JOIN delivery_items i ON i.delivery_id=e.delivery_id
+        JOIN business_tasks b ON b.id=i.task_id AND b.revision=i.revision AND b.status='COMPLETED'
+        JOIN work_results w ON w.task_id=i.task_id AND w.revision=i.revision
+        JOIN task_runs r ON r.id=w.run_id`).all();
+      for(const row of rows) {
+        const task=this.database.getTask(String(row.id));
+        const execution=this.database.getTask(String(row.execution));
+        if(task) append(taskUpdatedEvent({...task,reviewPending:false,updatedAt:now}));
+        if(execution) archiveCompletedThread(this.database,{...execution,updatedAt:now},append);
+      }
+      db.exec("DELETE FROM peer_review_events");
+    });
+  }
+
   claimReply(taskId: string, requestId: string, text: string, runId?: string, files: string[] = []) {
     const fingerprint = createHash("sha256").update(files.length ? JSON.stringify([text, [...files].sort()]) : text).digest("hex");
     this.database.sqlite.prepare("INSERT OR IGNORE INTO bot_reply_attempts VALUES (?,?,?)").run(taskId, requestId, fingerprint);
@@ -228,6 +249,7 @@ export class AssistantMessaging {
         replyAttempt: task.attemptCount,
         replyDeliveredRunId: null,
       });
+      this.publishPeerReviews();
       this.respondToReply?.(reply);
       return delivery("delivered");
     });

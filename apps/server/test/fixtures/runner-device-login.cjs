@@ -936,7 +936,7 @@ if (agyUsage) {
         const forgetPrefix = "Fixture forget memory: ";
         const forget = lines.findLast((line) => line.startsWith(forgetPrefix));
         if (codexMcp && forget) {
-          void call("forget_memory", JSON.parse(forget.slice(forgetPrefix.length)))
+          void call("send_to_user",{kind:"ack",content:"I will check the requested deletion."}).then(()=>call("forget_memory", JSON.parse(forget.slice(forgetPrefix.length))))
             .then(() => complete("The memory was forgotten."))
             .catch(() => complete("The memory was retained."));
           break;

@@ -2053,7 +2053,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const remembered = await tool(first, "remember", note);
       expect(remembered).toMatchObject({ id: expect.any(String), version: 1, created: true });
       expect(await tool(first, "remember", note)).toMatchObject({ id: remembered.id, created: false });
-      await end(2);
+      await end(3);
 
       const { skill: revised } = await api("POST", `/api/skills?expectedVersion=${skill.currentVersion}`, {
         ...skillDraft, markdownContent: "# Fixture\n\n## Steps\n\n1. Verify the revised fixture response.\n",
@@ -2124,14 +2124,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await tool(second, "memory_search", { query: "Editable fixture" })).toMatchObject({ memories: [{ content, version: 2 }] });
       await api("POST", stale.resolve, { approved: false });
       expect(await stale.forgetting).toMatchObject({ isError: true });
-      await end(4);
+      await end(6);
       expect((await mcp(second, "tools/list")).status).toBe(401);
 
       await api("DELETE", `/api/skills/${skill.id}/installations/${agent.id}`);
       const third = await begin("Verify the fixture again");
       expect(prompt.mock.lastCall![1].text).not.toContain(skill.id);
       expect(await tool(third, "skill_read", { skillId: skill.id, version: revised.currentVersion })).toMatchObject({ isError: true });
-      await end(6);
+      await end(8);
     } finally {
       scheduled.proceed.resolve();
       prompt.mockRestore();
@@ -2641,6 +2641,15 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect.soft(JSON.stringify(await api(linux,entryPath))).not.toContain("Investigate handoff");
     expect.soft((await api(linux,"tasks?view=executions")).tasks.map((item:{id:string})=>item.id)).not.toContain(direct.taskId);
     await api(linux,"runs/"+receiver+"/trace",undefined,404);
+    let lastSeq=0;
+    for (;;) {
+      const page=await api(mac,"workspace/hosts/"+hostId+"/events?lastSeq="+lastSeq);
+      expect(JSON.stringify(page.events)).not.toContain("Investigate handoff");
+      expect(page.events.some((e:{runId?:string})=>e.runId===receiver)).toBe(false);
+      if(page.events.length<100) break;
+      expect(page.events.at(-1).seq).toBeGreaterThan(lastSeq);
+      lastSeq=page.events.at(-1).seq;
+    }
     const workerId = await waitTurn(handoffKey);
     const secret = "Secret decision for the requesting peer";
     expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});

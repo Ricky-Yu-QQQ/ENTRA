@@ -1059,6 +1059,7 @@ export class WorkspaceDelegations {
 
   private wake(): void {
     if(this.stopped) return;
+    this.assistants.publishPeerReviews();
     this.receipts.tick();
     this.mail.notifyPending((conversationId,agentId,text)=>{
       this.tasks.createTask({agentId,conversationId,source:"automation",autoStart:true,title:"Bot delivery",
