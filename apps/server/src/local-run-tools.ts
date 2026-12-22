@@ -354,7 +354,7 @@ export function createRunToolServer(
       const publish = (id?:string) => publishOnce(id, ["user", content, kind, to, ...(reviews ? [reviews] : [])], () => context.publishUser!(content, kind, to, reviews));
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
-    mcp.registerTool("send_to_agent",{
+    if (!assistantTools.wakeParent) mcp.registerTool("send_to_agent",{
       description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),

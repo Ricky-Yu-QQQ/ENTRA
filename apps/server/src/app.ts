@@ -1431,10 +1431,21 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const task = tasks.startTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
+    function continueHandoff(id: string) {
+      const pending = database!.sqlite.prepare(`SELECT p.run_id FROM parent_requests p
+        JOIN business_tasks b ON b.id=p.task_id AND b.revision=p.revision
+        WHERE p.task_id=? AND p.resumed IS NULL AND b.status IN ('WAITING_USER','WAITING_EXTERNAL')`).get(id);
+      if (!pending) return;
+      // The provider has already ended this run. Resume through the same scoped
+      // supplement path as a user update, preserving the original handoff.
+      assistantMessaging.addTaskUpdate(tasks.getTask(id), "resume:"+pending.run_id,
+        "Resume this assignment. Check whether the blocker is resolved. Ask again if a decision is still needed.", tasks);
+      return tasks.taskSummary(id);
+    }
     routes.post("/api/tasks/:id/retry", (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      const task = tasks.retryTask(tasks.taskActionTarget(id).id);
+      const task = continueHandoff(id) ?? tasks.retryTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
     routes.post("/api/tasks/:id/cancel", async (request) => {
@@ -1445,7 +1456,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post("/api/tasks/:id/resume", (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      const task = tasks.resumeTask(tasks.taskActionTarget(id).id);
+      const task = continueHandoff(id) ?? tasks.resumeTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
     routes.get("/api/tasks/:id/events", (request) => {

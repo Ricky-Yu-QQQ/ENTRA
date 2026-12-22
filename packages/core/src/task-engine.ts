@@ -233,8 +233,19 @@ export class TaskEngine {
     if (!pending.length) {
       const focus = this.taskActionTarget(id);
       if (!taskWaitingForWorkspaceInput(this.database, focus)) return this.cancelTask(id);
-      this.journal.commit((append) =>
-        this.saveTask(append, { ...focus, status: "CANCELLED", updatedAt: new Date().toISOString() }));
+      this.journal.commit((append) => {
+        const updatedAt = new Date().toISOString();
+        if (this.database.unified) {
+          const sql = this.database.sqlite;
+          const wake = sql.prepare(`SELECT substr(p.parent_turn,6) id FROM parent_requests p
+            JOIN turns t ON t.id=p.parent_turn JOIN business_tasks b ON b.id=p.task_id AND b.revision=p.revision
+            WHERE p.task_id=? AND p.resumed IS NULL AND t.state='QUEUED'`).get(id);
+          const queued = wake && this.database.getTask(String(wake.id));
+          if (queued?.status === "QUEUED") this.saveTask(append,{...queued,status:"CANCELLED",updatedAt});
+          sql.prepare("UPDATE business_tasks SET status='CANCELLED' WHERE id=?").run(id);
+        }
+        this.saveTask(append, { ...focus, status: "CANCELLED", updatedAt });
+      });
       return this.taskSummary(id);
     }
     // Cancel queued work first so finishing the current execution cannot start another member.
