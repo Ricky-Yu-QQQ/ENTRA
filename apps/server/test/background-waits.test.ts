@@ -52,11 +52,6 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
-      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-        const ack = await callTool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-        if (!ack.messageId) throw Error("Missing acceptance receipt");
-        return callTool(runId, name, args);
-      }
       if (schemas) return Object.fromEntries(result.tools.map((t: { name: string; inputSchema: object }) => [t.name, t.inputSchema]));
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
@@ -92,16 +87,20 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(await tool("task_result", { taskId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "message", requestId: "foreign" })).toMatchObject({ isError: true });
       expect(await tool("wait_for", { condition: "all", taskIds: ["foreign"] })).toMatchObject({ isError: true });
+      expect.soft(await tool("wait_for",{condition:"timer",timeout:10})).toMatchObject({isError:true});
+      expect.soft(await tool("remember",{title:"inventory",content:"user preference"})).toMatchObject({isError:true});
       if (mode === "automatic") {
         const tools = await callTool(origin, "", {}, true);
         expect(Object.keys(tools.start_task.properties).sort()).toEqual(
-          ["dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
+          ["artifactIds", "dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
         expect(tools.start_task.additionalProperties).toBe(false);
         expect(tools.history_search.properties.limit).toMatchObject({ minimum: 1, maximum: 12, default: 5, type: "integer" });
         for (const args of [{}, { title: "x", description: "y", channelSummary: "z" }, { taskId: "draft" },
           { taskId: "draft", threadId: "thread", newWorkspace: "other" }])
           expect(await tool("start_task", args)).toMatchObject({ isError: true });
       }
+      expect(await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" })).toMatchObject({ isError: true });
+      expect(await tool("send_to_user", { kind: "ack", content: "I will verify inventory." })).toHaveProperty("messageId");
       const { taskId, threadId } = await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" });
       const sideRun = () => [...inputs].find(([, text]) => text.includes('"body":"Verify inventory"'))?.[0];
       await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });
@@ -147,7 +146,12 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
           WHERE id='ack:'||(SELECT task_id FROM task_runs WHERE id=?)`).get(origin);
         expect(receipt).toMatchObject({state:"accepted",attempts:1});
         expect(Number(receipt!.first_action_at)).toBeGreaterThanOrEqual(Number(receipt!.accepted_at));
+        const pendingTasks = (await api("GET","/api/tasks?status=FOR_REVIEW")).tasks;
+        const completedTasks = (await api("GET","/api/tasks?status=COMPLETED")).tasks;
         for (const item of parallel) {
+          expect(await tool("task_status",{taskId:item.taskId})).toMatchObject({task:{reviewPending:true}});
+          expect(pendingTasks).toContainEqual(expect.objectContaining({id:item.taskId, reviewPending:true}));
+          expect(completedTasks).not.toContainEqual(expect.objectContaining({id:item.taskId}));
           expect((await api("GET","/api/tasks/"+item.taskId)).task.reviewPending).toBe(true);
           expect(pendingReview.getThread(item.threadId)?.archivedAt).toBeFalsy();
           expect(pendingReview.sqlite.prepare(`SELECT b.status,i.handled FROM business_tasks b
@@ -174,6 +178,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       const background = await accepted;
       expect(background).toMatchObject({ state: "waiting" });
       const group = await tool("wait_for", { condition: "all", taskIds: [taskId], onComplete: "notify" });
+      const success = await tool("wait_for", { condition:"success", taskIds:parallel.map(item=>item.taskId), onComplete:"silent" });
+      expect(success.waitId).toBeTruthy();
       const timer = { condition: "timer", timeout: 1, instruction: "Wake exactly once" };
       const first = await tool("wait_for", timer);
       expect(await tool("wait_for", timer)).toMatchObject({ waitId: first.waitId, duplicate: true });
@@ -184,6 +190,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(rows).toContainEqual(expect.objectContaining({ id: first.waitId, state: "finished" }));
         expect(rows).toContainEqual(expect.objectContaining({ id: background.waitId, state: "finished", result: "COMPLETED · 1234" }));
         expect(rows).toContainEqual(expect.objectContaining({ id: group.waitId, state: "finished" }));
+        expect(rows).toContainEqual(expect.objectContaining({ id: success.waitId, state:"waiting" }));
       }, { timeout: 5000 });
       const wakes = () => [...inputs.values()].filter(text => text.includes("Wake exactly once"));
       expect(wakes()).toHaveLength(0);

@@ -83,7 +83,7 @@ if (agyUsage) {
 } else {
   let selectedModel = "";
   let selectedEffort = agy ? "high" : "";
-  let codexMcp, appApproval, runtimeMode;
+  let workspaceExecution, codexMcp, appApproval, runtimeMode;
   let heldForSteer;
   let deferredSteer = false;
   let pendingApproval;
@@ -145,7 +145,7 @@ if (agyUsage) {
     send({ id: pendingApproval.id, method, params: { ...scope, ...interaction } });
     return true;
   }
-  createInterface({ input: process.stdin }).on("line", (line) => {
+  createInterface({ input: process.stdin }).on("line", async (line) => {
     const { id, method, params, result } = JSON.parse(line);
     if (!method && pendingApproval && id === pendingApproval.id) {
       const approval = pendingApproval;
@@ -332,6 +332,7 @@ if (agyUsage) {
         runtimeMode = params.approvalPolicy + "/" + params.sandbox;
         deferredSteer = params.config?.features?.instant_interrupt === false;
         appApproval = params.config?.apps?._default?.default_tools_approval_mode;
+        workspaceExecution = params.developerInstructions?.includes("## Workspace execution");
         codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
@@ -393,6 +394,30 @@ if (agyUsage) {
         }
         if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
+        const call = async (name, args) => {
+          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
+            const discovery = await fetch(codexMcp.url, {
+              method: "POST", headers: { ...codexMcp.http_headers,
+                "content-type": "application/json", accept: "application/json, text/event-stream" },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+            });
+            const { result } = await discovery.json();
+            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
+            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
+          }
+          const response = await fetch(codexMcp.url, {
+            method: "POST", headers: { ...codexMcp.http_headers,
+              "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+              name, arguments: args,
+            } }),
+          });
+          const { result } = await response.json();
+          if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
+          return JSON.parse(result.content[0].text);
+        };
+        const acknowledge = content => call("send_to_user", { kind: "ack", content })
+          .then(() => { acknowledged = true; });
         const askForApproval = (reason, resolve) => {
           pendingApproval = { id: randomUUID(), resolve };
           send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
@@ -402,6 +427,7 @@ if (agyUsage) {
         if (lines.includes("Fixture long streamed reply")) {
           const itemId = "long-stream";
           const waitForApproval = lines.includes("Fixture wait before ending stream");
+          if (waitForApproval && !workspaceExecution) await acknowledge("我会整理长回复并请你确认。");
           const finish = () => complete("\n\nFinal local scroll marker", itemId);
           let paragraph = 0;
           const streamParagraph = () => {
@@ -418,6 +444,7 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture scroll approval")) {
+          if (!workspaceExecution) await acknowledge("我会整理检查结果。");
           const itemId = "long-approval";
           emitDelta(Array.from({ length: 21 }, (_, index) => `Before approval paragraph ${index + 1}.`).join("\n\n"), itemId);
           askForApproval("Continue long fixture", (result) => {
@@ -628,6 +655,7 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture uninterrupted answer")) {
+          await acknowledge("我会核对对话上下文。");
           emitDelta("此时 Bot", "continuous");
           askForApproval("Finish the answer", () => complete(" B 应该知道完整的上下文。", "continuous"));
           break;
@@ -638,6 +666,7 @@ if (agyUsage) {
         }
         if (requestInteraction(lines, scope, complete, true)) break;
         if (lines.includes("Fixture file change approval")) {
+          await acknowledge("我会准备文件修改供你确认。");
           const itemId = "fixture-file-change";
           notify("item/started", { ...scope, item: { id: itemId, type: "fileChange", status: "inProgress",
             changes: [{ path: "fixture/notes.txt", kind: { type: "update" }, diff: "-old line\n+new line" }] } });
@@ -666,6 +695,7 @@ if (agyUsage) {
         }
         const issueRequest = lines.find((line) => Object.hasOwn(githubIssueRequests, line));
         if (issueRequest) {
+          await acknowledge("我会准备 GitHub 修改。");
           const { tool, args, result: accepted } = githubIssueRequests[issueRequest];
           if (appApproval !== (issueRequest === "Fixture edit GitHub issue" ? "writes" : "approve")) {
             complete("Incorrect native app approval mode"); break;
@@ -690,47 +720,29 @@ if (agyUsage) {
           } });
           break;
         }
-        const call = async (name, args) => {
-          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
-            const discovery = await fetch(codexMcp.url, {
-              method: "POST", headers: { ...codexMcp.http_headers,
-                "content-type": "application/json", accept: "application/json, text/event-stream" },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-            });
-            const { result } = await discovery.json();
-            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
-            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
-          }
-          const response = await fetch(codexMcp.url, {
-            method: "POST", headers: { ...codexMcp.http_headers,
-              "content-type": "application/json", accept: "application/json, text/event-stream" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-              name, arguments: args,
-            } }),
-          });
-          const { result } = await response.json();
-          if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-            const ack = await call("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-            if (!ack.messageId) throw Error("Missing acceptance receipt");
-            acknowledged = true;
-            return call(name, args);
-          }
-          if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
-          return JSON.parse(result.content[0].text);
-        };
         const assign = brief => call("start_task", brief.threadId ? brief : { ...brief, newWorkspace: brief.title });
         const workspaceReport = lines.indexOf("<workspace_results>");
         const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
+        const acceptResults = (content, requests) => {
+          const reviews = JSON.parse(results).filter(row => row.revision && (requests.includes(row.title) || requests.includes(row.request) || (row.title === "Inventory" && row.report?.includes("Verify inventory"))))
+            .map(({ taskId, revision, messageId }) => ({ taskId, revision, messageId }));
+          return call("send_to_user", { kind:"final", content, reviews }).then(() => complete(""))
+            .catch(() => complete("核验失败"));
+        };
+        if (results.includes("Verify inventory") && !results.includes("Alpha evidence END")) {
+          void acceptResults("Inventory verified.", ["Verify inventory", "Resume inventory"]);
+          break;
+        }
         if (lines.includes("<workspace_input_request>")) {
           complete("这次验收用哪张签名证书？");
           break;
         }
         if (results.includes("采用发行签名证书继续核对。")) {
-          complete("已按发行签名证书完成验收。");
+          void acceptResults("已按发行签名证书完成验收。", ["核对签名证书"]);
           break;
         }
         if (results.includes("复核校验和。")) {
-          complete("补充的校验和检查已结束。");
+          void acceptResults("补充的校验和检查已结束。", ["安装包验收"]);
           break;
         }
         if (lines.includes("只处理新要求")) { complete("新要求已单独记录"); break; }
@@ -757,9 +769,9 @@ if (agyUsage) {
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;
-            if (!pending) return complete("，汇总完成。", "summary");
             emitDelta("，汇总完成。", "summary");
-            complete(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
+            if (pending) emitDelta(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
+            void acceptResults("正在汇总原始证据，汇总完成。",["Linux 验收"]);
           });
           break;
         }
@@ -788,8 +800,9 @@ if (agyUsage) {
               ({ taskId, revision, messageId })), body }).then(() => complete(body, "final")).catch(() => complete("核验失败", "final"));
             break;
           }
-          complete(results.includes("Alpha evidence END") && results.includes("Beta evidence END") &&
-            !results.includes("internal process only") ? "两个工作台的结果均已核对。" : "回报不完整。");
+          if (results.includes("Alpha evidence END") && results.includes("Beta evidence END") && !results.includes("internal process only"))
+            void acceptResults("两个工作台的结果均已核对。", ["Verify inventory","Resume inventory","Parallel check Alpha","Parallel check Beta"]);
+          else complete("回报不完整。");
           break;
         }
         const parallel = lines.join("\n").match(/"body":"Parallel check (Alpha|Beta)"/);
@@ -821,14 +834,14 @@ if (agyUsage) {
         }
         if (results.includes("等待安装包验收确认。")) {
           emitDelta("验收记录已核对。", "workspace-overview");
-          complete("安装包验收结果已汇总。", "workspace-result");
+          void acceptResults("安装包验收结果已汇总。", ["安装包验收"]);
           break;
         }
         const interleavedTask = "交错验收需要等待补充。";
         const interleavedUpdate = "交错验收的补充正文。";
         if (codexMcp && lines.includes("Fixture interleaved workspace")) {
           emitDelta("主聊天先发出的片段。", "before-assignment");
-          void assign({ title: "交错验收", description: interleavedTask }).then(({ threadId }) => {
+          void acknowledge("我会安排交错验收。").then(() => assign({ title: "交错验收", description: interleavedTask })).then(({ threadId }) => {
             emitDelta("主聊天下发后的片段。", "before-update");
             askForApproval("发送工作区补充", (result) => {
               if (result?.decision !== "accept") return complete("未发送补充。", "after-update");
@@ -860,6 +873,7 @@ if (agyUsage) {
               result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
             ));
           };
+          if (!workspaceExecution && !workspaceApproval && codexMcp) await acknowledge("我会准备这项操作供你确认。");
           ask();
           break;
         }
@@ -869,13 +883,13 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture start a workspace")) {
-          void assign({ title: "安装包验收", description: "等待安装包验收确认。" })
+          void acknowledge("我会创建安装包验收任务。").then(() => assign({ title: "安装包验收", description: "等待安装包验收确认。" }))
             .then(() => complete("我先验收安装包，结果出来告诉你。"))
             .catch(() => complete("无法启动验收工作区。"));
           break;
         }
         if (codexMcp && lines.includes("Fixture start a task needing input")) {
-          void assign({ title: "核对签名证书", description: "核对发行签名证书名称。" })
+          void acknowledge("我会安排签名检查。").then(() => assign({ title: "核对签名证书", description: "核对发行签名证书名称。" }))
             .then(({ threadId }) => assign({ threadId, title: "核对安装路径", description: "确认安装路径。" }))
             .then(() => complete("我先安排核对。"))
             .catch(() => complete("无法开始核对。"));
@@ -888,7 +902,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("用发行签名证书。")) {
-          void call("list_tasks", { status: "WAITING_USER" }).then(({ tasks }) => {
+          void acknowledge("我会把证书名称转给工作区。").then(() => call("list_tasks", { status: "WAITING_USER" })).then(({ tasks }) => {
             const task = tasks.find(({ title }) => title === "核对签名证书");
             return call("update_task", { taskId: task.id, message: "采用发行签名证书继续核对。" });
           }).then(() => complete("我让验收任务继续了。"))
@@ -896,7 +910,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture assign two release tasks")) {
-          void call("history_threads", {}).then(async ({ threads }) => {
+          void acknowledge("我会核对发布工作区。").then(() => call("history_threads", {})).then(async ({ threads }) => {
             const threadId = threads.find(({ title }) => title === "桌面发布").id;
             await assign({ threadId, title: "核对安装包签名", description: "核对 macOS 签名和公证记录。" });
             await assign({ threadId, title: "撰写发布说明", description: "汇总面向用户的版本变更。" });
@@ -905,7 +919,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture update a workspace")) {
-          void call("list_tasks", {}).then(({ tasks }) => {
+          void acknowledge("我会检查任务并补充要求。").then(() => call("list_tasks", {})).then(({ tasks }) => {
             const task = tasks.find(({ title }) => title === "安装包验收");
             return call("update_task", { taskId: task.id, message: "复核校验和。" });
           }).then(() => complete("我把补充说明发过去了。"))
@@ -913,7 +927,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture forget memory")) {
-          void call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" })
+          void call("send_to_user",{kind:"ack",content:"核对排班。"}).then(()=>call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" }))
             .then(({ id, version }) => call("forget_memory", { memoryId: id, expectedVersion: version }))
             .then(() => complete("已遗忘排班约定。"))
             .catch(() => complete("已保留排班约定。"));
@@ -922,7 +936,7 @@ if (agyUsage) {
         const forgetPrefix = "Fixture forget memory: ";
         const forget = lines.findLast((line) => line.startsWith(forgetPrefix));
         if (codexMcp && forget) {
-          void call("forget_memory", JSON.parse(forget.slice(forgetPrefix.length)))
+          void call("send_to_user",{kind:"ack",content:"I will check the requested deletion."}).then(()=>call("forget_memory", JSON.parse(forget.slice(forgetPrefix.length))))
             .then(() => complete("The memory was forgotten."))
             .catch(() => complete("The memory was retained."));
           break;
@@ -931,7 +945,7 @@ if (agyUsage) {
         const remember = lines.findLast((line) => line.startsWith(rememberPrefix));
         if (codexMcp && remember) {
           const content = remember.slice(rememberPrefix.length);
-          void call("remember", { title: content, content })
+          void call("send_to_user",{kind:"ack",content:"I will save your preference."}).then(()=>call("remember", { title: content, content }))
             .then(() => complete("The memory was saved."))
             .catch(() => complete("The memory was not saved."));
           break;
@@ -947,6 +961,10 @@ if (agyUsage) {
         }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (results) {
+            void acceptResults(results.includes("Follow-up verified.") ? "Review and update verified" : "Review verified", ["Review handoff","整理发布说明"]);
+            break;
+          }
           if (lines.includes("<assistant_inbox>") && lines.some(line => line.includes("Private workspace result."))) {
             const updated = lines.some(line => line.includes("Follow-up verified."));
             void call("send_to_user", { content: updated ? "Review and update verified" : "Review verified" }).then(() => complete(""));
@@ -984,6 +1002,7 @@ if (agyUsage) {
             break;
           }
           if (channel.request.content === "Fixture group approval") {
+            await acknowledge("我会检查群内文件。");
             askForApproval("Check group files", result => {
               if (result?.decision !== "accept") return complete("Declined");
               void call("send_to_user", { content: "Approved group result" }).then(() => complete("Done"));
@@ -991,7 +1010,7 @@ if (agyUsage) {
             break;
           }
           if (channel.request.content === "Fixture remember") {
-            void call("remember", {title:"Fixture compass", content:"North"})
+            void call("send_to_user",{kind:"ack",content:"I will save the compass."}).then(()=>call("remember", {title:"Fixture compass", content:"North"}))
               .then(() => call("send_to_user", {content:"Remembered"}))
               .then(() => complete("")).catch(error => complete(error.message));
             break;
@@ -1074,7 +1093,7 @@ if (agyUsage) {
         const peer = lines.map((line) => /^请让「(.+?)」(.+)$/u.exec(line)).find(Boolean);
         if (peer && codexMcp) {
           const file = lines.map(line => /^Fixture peer artifact: ([0-9a-f-]{36})$/u.exec(line)).find(Boolean);
-          void call("assistant_search", { query: peer[1] })
+          void acknowledge("我会联系这位助手。").then(() => call("assistant_search", { query: peer[1] }))
             .then(({ agents }) => {
               const input = { message: peer[2], priority: peer[2]!=="Fixture private note",
                 ...(file && { artifactIds: [file[1]] }) };

@@ -80,7 +80,7 @@ private fun TaskMessageRow(
 @Composable
 internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, String?) -> Unit) {
     val id = task.getString("id")
-    val status = task.text("status")
+    val status = task.taskDisplayStatus()
     val detail = rememberResource(model, "api/tasks/$id", task.text("updatedAt"))
     var inFlight by remember { mutableStateOf(false) }
     ResourceFeedback(detail)
@@ -134,7 +134,7 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
                 inFlight = true
                 model.mutate("api/tasks/$id/${action.first}", JSONObject(), done = { inFlight = false })
             }, enabled = !inFlight, colors = inverseButtonColors()) { Text(action.second) }
-            if (status in setOf("CREATED", "QUEUED", "RUNNING", "WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL", "RETRYING")) {
+            if (status in setOf("FOR_REVIEW", "CREATED", "QUEUED", "RUNNING", "WAITING_USER", "WAITING_APPROVAL", "WAITING_EXTERNAL", "RETRYING")) {
                 OutlinedButton({
                     inFlight = true
                     model.mutate("api/tasks/$id/cancel", JSONObject(), done = { inFlight = false })

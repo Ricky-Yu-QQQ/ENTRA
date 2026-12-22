@@ -544,7 +544,12 @@ it("bounds public exchanges and stops without cancelling the next human request"
       const sent = await send(mode === "full" ? "Fixture channel confirm item" : "Fixture channel confirm public", [members[0]]);
       expect((await settled()).stats[sent].replies).toBe(1);
     }
-    for (const mode of ["dm", "other", "input", "unknown"]) {
+    // An unmounted external server cannot borrow the channel's reply exemption.
+    const unauthorized = await send("Fixture channel confirm other", [members[0]]);
+    const refused = await settled();
+    expect(refused.stats[unauthorized].replies).toBe(0);
+    expect(refused.approvalRefs.some((a:{prompt:string})=>a.prompt===unauthorized)).toBe(false);
+    for (const mode of ["dm", "input", "unknown"]) {
       const sent = await send("Fixture channel confirm " + mode, [members[0]]);
       const pending = await vi.waitFor(async () => {
         const snapshot = (await request(app, room)).json();
@@ -580,6 +585,7 @@ it("bounds public exchanges and stops without cancelling the next human request"
         expect(snapshot.messages.filter((m: { content: string }) => m.content === content))
           .toEqual([expect.objectContaining({ authorAgentId })]);
         expect(snapshot.pending).toBe(0);
+        expect(snapshot.taskActivities.some((a:{taskTitle:string;taskStatus:string})=>a.taskTitle===(authorAgentId===members[0]?"整理发布说明":"Review handoff") && a.taskStatus==="COMPLETED")).toBe(true);
       }, { timeout: 5000 });
     }
     const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;

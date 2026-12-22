@@ -76,7 +76,7 @@ internal fun PlanningRow(model: Workbench, item: JSONObject, state: String, sele
         .background(if (selected) colors.surfaceContainerHighest else Color.Transparent)
         .clickable(onClick = click).padding(10.dp, 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        when (item.text("status")) {
+        when (item.taskDisplayStatus()) {
             "active" -> Unit
             "RUNNING", "RETRYING" -> WorkbenchRunningRing(model.reduceMotion, Modifier.size(12.dp))
             "COMPLETED", "completed" -> Box(Modifier.size(8.dp).background(Color(0xff18c964), CircleShape))

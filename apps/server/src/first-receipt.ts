@@ -11,6 +11,8 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
     sql.prepare("SELECT * FROM first_receipts WHERE id=?").get(key);
   function required() {
     if (!database.unified) return false;
+    const kind = database.getThread(run.conversationId)?.kind;
+    if (kind === "side" || kind === "task") return false;
     const turn = sql
       .prepare(
         `SELECT source FROM turns WHERE id=? AND agent_id=? AND conversation_id=?`,
@@ -43,7 +45,7 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
   ) {
     if (!required()) return publish(key);
     const prior = receipt();
-    if (prior && prior.body !== body)
+    if (prior?.state === "accepted" && prior.body !== body)
       throw new ServiceError(
         409,
         "Acknowledgement already reserved for this request",
@@ -57,7 +59,7 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
     sql
       .prepare(
         `INSERT INTO first_receipts(id,body,state,attempts,called_at) VALUES(?,?,'unknown',1,?)
-      ON CONFLICT(id) DO UPDATE SET state='unknown',attempts=attempts+1`,
+      ON CONFLICT(id) DO UPDATE SET body=excluded.body,state='unknown',attempts=attempts+1`,
       )
       .run(key, body, Date.now());
     return database.transaction(() => {

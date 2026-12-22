@@ -1,6 +1,6 @@
 import { processEvent } from "./process-view.js";
 import {
-  maxChatAttachmentBytes, maxChatRequestBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type PairingPayload,
+  maxChatAttachmentBytes, maxChatRequestBytes, WorkspaceHostIdSchema, WorkspaceInviteSchema, WorkspaceItemIdSchema, WorkspaceSelectionSchema, type TaskEvent, type PairingPayload,
 } from "@entra/contracts";
 import { ServiceError, type EventJournal } from "@entra/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -14,7 +14,7 @@ const id = z.string().uuid();
 const hostParams = z.object({ id: WorkspaceHostIdSchema });
 const delegationParams = z.object({ id });
 const joinAttemptInput = z.object({ invite: WorkspaceInviteSchema, switchTailnet: z.boolean().default(false) }).strict();
-const brief = z.string().trim().min(1).max(4000);
+const brief = z.string().max(4000).trim().min(1);
 const profileDiagnosticTiming = {
   durationMs: z.number().int().min(0).max(3_600_000),
   focused: z.boolean(),
@@ -34,6 +34,7 @@ const cursor = z.object({
 }).strict();
 
 const getRoutes = [
+  /^(?:execution|runtime)\/capabilities$/u,
   /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
   /^conversations\/[\w.-]+\/usage$/u,
@@ -81,14 +82,21 @@ function logJoinFailure(request: FastifyRequest, { stage, code, transportCode }:
 }
 
 export function runWorkspaceRequest(call: WorkspaceCall, app: FastifyInstance, journal: EventJournal, delegations: WorkspaceDelegations,
-  originHostId: string): unknown {
+  originHostId: string, visible: (event:TaskEvent)=>boolean): unknown {
   if (call.action === "events") {
     const query = parse(cursor, call.data);
     const snapshot = journal.snapshot();
     const reset = query.lastSeq > snapshot.maxSeq ||
       !!query.journalGeneration && query.journalGeneration !== snapshot.journalGeneration ||
       !!query.lastEventId && query.lastSeq > 0 && journal.eventIdAt(query.lastSeq) !== query.lastEventId;
-    const events = reset ? [] : journal.listEventsSince(query.lastSeq, { limit: 100 });
+    const events: TaskEvent[] = [];
+    let after = query.lastSeq;
+    while (!reset && after < snapshot.maxSeq && events.length < 100) {
+      const batch = journal.listEventsSince(after, {limit:100});
+      if (!batch.length || batch.at(-1)!.seq <= after) break;
+      events.push(...batch.filter(visible).slice(0,100-events.length));
+      after = batch.at(-1)!.seq;
+    }
     return { ...snapshot, reset, events: query.compact ? events.map(processEvent) : events };
   }
   if (call.action === "api") return relayWorkspaceApi(app, call.data);

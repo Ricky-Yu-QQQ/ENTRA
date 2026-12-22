@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { seedObligation } from "./fixtures/legacy-obligation.js";
 import { nativeRunnerFixture } from "./native-runner-fixture.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -374,6 +376,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const prompt = driver.prompt;
     const stub = vi.spyOn(driver, "prompt").mockImplementation(async function (session, input) {
       inputs.set(input.runId, { session, text: input.text });
+      if (input.text.includes("<workspace_results>")) {
+        const rows = JSON.parse(input.text.split("<workspace_results>\n")[1].split("\n")[0]);
+        const reviews = Array.isArray(rows) && rows.filter((r: {revision?:number;request:string;title:string}) => r.revision &&
+          (r.title==="Write release notes" || ["Check the signature","Find signature evidence"].includes(r.request) || (r.title === "Audit installer" && r.revision === 3)))
+          .map(({taskId,revision,messageId}:{taskId:string;revision:number;messageId:string}) => ({taskId,revision,messageId}));
+        if (reviews?.length) expect(await callTool(input.runId, "send_to_user",
+          { kind:"final",content:"Signature evidence verified.",reviews })).toHaveProperty("messageId");
+      }
       if (input.text.includes("Start the release verification")) await mainTurn.promise;
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
@@ -408,11 +418,6 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
-      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-        const ack = await callTool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-        if (!ack.messageId) throw Error("Missing acceptance receipt");
-        return callTool(runId, name, args);
-      }
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
@@ -448,6 +453,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const { conversation: foreign } = await api("POST", "/api/conversations", { agentId: other.id, title: "Other main" }, 201);
       const { conversation: foreignSide } = await api("POST", `/api/conversations/${foreign.id}/side-threads`, { title: "Other workspace" }, 201);
       const origin = await send(main.id, "Start the release verification");
+      expect(await callTool(origin, "send_to_user", { kind: "ack", content: "I will prepare the release checks." })).toHaveProperty("messageId");
       const empty = await callTool(origin, "create_workspace", { title: "Future work" });
       expect(empty).toMatchObject({ threadId: expect.any(String), title: "Future work" });
       expect(await callTool(origin, "create_workspace", { title: "Future work" })).toEqual(empty);
@@ -479,6 +485,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
       const names = await callTool(worker[0], "", {});
+      expect.soft(names).not.toContain("send_to_agent");
       expect(names).not.toContain("report_workspace_progress");
       expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
@@ -507,6 +514,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       mainTurn.resolve();
       await waitForIdle(main.id);
+      expect((await history(main.id)).filter(m => m.runId === origin && m.role === "assistant")
+        .map(m => m.content)).toContain(providerId === "grok-acp" ? "Grok fixture reply." : "Codex fixture reply.");
 
       await send(main.id, "What changed in this release?");
       await waitForIdle(main.id);
@@ -514,6 +523,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await state(work.taskId)).toBe("RUNNING");
 
       const followUp = await send(main.id, "Send a note and archive when ready");
+      expect(await callTool(followUp, "send_to_user", { kind: "ack", content: "I will pass along your note." })).toHaveProperty("messageId");
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
       if (providerId === "codex-app-server") {
@@ -703,6 +713,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await waitForIdle(unassigned.id);
       expect((await history(main.id)).some(({ assistantInteraction }) => assistantInteraction?.peerConversationId === unassigned.id)).toBe(false);
       let maintenance = await send(main.id, "Manage the finished workspaces");
+      expect(await callTool(maintenance, "send_to_user", { kind: "ack", content: "I will check completed workspaces." })).toHaveProperty("messageId");
       const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
       expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
@@ -725,8 +736,20 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         await vi.waitFor(async () => expect(await thread(item.threadId)).toMatchObject({ archivedAt: expect.any(String) }), {timeout:8000});
         expect((await api("GET", `/api/tasks/${item.taskId}`)).task.reviewPending).toBeFalsy();
       }
-      await waitForIdle(main.id);
+      // The main chat can briefly be idle between two queued review turns.
+      // Wait for both the active run and the persisted queue in one snapshot.
+      const snapshot = new DatabaseSync(join(fixture.dataDir, "entra.sqlite"), { readOnly: true });
+      try {
+        const pending = snapshot.prepare(`SELECT 1 FROM conversations c WHERE c.id=? AND
+          (c.active_run_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM tasks t WHERE t.conversation_id=c.id AND t.status IN ('QUEUED','RUNNING')
+          ))`);
+        await vi.waitFor(() => expect(pending.get(main.id)).toBeUndefined(), { timeout: 8000 });
+      } finally {
+        snapshot.close();
+      }
       maintenance = await send(main.id, "Resume maintenance after delivery");
+      expect(await callTool(maintenance, "send_to_user", { kind: "ack", content: "I will resume cleanup." })).toHaveProperty("messageId");
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
         assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
       expect(delivered?.assistantInteraction?.peerMessageId).toBeTruthy();
@@ -865,7 +888,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect.objectContaining({ id: outcome.id, taskIds: [first.taskId, second.taskId], routineIds: [routine.id] }),
       ]);
       expect((await api("GET", `/api/tasks?agentId=${agent.id}&conversationId=${main.id}`)).tasks).toEqual([]);
-      await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 5000 });
+      expect(await state(dependent.taskId)).toBe("QUEUED");
       expect(await callTool(maintenance, "start_task", { taskId: second.taskId, threadId: empty.threadId }))
         .toMatchObject({ isError: true });
       const handoff = { title: "Linux check", description: "Release notes complete. Check the package on Linux.",
@@ -890,12 +913,27 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         .toMatchObject({ tasks: [{ taskId: next.taskId }], automations: [] });
       expect(sustained).toMatchObject({ taskIds: [next.taskId], needs: ["Pilot", "General release", "Both builds signed"] });
       expect(await thread(manual.id)).toMatchObject({ archivedAt: null });
+      const cancelHandoff = providerId === "codex-app-server";
+      if (cancelHandoff) {
+        expect((await api("POST","/api/tasks/"+kept.taskId+"/cancel",{})).task.status).toBe("CANCELLED");
+        const store = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+        try {
+          expect.soft(store.sqlite.prepare(`SELECT t.state FROM turns t JOIN parent_requests p ON p.parent_turn=t.id
+            WHERE p.task_id=?`).get(kept.taskId)?.state).toBe("CANCELLED");
+        } finally { store.close(); }
+      }
       maintenanceTurn.resolve();
+      await vi.waitFor(async () => expect(await state(dependent.taskId)).toBe("COMPLETED"), { timeout: 10000 });
       await vi.waitFor(() => {
         expect([...inputs.values()].filter(({ text }) =>
           text.includes("A workspace requests coordination") && text.includes(blocker.message),
-        )).toHaveLength(1);
+        )).toHaveLength(cancelHandoff ? 0 : 1);
       }, { timeout: 10_000 });
+      if (!cancelHandoff) {
+        const continued = await api("POST","/api/tasks/"+kept.taskId+"/resume",{});
+        expect(continued.task.id).toBe(kept.taskId);
+        expect(continued.task.status).not.toBe("WAITING_EXTERNAL");
+      }
     } finally {
       mainTurn.resolve();
       workerTurn.resolve();
@@ -1084,11 +1122,6 @@ it.each([
     const response = await mcp(runId, "tools/call", { name, arguments: args });
     expect(response.status).toBe(200);
     const { result } = await response.json();
-    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-      const ack = await tool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
-      if (!ack.messageId) throw Error("Missing acceptance receipt");
-      return tool(runId, name, args);
-    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   async function assign(runId: string, brief: { title: string; description: string }) {
@@ -1130,8 +1163,10 @@ it.each([
     });
     const sourceRunId = await start(origin.id, "Ask for signature verification. Sender-only detail.");
     const ack = { kind: "ack", content: "收到，我来核对签名。", requestId: randomUUID() };
-    await tool(sourceRunId, "send_to_user", ack);
-    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(await tool(sourceRunId, "send_to_user", ack)).toMatchObject({ isError: true });
+    expect(attempts).toBe(1);
+    expect((await tool(sourceRunId, "send_to_user", ack)).messageId).toBeTruthy();
+    expect(attempts).toBe(2);
     expect((await tool(sourceRunId, "send_to_user", ack)).messageId).toBeTruthy();
     expect((await messages(origin.id)).filter((m: Message) => m.content === ack.content)).toHaveLength(1);
 
@@ -1149,6 +1184,14 @@ it.each([
       database.close();
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
+    expect.soft(await tool(sourceRunId,"history_search",{query:"signature.txt"})).toMatchObject({messages:[{excerpt:expect.stringContaining("signature.txt")}]});
+    expect.soft(await tool(sourceRunId,"read_attachment",{artifactId})).toMatchObject({bytes:Buffer.from("signature").toString("base64"),nextOffset:null});
+    expect.soft(await tool(sourceRunId,"read_attachment",{artifactId:randomUUID()})).toMatchObject({isError:true});
+    const fileBrief = { title: "File review", description: "Read the signature file", newWorkspace: "Signature files" };
+    expect(await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [randomUUID()] })).toMatchObject({ isError: true });
+    const fileWork = await tool(sourceRunId, "start_task", { ...fileBrief, artifactIds: [artifactId] });
+    expect(fileWork.threadId).toBeTruthy();
+    expect((await messages(fileWork.threadId)).some((m: Message) => m.artifacts.some(a => a.id === artifactId))).toBe(true);
     const brief = { targetAgentId: recipient.id, message: "Signature work" };
     expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, targetAgentId: sender.id }))).toMatchObject({ status:"rejected",accepted:false });
     expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [randomUUID()] }))).toMatchObject({ status:"rejected",accepted:false });
@@ -1204,7 +1247,7 @@ it.each([
     expect(await readFile(attachmentPath, "utf8")).toBe("signature");
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-      "history_search", "history_read", "memory_search", "skill_search", "skill_read",
+      "history_search", "read_attachment", "history_read", "memory_search", "skill_search", "skill_read",
       "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
     ]);
@@ -1257,6 +1300,7 @@ it.each([
     await waitForIdle(normalChat.id);
     const laterRecipient = await start(normalChat.id, "One more normal check");
     expect(inputs.get(laterRecipient)).not.toContain(noteText);
+    await waitForIdle(origin.id);
     const nextOrigin = await start(origin.id, "What did the verifier say?");
     expect(inputs.get(nextOrigin)).not.toContain('"kind":"reply"');
     expect(resumedInputs()).toHaveLength(1);
@@ -1289,6 +1333,7 @@ it.each([
     await waitForIdle(origin.id);
 
     const routingRun = await start(origin.id, "Route explicit collaboration");
+    expect(await tool(routingRun, "send_to_user", { kind: "ack", content: "I will ask for a second review." })).toHaveProperty("messageId");
     expect(await tool(routingRun, "task_status", { taskId: queued.taskId })).toMatchObject({
       task: { id: queued.taskId, status: "COMPLETED", attemptCount: 1 },
     });
@@ -1309,9 +1354,11 @@ it.each([
     const receipt = { deliveryId: normal.requestId };
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "pending" });
     expect(await tool(receiving, "get_delivery", receipt)).toMatchObject({ isError: true });
-    const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true});
+    const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true,artifactIds:[artifactId]});
     expect(await respond("Model answer")).toMatchObject({status:"delivered"});
     expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
+    expect((await messages(origin.id)).find((m:Message)=>m.assistantInteraction?.kind==="reply" &&
+      m.assistantInteraction.requestId===normal.requestId)?.artifacts.map((a:{id:string})=>a.id)).toEqual([artifactId]);
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "delivered" });
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
     hold.get(questionKey)!.resolve();
@@ -1340,7 +1387,7 @@ it.each([
       tasks: [{ id: selfTask.taskId, agentId: sender.id, status: "COMPLETED" }], nextOffset: 1,
     });
     expect(await tool(routingRun, "list_tasks", { status: "COMPLETED", offset: 1 })).toMatchObject({
-      tasks: [{ id: queued.taskId }, { id: request.taskId }], nextOffset: null,
+      tasks: [{ id: queued.taskId }, { id: request.taskId }, { id: fileWork.taskId }], nextOffset: null,
     });
     expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
 
@@ -1403,6 +1450,7 @@ it.each([
     }, 201);
     const room = `/api/channels/${channel.id}`;
     const threadId = (await api("GET", room)).members.find(({ agentId }: { agentId: string }) => agentId === sender.id).threadId;
+    await api("POST", `${room}/messages`, { content: " ".repeat(16000)+"x",targetAgentIds:[sender.id] }, 400);
     await api("POST", `${room}/messages`, { content: "Hold a private check in the room",targetAgentIds:[sender.id] }, 202);
     const heldRun = await vi.waitFor(() => {
       const id = [...inputs].find(([, text]) => text.includes("Hold a private check in the room"))?.[0];
@@ -1418,7 +1466,13 @@ it.each([
     expect(await tool(heldRun,"send_to_user",statusPost)).toEqual(dm);
     expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
     expect((await api("GET",room)).messages.map((m:Message)=>m.content)).toEqual([
-      "Hold a private check in the room","I’ll check the request and verify the result."]);
+      "Hold a private check in the room"]);
+    const channelAck = await tool(heldRun,"send_to_user",{content:"I will check the public release.",kind:"ack"});
+    expect(channelAck.messageId).toBeTruthy();
+    const probe = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try {
+      expect(probe.getChannelDelivery(probe.getTaskRun(heldRun)!.taskId)?.publicMessageId).toBeNull();
+    } finally { probe.close(); }
     const privateTask = legacyAssignment(heldRun,{ ...toRecipient, message: "Internal signing detail" });
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
@@ -1431,7 +1485,7 @@ it.each([
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
-      "Hold a private check in the room", "I’ll check the request and verify the result.", "The private check is complete.",
+      "Hold a private check in the room", "I will check the public release.", "The private check is complete.",
     ]);
     await api("POST", `${room}/messages`, { content: "Continue the public discussion",targetAgentIds:[sender.id] }, 202);
     await vi.waitFor(() => {
@@ -1453,6 +1507,7 @@ it.each([
       changed.close();
     }
     const scopedRun = await start(origin.id, "Check task scope after access changes");
+    expect(await tool(scopedRun, "send_to_user", { kind: "ack", content: "I will verify the new permissions." })).toHaveProperty("messageId");
     expect(await tool(scopedRun, "list_tasks", {})).toEqual({ tasks: [], nextOffset: null });
     expect(await tool(scopedRun, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     const newTask = await assign(scopedRun, { title: "New task", description: "Run a check under current access." });
@@ -1655,11 +1710,6 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
   }
   async function call(name: string, args: object) {
     const result = await mcp("tools/call", { name, arguments: args });
-    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-      const ack = await call("send_to_user", {kind:"ack",content:"I’ll verify the requested repository and mailbox."});
-      expect(ack.messageId).toBeTruthy();
-      return call(name,args);
-    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   try {
@@ -1722,6 +1772,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
       .toMatchObject({ jobs: [{ id: 155337538522, steps: [{ name: "Build", conclusion: "failure" }] }] });
     const watch = { type: "github_ci", ...target, runId: 50460387466, sha: "a".repeat(40) };
     expect(await call("start_background", { job: { ...watch, repository: "team/other" } })).toMatchObject({ isError: true });
+    expect(await call("start_background", { job: watch })).toMatchObject({ isError: true });
+    expect(await call("send_to_user", { kind: "ack", content: "I will monitor your CI jobs." })).toHaveProperty("messageId");
     const ci = await call("start_background", { job: watch, onComplete: "silent" });
     const mismatch = await call("start_background", { job: { ...watch, sha: "b".repeat(40) }, onComplete: "silent" });
     await vi.waitFor(async () => {
@@ -2001,7 +2053,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
-        "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
+        "history_search", "read_attachment", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
         "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
@@ -2009,10 +2061,11 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const loaded = await tool(first, "skill_read", { skillId: skill.id, version: skill.currentVersion });
       expect(loaded.text).toContain("Verify the fixture response.");
       const note = { title: "Alder fixture note", content: "Remember the fixture label." };
+      await tool(first,"send_to_user",{kind:"ack",content:"I will record it."});
       const remembered = await tool(first, "remember", note);
       expect(remembered).toMatchObject({ id: expect.any(String), version: 1, created: true });
       expect(await tool(first, "remember", note)).toMatchObject({ id: remembered.id, created: false });
-      await end(2);
+      await end(3);
 
       const { skill: revised } = await api("POST", `/api/skills?expectedVersion=${skill.currentVersion}`, {
         ...skillDraft, markdownContent: "# Fixture\n\n## Steps\n\n1. Verify the revised fixture response.\n",
@@ -2046,6 +2099,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await tool(second, "skill_read", { skillId: skill.id, version: revised.currentVersion }))
         .toMatchObject({ version: revised.currentVersion, text: revised.markdownContent });
+      await tool(second,"send_to_user",{kind:"ack",content:"I will check the saved facts."});
       expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 2 })).toMatchObject({ isError: true });
       expect(await tool(second, "forget_memory", { memoryId: saved.memory.id, expectedVersion: 1 })).toMatchObject({ isError: true });
       let approvalCount = 0;
@@ -2082,14 +2136,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await tool(second, "memory_search", { query: "Editable fixture" })).toMatchObject({ memories: [{ content, version: 2 }] });
       await api("POST", stale.resolve, { approved: false });
       expect(await stale.forgetting).toMatchObject({ isError: true });
-      await end(4);
+      await end(6);
       expect((await mcp(second, "tools/list")).status).toBe(401);
 
       await api("DELETE", `/api/skills/${skill.id}/installations/${agent.id}`);
       const third = await begin("Verify the fixture again");
       expect(prompt.mock.lastCall![1].text).not.toContain(skill.id);
       expect(await tool(third, "skill_read", { skillId: skill.id, version: revised.currentVersion })).toMatchObject({ isError: true });
-      await end(6);
+      await end(8);
     } finally {
       scheduled.proceed.resolve();
       prompt.mockRestore();
@@ -2411,7 +2465,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const privateCheck='"body":"Reply directly across hosts"';
   const privateReview = Promise.withResolvers<string>();
   const reviewEnd = Promise.withResolvers<void>();
-  const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
+  const turns = new Map([quiet,privateCheck,'"body":"Investigate handoff"', "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
   const resumedInputs: string[] = [];
@@ -2465,7 +2519,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const hostId = (await api(linux, "workspace")).hostId;
     await vi.waitFor(async () => expect((await api(mac, "workspace")).hosts).toContainEqual(
       expect.objectContaining({ id: hostId, online: true })), { timeout: 5_000 });
-    const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression" }, 202);
+    const fileBytes = Buffer.alloc(4 * 1024 * 1024, 65).toString("base64");
+    const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression",
+      attachments:[{name:"four.txt",mimeType:"text/plain",bytes:fileBytes}] }, 202);
+    const fileId = (await api(mac,`conversations/${source.conversation.id}/messages`)).messages.at(-1).artifacts[0].id;
     await waitTurn("Prepare cross-host regression");
     async function tool(name: string, args: object, targetRunId = runId) {
       const at = mounts.mock.calls.findIndex(([context]) => context.run.id === targetRunId);
@@ -2477,25 +2534,26 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
-      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
-        const ack = await tool("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."}, targetRunId);
-        if (!ack.messageId) throw Error("Missing acceptance receipt");
-        return tool(name, args, targetRunId);
-      }
       expect(result.isError).not.toBe(true);
       return JSON.parse(result.content[0].text);
     }
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
-    const note = {target:{type:"agent",id:agents[0].id},message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
+    await tool("send_to_user", { kind: "ack", content: "I will contact the Linux Bot." });
+    const note = {target:{type:"agent",id:agents[0].id},artifactIds:[fileId],message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
     const original = mounts.mock.calls.find(([ctx])=>ctx.run.id===runId)![0];
-    const legacyRemote = () => original.workspace!.send(original.run,
-      {...args,priority:true,route:"task",expectsReply:true},original.historyAfterSeq,()=>original.authorize(true));
+    const macId=(await api(mac,"workspace")).hostId;
+    const commitmentId = randomUUID();
+    const legacyRemote = (requestId = commitmentId) => original.workspace!.send(original.run,
+      {...args,requestId,priority:true,route:"task",expectsReply:true},original.historyAfterSeq,()=>original.authorize(true));
+    await expect(legacyRemote(randomUUID())).rejects.toMatchObject({statusCode:410});
+    seedObligation(fixture.dataDir,macId,{requestId:commitmentId,conversationId:source.conversation.id,
+      target:args.targetAgentId,message:args.message},destination.agent.name,{originRunId:runId,sourceTaskId:sourcePlan.taskId});
     const receipt = await legacyRemote();
     expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { sourceTaskId: sourcePlan.taskId } });
     expect(await legacyRemote()).toMatchObject({ taskId: receipt.taskId });
@@ -2589,7 +2647,28 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(direct.status).toBe("delivered");
     expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
-    const macId=(await api(mac,"workspace")).hostId;
+    const handoffKey = '"body":"Investigate handoff"';
+    const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
+    expect(privateWork.taskId).toBeTruthy();
+    expect.soft(JSON.stringify(await api(linux,entryPath))).not.toContain("Investigate handoff");
+    expect.soft((await api(linux,"tasks?view=executions")).tasks.map((item:{id:string})=>item.id)).not.toContain(direct.taskId);
+    await api(linux,"runs/"+receiver+"/trace",undefined,404);
+    let lastSeq=0;
+    for (;;) {
+      const page=await api(mac,"workspace/hosts/"+hostId+"/events?lastSeq="+lastSeq);
+      expect(JSON.stringify(page.events)).not.toContain("Investigate handoff");
+      expect(page.events.some((e:{runId?:string})=>e.runId===receiver)).toBe(false);
+      if(page.events.length<100) break;
+      expect(page.events.at(-1).seq).toBeGreaterThan(lastSeq);
+      lastSeq=page.events.at(-1).seq;
+    }
+    const workerId = await waitTurn(handoffKey);
+    const secret = "Secret decision for the requesting peer";
+    expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});
+    turns.get(handoffKey)!.done.resolve();
+    expect(JSON.stringify(await api(linux,entryPath))).not.toContain(secret);
+    expect.soft((await api(linux,"tasks")).tasks.map((task:{id:string})=>task.id)).not.toContain(privateWork.taskId);
+    await api(linux,"tasks/"+privateWork.taskId,undefined,404);
     const delegated = await tool("start_task", { title:"Peer evidence", description:"Check private artifact", newWorkspace:"Private evidence" },receiver);
     turns.get(privateCheck)!.done.resolve();
     const reviewer=await privateReview.promise;
@@ -2604,6 +2683,9 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       const state = new EntraDatabase(join(linuxData, "entra.sqlite"));
       try {
         expect(state.getTaskRun(reviewer)?.status).toBe("COMPLETED");
+        expect(state.getThread(delegated.threadId)?.archivedAt).toBeTruthy();
+        const last=state.sqlite.prepare("SELECT payload FROM task_events WHERE task_id=? AND type='task_updated' ORDER BY seq DESC LIMIT 1").get(delegated.taskId);
+        expect(JSON.parse(String(last?.payload)).task.reviewPending).toBe(false);
         expect(state.sqlite.prepare(`SELECT d.state,w.body FROM deliveries d JOIN delivery_items l ON l.delivery_id=d.id
           JOIN work_results w ON w.message_id=l.message_id WHERE l.task_id=?`).all(delegated.taskId))
           .toEqual([{state:"closed",body:"Private workspace evidence"}]);
@@ -2613,6 +2695,22 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       expect(main.filter(m=>m.runId===reviewer && m.role==="assistant" && !!m.content)).toEqual([]);
       expect(main.some(m=>m.content.includes("Private workspace evidence"))).toBe(false);
     },{timeout:5000});
+    const evidence = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    try {
+      const privateReplies = [receiver, reviewer].flatMap(id => evidence.listRunReplies(id));
+      expect(privateReplies.some(m => m.runId === receiver && m.content.length > 0)).toBe(true);
+      const hidden = new Set(privateReplies.map(m => m.id));
+      const history = await api(linux, entryPath + "?replyParts=1");
+      const index = await api(linux,"conversations?previews=1&replies=1");
+      const id = destination.conversation.id;
+      expect.soft(history.messages.some((m:Message) => hidden.has(m.id))).toBe(false);
+      expect.soft(Object.keys(history.replyPositions).some(key => hidden.has(key))).toBe(false);
+      expect.soft(Object.keys(history.replyParts).some(key => hidden.has(key))).toBe(false);
+      expect.soft(privateReplies.some(m => m.seq === index.previews[id]?.seq)).toBe(false);
+      expect.soft(privateReplies.some(m => m.seq === index.replySeqs[id])).toBe(false);
+      expect(history.messages.some((m:Message) => m.id === received.id)).toBe(true);
+      expect(history.messages.some((m:Message) => m.runId === receiver || m.runId === reviewer)).toBe(false);
+    } finally { evidence.close(); }
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
     // Hold one mail envelope without breaking heartbeats. The sending run can query its
@@ -2633,8 +2731,17 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       const lookup = () => tool("get_delivery", { deliveryId: pending.deliveryId }, resumed);
       expect(await lookup()).toMatchObject({status:"pending",requestId});
       expect(release).toBeDefined();
+      // Simulate a client whose pending receipt survived the originating poller.
+      const recorded = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      const restoredId = randomUUID();
+      try {
+        recorded.sqlite.prepare(`INSERT INTO bot_receipts SELECT ?,'internal',owner,thread,request,target,deadline,status,-1
+          FROM bot_receipts WHERE id=?`).run(restoredId,pending.deliveryId);
+      } finally { recorded.close(); }
       release!();
       await vi.waitFor(async () => expect(await lookup()).toMatchObject({ status:"delivered", requestId }), {timeout:5000});
+      await vi.waitFor(async () => expect(await tool("get_delivery",{deliveryId:restoredId},resumed))
+        .toMatchObject({status:"delivered",requestId}),{timeout:4000});
     } finally {
       gate.mockRestore();
     }

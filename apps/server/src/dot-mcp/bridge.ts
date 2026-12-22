@@ -34,7 +34,7 @@ import { deliver, deliveryFailure, type Subscription } from "./webhook.js";
 
 const name = "entra.message";
 type Quote = { message: Message; part?: ReplyPartQuote };
-const text = z.string().trim().min(1).max(16000);
+const text = z.string().max(16000).trim().min(1);
 const reply = z.object({ messageId: z.string().uuid(), text }).strict();
 const subscription = z.object({
   name: z.enum([name, onlineEvent, deliveryEvent]),

@@ -19,12 +19,15 @@ const _taskFilters = [
   'CANCELLED',
 ];
 
-bool _matchesTaskStatus(String? filter, String status) => switch (filter) {
-  null => true,
-  'RUNNING' => const {'RUNNING', 'RETRYING'}.contains(status),
-  'PAUSED' => status.startsWith('WAITING_'),
-  _ => status == filter,
-};
+bool matchesTaskStatus(String? filter, TaskModel task) {
+  final status = task.reviewPending ? 'FOR_REVIEW' : task.status;
+  return switch (filter) {
+    null => true,
+    'RUNNING' => const {'RUNNING', 'RETRYING'}.contains(status),
+    'PAUSED' => status.startsWith('WAITING_') || status == 'FOR_REVIEW',
+    _ => status == filter,
+  };
+}
 
 class TasksView extends StatefulWidget {
   const TasksView({super.key, required this.controller});
@@ -131,7 +134,7 @@ class _TasksViewState extends State<TasksView> {
         maxAttempts: maxAttempts,
       ),
     );
-    if (mounted && task != null && !_matchesTaskStatus(_status, task.status)) {
+    if (mounted && task != null && !matchesTaskStatus(_status, task)) {
       setState(() => _status = null);
     }
   }
@@ -143,7 +146,7 @@ class _TasksViewState extends State<TasksView> {
       listenable: controller,
       builder: (context, _) {
         final tasks = controller.tasks
-            .where((task) => _matchesTaskStatus(_status, task.status))
+            .where((task) => matchesTaskStatus(_status, task))
             .toList();
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -259,7 +262,7 @@ class _TaskCardState extends State<_TaskCard> {
         task.status.startsWith('WAITING_') ||
         (const {'QUEUED', 'RETRYING'}.contains(task.status) &&
             task.attemptCount < task.maxAttempts);
-    final canCancel = !const {
+    final canCancel = task.reviewPending || !const {
       'COMPLETED',
       'FAILED',
       'CANCELLED',
@@ -342,7 +345,8 @@ class _TaskCardState extends State<_TaskCard> {
                       ),
                 child: Text(context.l10n(UiText.start)),
               ),
-            if (task.status == 'COMPLETED' &&
+            if (!task.reviewPending &&
+                task.status == 'COMPLETED' &&
                 task.description.trim().isNotEmpty)
               OutlinedButton.icon(
                 onPressed: () => showSkillDraft(

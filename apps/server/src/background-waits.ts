@@ -91,6 +91,7 @@ export class BackgroundWaits {
       description: "Legacy result replies already return automatically. Register a durable wait only for an explicit condition, reminder or aggregation, then end your turn. Timeout in seconds. timer wakes once. message needs a sent requestId. any/all/success take taskIds from this chat. Use all with resume to collect workspace final answers in one turn. No polling.",
       inputSchema: wait,
     }, input => reply(() => {
+      firstReceipt(this.db,run).check();
       if (input.condition === "message") {
         if (!input.requestId || input.taskIds || !this.sent(run, input.requestId, floor)) throw new ServiceError(404, "Outgoing request unavailable.");
       } else if (input.condition === "timer") {
@@ -132,18 +133,10 @@ export class BackgroundWaits {
       const rows = this.db.sqlite.prepare(`SELECT id,state,deadline,result FROM background_waits WHERE conversation_id=?
         AND json_extract(spec,'$.floor')=? ORDER BY state='waiting' DESC,rowid DESC LIMIT 32`).all(conversation.id, floor);
       if (!cancel) return rows;
+      firstReceipt(this.db,run).check();
       if (!rows.some(row => row.id === cancel)) throw new ServiceError(404, "Wait unavailable.");
       const changed = this.db.sqlite.prepare("UPDATE background_waits SET state='cancelled' WHERE id=? AND state='waiting'").run(cancel).changes;
-      if (changed) this.db.transaction(() => {
-        // Cancelling a wait releases already received workspace results to the normal queue.
-        for (const item of this.db.sqlite.prepare("SELECT message_id FROM workspace_inbox WHERE wake_id=?").all(cancel)) {
-          const message = this.db.getMessage(String(item.message_id));
-          if (message && message.conversationId === conversation.id) {
-            this.db.sqlite.prepare("UPDATE workspace_inbox SET wake_id=message_id WHERE message_id=?").run(message.id);
-            this.tasks.respondToAssistantReply(message);
-          }
-        }
-      });
+      if (changed) this.releaseReviews(cancel,conversation.id);
       this.readers.get(cancel)?.abort();
       this.kill(cancel);
       if (changed && this.db.getTask(cancel)?.status === "QUEUED") return this.tasks.cancelTask(cancel).then(() => ({ cancelled: true }));
@@ -156,11 +149,26 @@ export class BackgroundWaits {
       json_extract(assistant_interaction,'$.kind')='sent' AND json_extract(assistant_interaction,'$.requestId')=?`).get(run.conversationId, floor, id);
   }
 
-  private status(run: TaskRun, id: string, floor: number) {
+  private releaseReviews(cancel:string,conversationId:string) {
+    this.db.transaction(() => {
+        // Cancelling a wait releases already received workspace results to the normal queue.
+        for (const item of this.db.sqlite.prepare("SELECT message_id FROM workspace_inbox WHERE wake_id=?").all(cancel)) {
+          const message = this.db.getMessage(String(item.message_id));
+          if (message && message.conversationId === conversationId) {
+            this.db.sqlite.prepare("UPDATE workspace_inbox SET wake_id=message_id WHERE message_id=?").run(message.id);
+            this.tasks.respondToAssistantReply(message);
+          }
+        }
+      });
+  }
+
+  private status(run: TaskRun, id: string, floor: number, requireDelivery = false) {
     const remote = this.peers.taskStatus(run, id, floor);
     if (remote) return remote.task.status;
     const [task] = this.db.listRequestedTasks(run, { historyAfterSeq: floor, taskId: id, limit: 1 });
-    return task && this.tasks.taskSummary(task.id).status;
+    if (!task) return;
+    const summary = this.tasks.taskSummary(task.id);
+    return requireDelivery && summary.reviewPending ? "FOR_REVIEW" : summary.status;
   }
 
   private launch(id: string, cwd: string, command: string) {
@@ -209,6 +217,9 @@ export class BackgroundWaits {
         this.db.getTask(row.id)?.status === "CANCELLED" || run.status === "CANCELLED") {
       this.kill(row.id);
       this.db.sqlite.prepare("UPDATE background_waits SET state='cancelled' WHERE id=?").run(row.id);
+      if (conversation && agent && conversation.agentId===agent.id && !thread?.archivedAt &&
+          (agent.workspacePath ?? null) === spec.workspace && (agent.projectId ?? null) === spec.project)
+        this.releaseReviews(row.id,conversation.id);
       if (this.db.getTask(row.id)?.status === "QUEUED") await this.tasks.cancelTask(row.id);
       return;
     }
@@ -248,7 +259,7 @@ export class BackgroundWaits {
         .get(conversation.id, spec.floor, spec.requestId!);
       if (reply) result = "REPLY · " + reply.id;
     } else if (spec.taskIds) {
-      const states = spec.taskIds.map(id => this.status(run, id, spec.floor) ?? "UNAVAILABLE");
+      const states = spec.taskIds.map(id => this.status(run, id, spec.floor, spec.condition === "success") ?? "UNAVAILABLE");
       const done = (state: string) => terminal.has(state) || state === "UNAVAILABLE";
       if (spec.condition === "any" ? states.some(done) : spec.condition === "success" ?
         states.every(state => state === "COMPLETED") : states.every(done))

@@ -1,3 +1,5 @@
+import { privateWork } from "./private-work.js";
+import { firstReceipt } from "./first-receipt.js";
 import { sendArtifact } from "./execution-files.js";
 import { readMessageFile } from "./message-files.js";
 import { delimiter } from "node:path";
@@ -163,7 +165,7 @@ const channelBody = z.object({
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
   attachments: z.array(attachmentBody).max(maxChatAttachments).default([]),
-  content: z.string().trim().max(16000), targetAgentIds: channelMemberIds.optional(),
+  content: z.string().max(16000).trim(), targetAgentIds: channelMemberIds.optional(),
   replyToMessageId: z.string().min(1).max(128).optional(), requestId: z.string().uuid().optional(), broadcast: z.boolean().optional(),
 }).strict().refine(({ content, attachments }) => content.length || attachments.length, "Empty channel message")
   .refine(({ attachments }) => attachments.reduce((n, file) => n + file.bytes.length, 0) <= maxChatAttachmentTotalBytes,
@@ -223,7 +225,7 @@ const runnerExecutableBody = z.union([
   z.object({ command: z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/u).nullable() }).strict(),
   z.object({ install: z.literal(true) }).strict(),
 ]);
-const taskQuery = TaskSchema.pick({ status: true }).partial()
+const taskQuery = z.object({ status:z.union([TaskSchema.shape.status,z.literal("FOR_REVIEW")]).optional() })
   .extend({ agentId: requiredText.optional(), conversationId: requiredText.optional(),
     view: z.enum(["tracked", "executions"]).default("tracked") }).strict();
 const createTaskBody = z.object({
@@ -370,6 +372,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const pairingFailures = createPairingLimiter(10, 100, "Too many invalid pairing codes");
   const deviceSockets = new Map<string, Set<websocket.WebSocket>>();
   let database: EntraDatabase | undefined;
+  const privacy = privateWork(() => database!);
   let execution: ExecutionCoordinator | undefined;
   let journal: A2uiActionJournal;
   let agents: AgentService;
@@ -498,7 +501,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         ...configuredConnectorOAuth(), ...options.connectors,
       }));
       const mcp = localMcp = new LocalRunMcp(database, memories, skills, integrations,
-        rows => app.log.info({ tools: rows }, "ENTRA MCP input metrics"));
+        rows => app.log.info({ tools: rows }, "ENTRA MCP input metrics"), artifacts);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       assistantMessaging = new AssistantMessaging(database, journal, files, (reply) => tasks.respondToAssistantReply(reply));
       workspaceHosts = new WorkspaceHosts(database, pairing, {
@@ -514,7 +517,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         listAgents: listBots,
         handle: (call, origin) => call.action === "mail" ? receiveMail(origin,call.data) :
           call.action === "channel_sync" ? peers.sync(origin, call.data) :
-          call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+          call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin, privacy.visible),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
@@ -528,6 +531,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
         summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
+        checkNativeAction: run => firstReceipt(database!,run).check(),
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant
@@ -774,6 +778,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
+    routes.addHook("preHandler", async request => {
+      if (request.routeOptions.url?.startsWith("/api/approvals/:id/") &&
+          privacy.hidden(database!.getApproval((request.params as {id:string}).id)?.runId))
+        throw new ServiceError(404,"Approval not found");
+      if (/^\/api\/(tasks|conversations|runs|artifacts)\/:id(?:\/|$)/.test(request.routeOptions.url ?? "") &&
+          privacy.hidden((request.params as {id?:string}).id)) {
+        // The sender can withdraw its own queued local request without reading peer work.
+        const id=(request.params as {id:string}).id;
+        if(request.routeOptions.url==="/api/tasks/:id/cancel" && database!.sqlite.prepare(
+          `SELECT 1 FROM assistant_messages m JOIN manual_messages x ON x.id=m.id
+           JOIN tasks t ON t.id=m.task_id WHERE t.status='QUEUED' AND m.task_id=?`).get(id)) return;
+        throw new ServiceError(404, "Resource not found");
+      }
+    });
     const previewLink = createLinkPreview();
     routes.post("/api/link-preview", { bodyLimit: 8192 }, async (request, reply) => {
       requireAdmin(request);
@@ -1089,6 +1107,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get("/api/runtime/capabilities", () => ({
       schemaVersion: 41, privateSubmission: true, messageUnits: 8000,
+      nativeActionGate: "permission-callback", unattendedNativeActions: "not-intercepted",
+      unmountedMcp: "no-managed-tools",
     }));
     routes.get("/health", () => ({ ok: true, status: "ok", version: serverPackage.version }));
     routes.post(authSessionPath, (request, reply) => {
@@ -1383,7 +1403,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
     routes.get("/api/tasks", (request) => {
       const { view, ...filter } = parseBody(taskQuery, request.query);
-      return { tasks: tasks.listTasks(filter, view) };
+      if (filter.status === "FOR_REVIEW") {
+        const {agentId,conversationId}=filter;
+        return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending && !privacy.hidden(t.id)) : [] };
+      }
+      return { tasks: tasks.listTasks({...filter,status:filter.status}, view).filter(t=>!privacy.hidden(t.id)) };
     });
     routes.get("/api/tasks/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
@@ -1427,27 +1451,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const task = tasks.startTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
+    function continueHandoff(id: string) {
+      const pending = database!.sqlite.prepare(`SELECT p.run_id FROM parent_requests p
+        JOIN business_tasks b ON b.id=p.task_id AND b.revision=p.revision
+        WHERE p.task_id=? AND p.resumed IS NULL AND b.status IN ('WAITING_USER','WAITING_EXTERNAL')`).get(id);
+      if (!pending) return;
+      // The provider has already ended this run. Resume through the same scoped
+      // supplement path as a user update, preserving the original handoff.
+      assistantMessaging.addTaskUpdate(tasks.getTask(id), "resume:"+pending.run_id,
+        "Resume this assignment. Check whether the blocker is resolved. Ask again if a decision is still needed.", tasks);
+      return tasks.taskSummary(id);
+    }
     routes.post("/api/tasks/:id/retry", (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      const task = tasks.retryTask(tasks.taskActionTarget(id).id);
+      const task = continueHandoff(id) ?? tasks.retryTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
     routes.post("/api/tasks/:id/cancel", async (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      return { task: await tasks.cancelTrackedTask(id) };
+      const task=await tasks.cancelTrackedTask(id);
+      return { task: privacy.hidden(id) ? { id, status:task.status } : task };
     });
     routes.post("/api/tasks/:id/resume", (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      const task = tasks.resumeTask(tasks.taskActionTarget(id).id);
+      const task = continueHandoff(id) ?? tasks.resumeTask(tasks.taskActionTarget(id).id);
       return { task: task.id === id ? task : tasks.taskSummary(id) };
     });
     routes.get("/api/tasks/:id/events", (request) => {
       const { id } = parseBody(idParams, request.params);
       const { runId, compact } = parseBody(z.object({ runId: z.string().optional(), compact: z.literal("1").optional() }), request.query);
-      const events = tasks.getTaskEvents(id);
+      const events = tasks.getTaskEvents(id).filter(privacy.visible);
       const selected = runId ? events.filter(event => event.runId === runId) : events;
       return { events: compact ? selected.map(processEvent) : selected };
     });
@@ -1643,7 +1679,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents/:agentId/artifacts", (request) => {
       const { agentId } = parseBody(agentIdObject, request.params);
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
-      const artifacts = database!.listAgentArtifacts(agentId);
+      const artifacts = database!.listAgentArtifacts(agentId).filter(file=>!privacy.hidden(file.id));
       // Keep the original filename for downloads. Number duplicates from oldest to newest.
       const names = new Set(artifacts.map(file => file.name));
       const counts = new Map<string, number>();
@@ -1669,11 +1705,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string; attachmentLimits?: string } }>(
       "/api/conversations", ({ query }) => {
         if (query.attachmentLimits === "1") return { maxChatAttachments };
+        // Keep dedicated routine transcripts accessible through /routines/:id/runs.
+        // A mixed historical thread must remain discoverable.
+        const internal = new Set(database!.sqlite.prepare(`SELECT conversation_id FROM turns
+          GROUP BY conversation_id HAVING min(source='automation')=1 AND NOT EXISTS (
+            SELECT 1 FROM approvals a JOIN runs r ON r.id=a.run_id JOIN turns t ON t.id=r.turn_id
+            WHERE t.conversation_id=turns.conversation_id)`).all().map(row=>row.conversation_id));
         return {
-          conversations: conversations.listConversations(),
-          ...(query.threads === "1" ? { threads: database!.listThreads(), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
-          ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
-          ...(query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
+          conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
+          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
+          ...(query.replies === "1" ? { replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
+          ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
         };
       },
@@ -1786,17 +1828,28 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
     routes.get<{ Params: { id: string }; Querystring: { compact?: string; replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", async ({ params, query }) => {
-        const messages = conversations.listMessages(params.id);
+        const messages = conversations.listMessages(params.id).flatMap(m => {
+          const link = m.assistantInteraction;
+          if (privacy.hidden(link?.peerConversationId) || privacy.hidden(link?.traceRunId)) return [];
+          if (!privacy.hidden(m.runId)) return [m];
+          // savePrompt binds the original incoming card to the private execution.
+          // Keep its stable message ID, never the execution or its output.
+          if (m.role !== "system" || link?.kind !== "received" || link.approvalId) return [];
+          return [{ ...m, runId: null, traceSteps: [], traceMetrics: null, a2uiSurfaces: [] }];
+        });
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
         const approvals = Array.from(ids).flatMap((id) => {
           const approval = database!.getApproval(id);
-          if (!approval) return [];
+          if (!approval || privacy.hidden(approval.runId)) return [];
           return [ConversationApprovalSchema.parse(approval.status === "pending" ? approval : {
             ...approval, commandOrArgs: "", interaction: undefined,
           })];
         });
-        const parts = query.replyParts === "1" ? database!.listReplyParts(params.id) : {};
-        const positions = query.replyParts === "1" ? database!.listReplyPositions(params.id) : {};
+        const visibleIds = new Set(messages.map(m => m.id));
+        const visibleEntries = <T>(items: Record<string, T>) =>
+          Object.fromEntries(Object.entries(items).filter(([id]) => visibleIds.has(id)));
+        const parts = query.replyParts === "1" ? visibleEntries(database!.listReplyParts(params.id)) : {};
+        const positions = query.replyParts === "1" ? visibleEntries(database!.listReplyPositions(params.id)) : {};
         const page = query.limit === undefined ? undefined : parseBody(z.object({
           limit: z.coerce.number().int().min(1).max(30), before: z.string().uuid().optional(),
         }), query);
@@ -1910,6 +1963,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const channel = database!.getChannelMessage(messageId);
       const runId = message?.runId ?? channel?.runId;
       const run = runId && database!.getTaskRun(runId);
+      if (privacy.hidden(runId) || privacy.hidden(message?.conversationId)) throw new ServiceError(404,"File not found");
       if (!run || (message ? message.role !== "assistant" || message.conversationId !== run.conversationId
           : !channel?.authorAgentId || channel.authorAgentId !== run.agentId))
         throw new ServiceError(403,"Unverified file source");
@@ -1950,7 +2004,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           sockets.delete(socket);
           if (sockets.size === 0) deviceSockets.delete(principal.deviceId);
         }
-      });
+      }, undefined, privacy.visible);
     });
   });
 

@@ -1,3 +1,4 @@
+import { seedObligation } from "./fixtures/legacy-obligation.js";
 import { legacyFixture } from "./legacy-database.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -399,8 +400,10 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     const requestId = randomUUID();
     const target = workspaceItemId(secondId, b.agent.id);
     const draft = { requestId, target, conversationId: original, message: "Run release regression with approval and diff" };
+    await api(first, "workspace/delegations", "POST", { ...draft, requestId: randomUUID() }, 410);
     const outbound = vi.spyOn(WorkspaceWire.prototype, "call");
     try {
+      seedObligation(join(root,"first"),firstId,draft,b.agent.name);
       await api(first, "workspace/delegations", "POST", draft, 202);
       await api(first, "workspace/delegations", "POST", draft, 202);
       await vi.waitFor(async () => expect((await api(first, receiptUrl)).delegations[0].status).toBe("WAITING_APPROVAL"), { timeout: 6_000 });
@@ -437,9 +440,9 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
       .toHaveLength(2), { timeout: 6_000 });
     expect((await api(second, "tasks")).tasks).toHaveLength(2);
 
-    await api(second, "workspace/delegations", "POST", {
+    await api(second, "workspace/delegations", "POST", seedObligation(join(root,"second"),secondId,{
       requestId: randomUUID(), target: workspaceItemId(firstId, a.agent.id), conversationId: b.conversation.id, message: "Run the Mac checks",
-    }, 202);
+    },a.agent.name), 202);
     await vi.waitFor(async () => expect((await api(second, "workspace/delegations?conversationId=" + b.conversation.id)).delegations[0].status)
       .toBe("COMPLETED"), { timeout: 7_000 });
 
@@ -449,7 +452,7 @@ it("pairs two daemons, routes their chats, and settles delegations on the owning
     await api(first, secondHost, "PATCH", { name: "Linux 测试台" }, 204);
     expect((await api(first, "workspace")).hosts).toContainEqual(expect.objectContaining({ id: secondId, name: "Linux 测试台", online: false }));
     const cancellationId = randomUUID();
-    await api(first, "workspace/delegations", "POST", { ...draft, requestId: cancellationId, message: "Do not run after cancellation" }, 202);
+    await api(first, "workspace/delegations", "POST", seedObligation(join(root,"first"),firstId,{ ...draft, requestId: cancellationId, message: "Do not run after cancellation" },b.agent.name), 202);
     await api(first, `workspace/delegations/${cancellationId}/cancel`, "POST", {});
     expect((await api(first, receiptUrl)).delegations.find(({ id }: { id: string }) => id === cancellationId)).toMatchObject({
       status: "PENDING_DELIVERY", cancellationPending: true,
@@ -620,10 +623,10 @@ it("keeps direct phone chats and peer delegations working across outages and res
       expect.objectContaining({ role: "assistant", runId, content: expect.stringContaining("The simulated review is complete") }),
     ]));
     const requestId = randomUUID();
-    await api(second, "workspace/delegations", {
+    await api(second, "workspace/delegations", seedObligation(join(root,"Ubuntu"),secondId,{
       requestId, target: workspaceItemId(thirdId, thirdBot.agent.id),
       conversationId: secondBot.conversation.id, message: "Run the cross-host check",
-    }, 202);
+    },thirdBot.agent.name), 202);
     await vi.waitFor(async () => {
       const { delegations } = await api(second, "workspace/delegations?conversationId=" + secondBot.conversation.id);
       expect(delegations[0]).toMatchObject({ id: requestId, status: "COMPLETED" });

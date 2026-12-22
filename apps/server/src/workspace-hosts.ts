@@ -866,7 +866,9 @@ export class WorkspaceHosts {
       }
       // Keep the original bootstrap host's forwarding usable during a rolling upgrade.
       const origin = call.originHostId;
-      const forwarded = origin && id === this.bootstrapId && (!link.mesh || this.replica.get("host", origin)?.revoked === false);
+      if (origin && origin !== id && (id !== this.bootstrapId || this.replica.get("host", origin)?.revoked !== false))
+        throw new ServiceError(403, "Forwarded host access was revoked");
+      const forwarded = origin && id === this.bootstrapId;
       return this.handleLocal(call, forwarded ? origin : id);
     }, chunks, (event: RpcDiagnostic) => this.options.diagnostic?.({ stage: "rpc", connection, direction: this.outbound.get(id) === link ? "outbound" : "inbound", ...event }));
   }

@@ -483,7 +483,7 @@ class _OutcomeCard extends StatelessWidget {
     final busy = controller.isUpdatingOutcome(outcome.id);
     final linked = outcome.taskIds.toSet();
     final completed = controller.tasks
-        .where((task) => linked.contains(task.id) && task.status == 'COMPLETED')
+        .where((task) => linked.contains(task.id) && !task.reviewPending && task.status == 'COMPLETED')
         .length;
     final progress = outcome.status == 'completed'
         ? 1.0

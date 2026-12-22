@@ -716,7 +716,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             }
                                         }
                                         activityByRow[row.rowId]?.forEach { activity ->
-                                            val label = taskActivityLabel(activity.workspaceActivity)
+                                            val label = when (activity.taskStatus) {
+                                                "FOR_REVIEW" -> "已收到结果，待验收"
+                                                "COMPLETED" -> "已交付"
+                                                "FAILED" -> "任务失败"
+                                                "CANCELLED" -> "已取消"
+                                                else -> taskActivityLabel(activity.workspaceActivity)
+                                            }
                                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                                                 ChatActivity({
                                                     val targetWorkspace = activity.workspaceId?.takeIf { activity.workspaceActivity == "started" }
@@ -730,12 +736,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
-                                                activity.channelSummary?.takeIf(String::isNotBlank)?.let { summary ->
-                                                    Text(summary, Modifier.padding(horizontal = 16.dp),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.onSurfaceVariant,
-                                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                }
+
                                             }
                                         }
                                     }
@@ -1234,18 +1235,12 @@ private fun MessageBubble(
     val taskId = interaction?.string("taskId")
     if (own && taskId != null && openPlanning != null && kind != "received") {
         val activity = interaction.string("workspaceActivity")
-        val label = when {
-            interaction.optBoolean("taskUpdateByUser") -> "已补充任务信息"
-            else -> when (activity) {
-                "started" -> "派发任务"
-                "updated" -> "补充任务要求"
-                "progress" -> "收到任务进度"
-                "completed" -> "完成任务"
-                "failed" -> "任务失败"
-                "cancelled" -> "任务已取消"
-                else -> "查看任务"
-            }
-        }
+        val label = taskActivityLabel(
+            activity,
+            taskUpdateByUser = interaction.optBoolean("taskUpdateByUser"),
+            delivery = interaction.string("workspaceDelivery")?.takeIf { interaction.string("workspaceDelegationId") == null },
+            reportId = interaction.string("reportMessageId"),
+        )
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             ChatActivity({
                 if (activity == "started" && linkedThread != null) openLinked() else openPlanning("tasks", taskId)

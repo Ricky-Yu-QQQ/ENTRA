@@ -11,7 +11,7 @@ export function stageLocalReview(
   answer: Message,
 ) {
   const runId = answer.runId;
-  if (!runId || answer.role !== "assistant" || !answer.content.trim()) return;
+  if (!runId || answer.role !== "assistant") return;
   atomic(db, () => {
     const row = db
       .prepare(
@@ -48,24 +48,35 @@ export function stageLocalReview(
   });
 }
 
+export type ReviewSelection = { taskId: string; revision: number; messageId: string };
+
 export function acceptLocalReport(
   db: DatabaseSync,
   message: Message,
   notices: ReadonlySet<string>,
+  selected: readonly ReviewSelection[] = [],
 ) {
   if (
-    !message.runId ||
+    !selected.length || !message.runId ||
     !message.replyToMessageId ||
     !notices.has(message.replyToMessageId)
   )
-    return;
-  atomic(db, () => {
+    return new Set<string>();
+  return atomic(db, () => {
+    const accepted = new Set<string>();
     const eligible =
       db.prepare(`SELECT b.id,i.revision,r.turn_id,w.message_id FROM review_notices n
       JOIN review_inbox i ON i.task_id=n.task_id AND i.revision=n.revision AND i.handled=0
       JOIN work_results w ON w.task_id=i.task_id AND w.revision=i.revision
       JOIN business_tasks b ON b.id=i.task_id AND b.revision=i.revision AND b.status='FOR_REVIEW'
-      JOIN messages m ON m.id=? AND m.conversation_id=b.origin_conversation_id AND m.role='assistant'
+      JOIN (
+        SELECT id,conversation_id,run_id,reply_to_message_id,content FROM messages WHERE role='assistant'
+        UNION ALL
+        SELECT c.id,cm.thread_id,c.run_id,w.message_id,c.content FROM channel_messages c
+        JOIN channel_members cm ON cm.channel_id=c.channel_id AND cm.agent_id=c.author_agent_id
+        JOIN channel_deliveries d ON d.channel_id=c.channel_id AND d.public_message_id=c.id
+        JOIN workspace_inbox w ON w.wake_id=d.task_id
+      ) m ON m.id=? AND m.conversation_id=b.origin_conversation_id
       JOIN runs r ON r.id=m.run_id JOIN turns t ON t.id=r.turn_id AND t.agent_id=b.owner_agent_id
       JOIN workspace_inbox inbox ON inbox.message_id=n.notice_id AND 'turn:'||inbox.wake_id=r.turn_id
       WHERE n.notice_id=? AND m.run_id=? AND m.reply_to_message_id=? AND m.content=?
@@ -80,7 +91,9 @@ export function acceptLocalReport(
         message.replyToMessageId!,
         message.content,
       );
-      if (!row) continue;
+      if (!row || !selected.some(item => item.taskId === row.id && item.revision === row.revision &&
+        item.messageId === row.message_id)) continue;
+      accepted.add(notice);
       db.prepare(
         "INSERT OR IGNORE INTO deliveries VALUES(?,?,?,'closed',?)",
       ).run(delivery, message.conversationId, message.content, message.id);
@@ -104,6 +117,8 @@ export function acceptLocalReport(
           row.revision,
         );
     }
+    if (accepted.size !== selected.length) throw Error("Stale or unavailable review selection");
+    return accepted;
   });
 }
 

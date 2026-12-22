@@ -138,7 +138,7 @@ internal data class ChannelTaskActivity(
     val taskId: String,
     val taskTitle: String,
     val workspaceActivity: String? = null,
-    val channelSummary: String? = null,
+    val taskStatus: String? = null,
     val workspaceId: String? = null,
 ) {
     companion object {
@@ -152,7 +152,7 @@ internal data class ChannelTaskActivity(
                 taskId = taskId,
                 taskTitle = row.text("taskTitle"),
                 workspaceActivity = row.string("workspaceActivity"),
-                channelSummary = row.string("channelSummary"),
+                taskStatus = row.string("taskStatus"),
                 workspaceId = row.string("workspaceId"),
             )
         }
@@ -168,13 +168,22 @@ internal fun promptFailureText(code: String, isAssistant: Boolean = false): Stri
     else -> if (isAssistant) "回复中断，任务未完成。" else "运行失败，未收到回复。"
 }
 
-internal fun taskActivityLabel(workspaceActivity: String?, taskUpdateByUser: Boolean = false): String =
+internal fun taskActivityLabel(
+    workspaceActivity: String?,
+    taskUpdateByUser: Boolean = false,
+    delivery: String? = null,
+    reportId: String? = null,
+): String =
     if (taskUpdateByUser) "已补充任务信息"
     else when (workspaceActivity) {
         "started" -> "派发任务"
         "updated" -> "补充任务要求"
         "progress" -> "收到任务进度"
-        "completed" -> "完成任务"
+        "completed" -> when {
+            delivery == "reported" && !reportId.isNullOrBlank() -> "已交付"
+            delivery == "queued" || delivery == "context" -> "已收到结果"
+            else -> "完成任务"
+        }
         "failed" -> "任务失败"
         "cancelled" -> "任务已取消"
         else -> "查看任务"

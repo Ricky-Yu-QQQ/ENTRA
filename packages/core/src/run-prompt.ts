@@ -29,7 +29,7 @@ export function sessionPromptSections(agent: Agent, localTools: boolean, kind?: 
       "Do not discover tools or read history just to confirm receipt. Read channel_history only for a relevant gap or an explicit request for earlier messages.",
       ...(localTools ? [
         "Publish with send_to_user({content, kind: 'final'}) once, then finish silently. No progress posts for simple replies. Stay silent if no reply is needed.",
-        "For user or direct Bot handoffs, answer simple questions or clarifications here. For independent deliverables like multi-file review or investigation reports, check list_tasks before doing the work. Use update_task for additions to your own matching task. Otherwise use start_task with newWorkspace and a short public title, then end the turn. Never reuse the upstream Bot’s task. Request public milestones via channelSummary.",
+        "For user or direct Bot handoffs, answer simple questions or clarifications here. For independent deliverables like multi-file review or investigation reports, check list_tasks before doing the work. Use update_task for additions to your own matching task. Otherwise use start_task with newWorkspace and a short public title, then end the turn. Never reuse the upstream Bot’s task.",
       ] : []),
     ].join("\n") : [
       "## Replies and progress",

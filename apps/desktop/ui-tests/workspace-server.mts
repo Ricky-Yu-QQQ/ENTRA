@@ -75,7 +75,7 @@ try {
           "History row " + String(i).padStart(2, "0"), new Date().toISOString());
       } finally { db.close(); }
     }
-    return { url, token: host.authToken, conversationId: response.json().conversation.id };
+    return { url, dataDir: join(root,String(index)), token: host.authToken, conversationId: response.json().conversation.id };
   }));
   await tailnet.target(endpoints[0].url.replace("127.0.0.1", macDns));
   process.on("message", (message) => {

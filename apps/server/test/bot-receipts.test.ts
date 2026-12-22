@@ -90,3 +90,36 @@ it("only exposes confirmed Dot reservations and silently expires abandoned ones"
     db.sqlite.close();
   }
 });
+
+it("exposes one stable scoped ID when the transport itself immediately returns pending",async()=>{
+  const db=new EntraDatabase();
+  try {
+    const receipts=new BotReceipts(db,"internal",async()=>true);
+    const scope={owner:randomUUID(),thread:randomUUID()};
+    const request=randomUUID(),bot=randomUUID(),deadline=Date.now()+botDeliveryTimeoutMs;
+    const send=()=>receipts.wait(scope,request,bot,deadline,Promise.resolve(delivery("pending")));
+    const result=await send();
+    expect(result).toHaveProperty("deliveryId");
+    expect(await send()).toMatchObject(result);
+    expect(receipts.get(scope,(result as Receipt).deliveryId).status).toBe("pending");
+  }finally{db.close()}
+});
+
+it("reconciles only the exact follow-up after restart, independently of parent success",()=>{
+  const db = new EntraDatabase();
+  try {
+    const scope={owner:randomUUID(),thread:randomUUID()}, parent=randomUUID(), actionId=randomUUID();
+    const host="a".repeat(64),target=host+"~bot";
+    db.sqlite.exec("PRAGMA foreign_keys=OFF");
+    const entry={targetHostId:host,targetAgentId:"bot",targetTaskId:"already-accepted",status:"COMPLETED",followUps:[{actionId,delivered:false}]};
+    db.sqlite.prepare("INSERT INTO workspace_outgoing VALUES(?,?,?,?,?)").run(parent,scope.thread,scope.owner,parent,JSON.stringify(entry));
+    const receipts=new BotReceipts(db,"internal",async()=>true);
+    const pending=receipts.pending(scope,actionId,target,Date.now()+60000);
+    receipts.tick();
+    expect(receipts.get(scope,pending.deliveryId).status).toBe("pending");
+    entry.followUps[0].delivered=true;
+    db.sqlite.prepare("UPDATE workspace_outgoing SET state=?").run(JSON.stringify(entry));
+    receipts.tick();
+    expect(receipts.get(scope,pending.deliveryId).status).toBe("delivered");
+  } finally { db.close(); }
+});

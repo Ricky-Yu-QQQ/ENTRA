@@ -62,7 +62,14 @@ export class BotReceipts {
     }
     return receipt(row);
   }
+  pending(scope: Scope, request: string, target: string, deadline: number) {
+    const row = this.db.sqlite.prepare(`SELECT * FROM bot_receipts WHERE kind=? AND owner=? AND thread=?
+      AND request=? AND target=? AND status='pending' AND deadline>? AND notify!=-2 LIMIT 1`)
+      .get(this.kind, scope.owner, scope.thread, request, target, Date.now()) as Row | undefined;
+    return row ? receipt(row) : this.open(scope, request, target, deadline);
+  }
   finish(id: string, status: DeliveryStatus) {
+    if (status === "pending") return;
     if (this.stopped || !this.db.sqlite.isOpen) return;
     this.db.sqlite
       .prepare(
@@ -78,8 +85,9 @@ export class BotReceipts {
         timer = setTimeout(() => resolve(undefined), pendingAfterMs);
       }),
     ]).finally(() => clearTimeout(timer));
+    if (result?.status === "pending") return this.pending(scope, request, target, deadline);
     if (result) return result;
-    const pending = this.open(scope, request, target, deadline);
+    const pending = this.pending(scope, request, target, deadline);
     void work.then(
       (r) => this.finish(pending.deliveryId, r.status),
       () => this.finish(pending.deliveryId, "rejected"),
@@ -92,6 +100,30 @@ export class BotReceipts {
       sql = this.db.sqlite;
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND notify=-2 AND deadline<=?").run(this.kind, now);
     sql.prepare("UPDATE bot_receipts SET status='timeout' WHERE kind=? AND status='pending' AND deadline<=?").run(this.kind, now);
+    // A restart loses the waiting Promise, but the authenticated outbox
+    // retains the assignment. Never complete a receipt for another scope.
+    if (this.kind === "internal") {
+      sql.prepare(`UPDATE bot_receipts AS r SET status=CASE
+          WHEN json_extract(w.state,'$.status')='CANCELLED' THEN 'cancelled'
+          WHEN json_extract(w.state,'$.targetTaskId') IS NOT NULL THEN 'delivered'
+          WHEN json_extract(w.state,'$.errorMessage') IN ('offline','timeout') THEN json_extract(w.state,'$.errorMessage')
+          ELSE 'rejected' END
+        FROM workspace_outgoing w
+        WHERE r.kind='internal' AND r.status='pending' AND r.notify!=-2 AND r.request=w.id
+          AND r.thread=w.conversation_id AND r.owner=w.agent_id
+          AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
+          AND (json_extract(w.state,'$.targetTaskId') IS NOT NULL OR json_extract(w.state,'$.status') IN ('CANCELLED','FAILED'))`).run();
+      sql.prepare(`UPDATE bot_receipts AS r SET status=CASE
+          WHEN json_extract(f.value,'$.delivered')=1 THEN 'delivered'
+          WHEN json_extract(f.value,'$.failure') IN ('offline','timeout','rejected') THEN json_extract(f.value,'$.failure')
+          ELSE 'cancelled' END
+        FROM workspace_outgoing w, json_each(w.state,'$.followUps') f
+        WHERE r.kind='internal' AND r.status='pending' AND r.notify!=-2
+          AND r.request=json_extract(f.value,'$.actionId') AND r.thread=w.conversation_id AND r.owner=w.agent_id
+          AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
+          AND (json_extract(f.value,'$.delivered')=1 OR json_extract(f.value,'$.failure') IN ('offline','timeout','rejected')
+            OR json_extract(w.state,'$.status')='CANCELLED')`).run();
+    }
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND deadline<?").run(this.kind, now - 86400000);
     const rows = sql
       .prepare(

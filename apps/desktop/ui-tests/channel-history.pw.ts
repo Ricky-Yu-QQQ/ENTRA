@@ -595,14 +595,14 @@ test("shows only the member and task reference for a channel workspace", async (
   await page.goto("/#"+path);
   await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[agent.id]});
   const tasks=page.locator(".group-task");
-  for (const action of ["派发任务","补充任务要求","完成任务"]) {
+  for (const action of ["派发任务","补充任务要求","已交付"]) {
     const row=tasks.filter({hasText:action}).first();
     await expect(row).toContainText("整理发布说明",{timeout:12000});
     await expect(row.locator(".member-name")).toHaveText("发布助手");
     await expect(row.locator(".avatar")).toHaveCount(1);
   }
   await page.reload();
-  await expect(tasks.filter({hasText:"完成任务"})).toHaveCount(1);
+  await expect(tasks.filter({hasText:"已交付"})).toHaveCount(1);
   await expect(tasks).toHaveCount(3);
   const assigned=tasks.filter({hasText:"派发任务"});
   await expect(assigned).toHaveCount(1);
@@ -849,33 +849,23 @@ test("checks mention deletion geometry", async ({page, request}, info) => {
   }
 });
 
-test("keeps ordered public task states without disclosing summaries or enabling foreign navigation",async({page,request})=>{
+test("keeps ordered public task states across reload and keyboard navigation",async({page,request})=>{
  const post=async(path:string,data:object)=>(await request.post("/api/"+path,{data})).json();
  const ids:string[]=[];
  for(const name of ["检测","校对"])ids.push((await post("agents",{name,providerId:"codex-app-server"})).agent.id);
  const {channel}=await post("channels",{title:"历史任务",memberIds:ids});
  const path="channels/"+channel.id;
- await post(path+"/messages",{content:"Fixture reply: ok",targetAgentIds:[ids[0]]});
- const title="历史任务".repeat(30);
- const taskId=crypto.randomUUID();
- await page.route("**/api/"+path,async route=>{
- const response=await route.fetch(),json=await response.json();
- json.taskActivities=["WAITING_EXTERNAL","FOR_REVIEW","COMPLETED"].map((taskStatus,i)=>({
- id:crypto.randomUUID(),createdAt:json.messages[0].createdAt,agentId:i===2?"unknown":ids[i],taskId,taskTitle:title,taskStatus,
- workspaceActivity:i===2?"completed":"progress",channelSummary:i?"private marker":undefined
- }));
- await route.fulfill({response,json});
- });
  await page.setViewportSize({width:760,height:800});
  await page.goto("/#"+path);
+ await post(path+"/messages",{content:"Fixture channel workspace",targetAgentIds:[ids[0]]});
  const rows=page.locator(".group-task");
- await expect(rows).toHaveCount(3);
- await expect(rows).toHaveText([/等待外部处理/,/待验收/,/已交付/]);
- await expect(rows.last().locator("button")).toBeDisabled();
- await expect(rows.first().locator("button")).toHaveAttribute("title",title);
+ await expect(rows).toHaveCount(3,{timeout:15000});
+ const {taskActivities}=await (await request.get("/api/"+path)).json();
+ expect(JSON.stringify(taskActivities)).not.toMatch(/private brief|Private workspace result/);
+ await expect(rows).toHaveText([/派发任务/,/补充任务要求/,/已交付/]);
  await expect(page.locator(".group-task-summary")).toHaveCount(0);
  await page.reload();
  await expect(rows).toHaveCount(3);
  await rows.first().locator("button").press("Enter");
- await expect(page).toHaveURL(new RegExp("#tasks/"+taskId+"$"));
+ await expect(page).toHaveURL(new RegExp("#chat/"+taskActivities[0].workspaceId+"$"));
 });

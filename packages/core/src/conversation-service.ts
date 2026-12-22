@@ -1,3 +1,4 @@
+import type { ReviewSelection } from "./local-review.js";
 import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -65,7 +66,7 @@ export interface RunMcpContext {
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
-  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm"): {messageId:string};
+  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm", reviews?:ReviewSelection[]): {messageId:string};
   publishChannel?(id:string,content:string): {messageId:string};
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
@@ -89,6 +90,7 @@ export interface ExecutionCoordinatorOptions {
   assistantMessaging?: AssistantMessaging;
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
+  checkNativeAction?: (run: TaskRun) => void;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
   permissionMode?: (id: string) => SessionConfig["permissionMode"];
   runtimeConnectorsAsk?: (providerId: string) => boolean;
@@ -1274,7 +1276,7 @@ export class ExecutionCoordinator {
       const sameAccess = baseline?.access_key === accessKey;
       const thread = this.database.getThread(conversation.id);
       const initialBranch = !baseline && !!thread?.branchMessageId;
-      const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      const historyAfterSeq = sameAccess ? baseline.history_after_seq : !baseline ? 0 : this.latestPriorMessageSeq(run);
       execution.privateReview = !!this.database.sqlite.prepare(
         "SELECT 1 FROM workspace_inbox WHERE wake_id=? AND json_extract(result,'$.peerTask') IS NOT NULL"
       ).get(run.taskId);
@@ -1349,6 +1351,13 @@ export class ExecutionCoordinator {
         ));
       const config: SessionConfig = {
         deferSteer,
+        beforeNativeAction: () => {
+          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+          try {
+            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
+            return true;
+          } catch { return false; }
+        },
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
         permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
@@ -1359,7 +1368,7 @@ export class ExecutionCoordinator {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
-          publishUser: (content,kind,to)=>this.publishUser(execution,content,kind,to),
+          publishUser: (content,kind,to,reviews)=>this.publishUser(execution,content,kind,to,reviews),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!workspaceInbox?.request && (!execution.assistantRequest ||
@@ -1483,7 +1492,7 @@ export class ExecutionCoordinator {
       execution.recall = memories;
       execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
       const text = resumed || forked || (baseline && !sameAccess) ? prompt.userInput
-        : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || initialBranch, inbox?.deliveredReplyIds,
+        : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || !baseline, inbox?.deliveredReplyIds,
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
@@ -1553,14 +1562,24 @@ export class ExecutionCoordinator {
     }
   }
 
-  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm") {
+  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm", reviews?: ReviewSelection[]) {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
     if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
+    const notice = reviews?.length ? this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId) : undefined;
+    if (reviews?.length && (!notice || kind !== "final" || to || !this.database.unified))
+      throw new ServiceError(409,"Review requires the original local final delivery");
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
-      const message = tools.post(content);
+      const message = this.journal.commit(append=>{
+        const sent=tools.post(content,kind==="final");
+        if(notice) this.options.assistantMessaging!.recordReport(notice.id,{
+          ...sent,role:"assistant",conversationId:run.conversationId,replyToMessageId:notice.id,
+          traceSteps:[],a2uiSurfaces:[],
+        },append,execution.inboxReplyIds,reviews);
+        return sent;
+      });
       if (kind === "final" && execution.handle && execution.provider.prepareNextTurn &&
           this.database.sqlite.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state='queued' LIMIT 1")
             .get(run.conversationId)) {
@@ -1572,14 +1591,18 @@ export class ExecutionCoordinator {
     const target = to ? this.database.defaultConversation(run.agentId) : this.database.getConversation(run.conversationId);
     if (!target || target.agentId !== run.agentId || this.database.getThread(target.id)?.archivedAt)
       throw new ServiceError(403,"No authorized destination");
-    const key=JSON.stringify([target.id,kind,content]);
+    const key=JSON.stringify([target.id,kind,content,reviews]);
     const prior=execution.sent?.get(key);
     if (prior) return {messageId:prior};
     if (!to && execution.formal?.final) throw new ServiceError(409,"Final result already sent");
     const now = new Date().toISOString();
+    // A review may certify a complete streamed item. Preserve its stable id
+    // and position even when a steering reply has already started.
+    const streamed = notice && [...execution.replies.values()].find(reply => reply.chunks.join("") === content);
     const message = this.journal.commit(append=>{
-      const message=this.database.upsertMessage({id:randomUUID(),conversationId:target.id,runId:to?null:run.id,
-        role:"assistant",content,createdAt:now});
+      const message=this.database.upsertMessage({id:streamed?.messageId ?? randomUUID(),conversationId:target.id,runId:to?null:run.id,
+        role:"assistant",content,createdAt:streamed?.position.createdAt ?? now,replyToMessageId:notice?.id});
+      if (notice) this.options.assistantMessaging!.recordReport(notice.id,message,append,execution.inboxReplyIds,reviews);
       append({id:randomUUID(),type:"message_added",conversationId:target.id,createdAt:now,payload:{message}});
       return message;
     });
@@ -1600,7 +1623,7 @@ export class ExecutionCoordinator {
     if (execution.privateReview && ["message_delta","a2ui_surface","a2ui_surface_deleted","tool_call","tool_update","plan_updated"].includes(event.type)) return;
     switch (event.type) {
       case "run_finished":
-        if (!execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+        if (!["side","task"].includes(this.database.getThread(execution.run.conversationId)?.kind ?? "") && !execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
             this.database.hasUserPrompt(run) && !this.database.sqlite.prepare(`SELECT 1 FROM task_plans WHERE origin_run_id=?
               UNION ALL SELECT 1 FROM background_waits WHERE run_id=?
               UNION ALL SELECT 1 FROM assistant_messages WHERE sender_run_id=? AND expects_reply=1`).get(run.id,run.id,run.id) &&
@@ -1639,8 +1662,7 @@ export class ExecutionCoordinator {
       }
       case "message_delta": {
         if (!event.delta) return;
-        if (event.phase === "commentary" || execution.explicitChannel || execution.formal?.final ||
-            (execution.formal && event.phase !== "final_answer")) {
+        if (event.phase === "commentary" || execution.explicitChannel || execution.formal?.final) {
           execution.hasCommentary=true;
           const id="commentary:"+ (event.itemId ?? execution.formal?.id ?? "text");
           const buffer = execution.commentary ??= new Map();
@@ -1829,7 +1851,9 @@ export class ExecutionCoordinator {
     const execution = this.active.get(runId);
     if (!execution || execution.completion || execution.cancellation) return;
     execution.mcp?.revoke();
+    const session = execution.handle?.id;
     this.complete(execution, {type:"run_finished",stopReason:"handed_off"});
+    if (session) void execution.provider.cancel(session).catch(() => undefined);
   }
 
   private complete(execution: Execution, outcome: TerminalOutcome): void {
@@ -1861,7 +1885,8 @@ export class ExecutionCoordinator {
     const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
       ({ ...reply, content: chunks.join("") }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const last = replies.pop();
+    const certified = execution.formal?.final && replies.some(r => r.messageId === execution.formal?.id);
+    const last = execution.formal?.final && !certified ? undefined : replies.pop();
     const delivered = execution.formal && !last ? this.database.getMessage(execution.formal.id) : undefined;
     const finalContent = delivered?.content ?? last?.content ?? "";
     const replyPosition = last?.position;

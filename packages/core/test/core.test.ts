@@ -589,6 +589,26 @@ describe("ConversationService", () => {
     expect(conversations.listMessages(conversation.id).map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
+  it("retains pre-baseline message IDs and attachment-only evidence across two cold starts", async () => {
+    const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
+    const conversation = conversations.createConversation(agents.listAgents()[0].id, "Imported");
+    const prompt = vi.spyOn(driver, "prompt");
+    const now = new Date().toISOString();
+    const file = { id: "file-a", name: "release.txt", path: "file-a/content", sizeBytes: 3,
+      mimeType: "text/plain", kind: "file" as const, createdAt: now };
+    for (const [id, content] of [["choice","Use option two"],["evidence",""]])
+      db.upsertMessage({ id, conversationId: conversation.id, createdAt: now, role: "user", content,
+        artifacts: content ? [] : [file] });
+    for (const text of ["Continue", "Continue again"]) {
+      vi.spyOn(driver, "resume").mockRejectedValueOnce(new Error("Expired session"));
+      const { runId } = conversations.startPromptRun(conversation.id, text);
+      await waitForEvent(journal, runId, "run_finished");
+      const recovered = recoveredHistory(prompt.mock.lastCall![1].text);
+      expect(recovered.recent).toContainEqual(expect.objectContaining({ messageId: "choice", excerpt: "Use option two" }));
+      expect(recovered.recent).toContainEqual(expect.objectContaining({ messageId: "evidence", excerpt: expect.stringContaining("release.txt") }));
+    }
+  });
+
   it("recovers an older acceptance decision by source ID and respects the new history floor", async () => {
     const { agents, db, driver, journal, conversations } = await setupWithAgents({ worktrees: false });
     const agent = agents.listAgents()[0];
@@ -920,6 +940,37 @@ describe("ConversationService", () => {
     expect(conversations.listMessages(conversation.id)[1]).toEqual(terminal.payload.message);
     const next = conversations.startPromptRun(conversation.id, "Continue the review");
     expect((await waitForEvent(journal, next.runId, "run_finished")).seq).toBeGreaterThan(terminal.seq);
+  });
+
+  it.each([["opencode-acp","l1-home"],["codex-app-server","l3-docker"],["grok-acp","l3-docker"]] as const)(
+    "allows native permission prompts without a mounted MCP while fencing cancelled sessions (%s, %s)", async (kind,isolationMode) => {
+    const checkNativeAction = vi.fn(() => { throw Error("ack unavailable"); });
+    const mountMcp=vi.fn(()=>{throw Error("unexpected MCP mount");});
+    const { agents, db, driver, conversations } = await setupWithAgents({checkNativeAction,mountMcp});
+    const profile=db.getProvider(driver.id)!;
+    vi.spyOn(agents,"getAgentProvider").mockReturnValue({provider:driver,home:profile.isolatedHomeDir});
+    db.upsertProvider({...profile,kind,isolationMode,capabilities:{...profile.capabilities,supportsMcp:true}});
+    const create = driver.createSession.bind(driver);
+    const release = Promise.withResolvers<void>();
+    const open = vi.spyOn(driver, "createSession").mockImplementation(async config => {
+      await release.promise;
+      return create(config);
+    });
+    const chat = conversations.createConversation(agents.listAgents()[0].id, "No MCP");
+    conversations.startPromptRun(chat.id, "Review");
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      const config = open.mock.calls[0][0] as SessionConfig;
+      expect(mountMcp).not.toHaveBeenCalled();
+      expect(config.mcpServers?.length ?? 0).toBe(0);
+      expect.soft(config.beforeNativeAction?.()).toBe(true);
+      expect(checkNativeAction).not.toHaveBeenCalled();
+      const cancellation=conversations.cancelRun(chat.id);
+      expect(config.beforeNativeAction?.()).toBe(false);
+      release.resolve();
+      await cancellation;
+      expect(config.beforeNativeAction?.()).toBe(false);
+    } finally { release.resolve(); }
   });
 
   it("closes a session opened after cancellation without submitting the prompt", async () => {

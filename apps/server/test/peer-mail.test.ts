@@ -196,11 +196,13 @@ it.each(["bot_note", "bot_reply"] as const)("replays a lost %s acknowledgement w
     throw new ServiceError(504, "ack lost");
   });
   expect(await mail.queue(host, action, prompt, { id: prompt })).toBe("pending");
+  db.sqlite.prepare("INSERT INTO bot_receipts VALUES(?,'internal','owner','thread',?,?,60000,'pending',0)").run("receipt",prompt,host+"~bot");
   db.close();
   mail = open();
   time = 5000;
   mail.tick();
   await vi.waitFor(() => expect(db.sqlite.prepare("SELECT state FROM mail_outbox").get()?.state).toBe("delivered"));
+  expect(db.sqlite.prepare("SELECT status FROM bot_receipts WHERE id='receipt'").get()?.status).toBe("delivered");
   expect(accepted.size).toBe(1);
   expect(await mail.queue(host, action, prompt, { id: prompt })).toBe("duplicate");
   expect(route).toHaveBeenCalledTimes(2);
@@ -367,4 +369,22 @@ it("does not confirm an old channel write across lost authorization", async () =
   mail.tick();
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
   expect(relay.mock.calls[1]).toEqual(relay.mock.calls[0]);
+});
+
+it("makes explicit revocation terminal even if a transport later returns success",async()=>{
+  const mail=open();
+  const reply=Promise.withResolvers<boolean>();
+  route.mockReturnValueOnce(reply.promise);
+  const pending=mail.queue(host,"bot_reply",prompt,{id:prompt});
+  Object.assign(node,{revokedConnectorHosts:()=>new Set([host])});
+  try {
+    active=false;
+    reply.resolve(true);
+    expect(await pending).toBe("rejected");
+    expect(mail.outbox()[0].state).toBe("rejected");
+    active=true;
+    time=10000;
+    mail.tick();
+    expect(route).toHaveBeenCalledTimes(1);
+  } finally { Reflect.deleteProperty(node,"revokedConnectorHosts"); }
 });

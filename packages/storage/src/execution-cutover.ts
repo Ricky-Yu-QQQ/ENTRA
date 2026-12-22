@@ -100,14 +100,6 @@ export function installExecutionStorage(db: DatabaseSync) {
       AND EXISTS(SELECT 1 FROM parent_requests WHERE run_id=NEW.id) BEGIN
       UPDATE runs SET end_reason='handed_off' WHERE id=NEW.id;
     END;
-    CREATE TRIGGER recover_turn INSTEAD OF UPDATE OF status ON tasks BEGIN
-      UPDATE turns SET state=NEW.status,finished_at=NEW.updated_at WHERE id='turn:'||OLD.id;
-      UPDATE turn_metadata SET error_message=NEW.error_message,updated_at=NEW.updated_at WHERE id=OLD.id;
-    END;
-    CREATE TRIGGER recover_run INSTEAD OF UPDATE OF status ON task_runs BEGIN
-      UPDATE runs SET state=NEW.status,finished_at=NEW.finished_at WHERE id=OLD.id;
-    END;
-
     CREATE TRIGGER verify_message_scope BEFORE INSERT ON execution_messages
     WHEN NOT EXISTS (
       SELECT 1 FROM messages m JOIN runs r ON r.id=NEW.run_id
@@ -210,6 +202,7 @@ export function writeTurn(db: DatabaseSync, t: Task, origin: Turn["source"]) {
       title=excluded.title,description=excluded.description,
       revision=revision+(excluded.description!=description),
       status=CASE WHEN excluded.status='COMPLETED' AND (business_tasks.status='FOR_REVIEW' OR
+        EXISTS(SELECT 1 FROM task_plans WHERE task_id=business_tasks.id) OR
         EXISTS(SELECT 1 FROM parent_requests p WHERE p.task_id=business_tasks.id AND p.revision=business_tasks.revision))
         THEN business_tasks.status ELSE excluded.status END`,
     ).run(
@@ -319,4 +312,38 @@ export function writeRun(db: DatabaseSync, r: TaskRun) {
     r.startedAt,
     waiting ? r.status : null,
   );
+}
+
+// Existing v41 databases have the chat-message trigger, but an assistant
+// addition can be acknowledged without inserting a new user message.
+export function ensureExecutionRules(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS peer_review_events(delivery_id TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS enqueue_peer_review AFTER UPDATE OF state ON deliveries
+    WHEN NEW.state='closed' AND OLD.state='accepted' AND NEW.id LIKE 'peer:%' BEGIN
+      INSERT OR IGNORE INTO peer_review_events VALUES(NEW.id);
+    END;
+    DROP TRIGGER IF EXISTS recover_turn;
+    DROP TRIGGER IF EXISTS recover_run;
+    CREATE TRIGGER IF NOT EXISTS confirm_assistant_steer AFTER UPDATE OF steered_run_id ON assistant_messages
+    WHEN NEW.steered_run_id IS NOT NULL AND OLD.steered_run_id IS NULL AND NEW.route='task'
+    AND EXISTS (SELECT 1 FROM task_turns WHERE task_id=NEW.target_task_id AND turn_id='turn:'||NEW.task_id AND role='supplement')
+    BEGIN
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM runs r JOIN turns t ON t.id=r.turn_id JOIN turns q ON q.id='turn:'||NEW.task_id
+        WHERE r.id=NEW.steered_run_id AND t.conversation_id=q.conversation_id AND t.agent_id=q.agent_id
+          AND q.agent_id=NEW.recipient_agent_id AND t.id!=q.id
+      ) THEN RAISE(ABORT,'Steer outside assigned workspace') END;
+      UPDATE task_turns SET turn_id=(SELECT turn_id FROM runs WHERE id=NEW.steered_run_id)
+        WHERE task_id=NEW.target_task_id AND turn_id='turn:'||NEW.task_id AND role='supplement';
+      UPDATE parent_requests SET resumed=(SELECT turn_id FROM runs WHERE id=NEW.steered_run_id)
+        WHERE task_id=NEW.target_task_id AND resumed='turn:'||NEW.task_id;
+    END;`);
+}
+
+export function verifyExecutionSchema(db: DatabaseSync) {
+  const count=db.prepare(`SELECT count(*) n FROM sqlite_schema
+    WHERE (type='view' AND name IN ('tasks','task_runs'))
+       OR (type='table' AND name IN ('turns','runs','turn_metadata','run_metadata','task_turns',
+          'business_tasks','task_dependencies','turn_inputs','work_results','review_inbox','delivery_items','deliveries'))`).get()?.n;
+  if (count !== 14) throw Error("Incomplete execution schema");
 }

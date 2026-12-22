@@ -28,7 +28,7 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, RemoteHostConnectionError, api, apiAt, followJournal, notifyBackground, requestId, type Cursor } from "./api";
+import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { read, save, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
@@ -1200,6 +1200,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         save(originalKey, null);
       }
       if (pending()?.stopped) return;
+      const protocol = await submissionProtocol(parseWorkspaceItemId(target)?.hostId);
+      if (pending()?.stopped || disposed) return;
       setPending((entry) => entry && { ...entry, dispatched: true });
       // Dot persists the message before its webhook acknowledges delivery.
       // Clear only once so a second identical draft survives the late response.
@@ -1207,7 +1209,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         batch(clearSubmitted);
         clearedEarly = true;
       }
-      const accepted = await api<{ runId?: string; requestId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
+      const accepted = await api<{ runId?: string; requestId?: string; taskId?: string; turnId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
         content: text, ...reference, runId: initial.runId, allowFollowUp: true, followUpMode, ...(encoded.length ? { attachments: encoded } : {}),
       });
       const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
@@ -1215,6 +1217,13 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         // An older daemon can accept the text while ignoring the attachment fields.
         await Promise.all([refresh(), history()]);
         throw Error(t("主机未确认附件，草稿已保留。", "The host did not confirm the attachments. Your draft was kept."));
+      }
+      const dot = author.providerId === "external-dot-mcp";
+      const binding = dot ? accepted?.message?.id : protocol === 2 ? accepted?.turnId : accepted?.taskId;
+      if (protocol && (acceptedId !== initial.runId || !binding ||
+          (dot && (parseWorkspaceItemId(binding)?.id ?? binding) !== initial.runId))) {
+        await Promise.all([refresh(), history()]).catch(report);
+        throw Error(t("主机回执与请求不匹配，请核对聊天记录后再发送。", "The host receipt does not match. Check the conversation before resending."));
       }
       if (parseWorkspaceItemId(target) && acceptedId === initial.runId && !disposed) {
         const ack = performance.now();

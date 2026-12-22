@@ -1096,27 +1096,29 @@ class HttpEntraApiClient
     }
   }
 
-  Future<bool> _executionProtocol() async {
+  Future<int>? _protocol;
+  Future<int> _executionProtocol() => _protocol ??= _probeProtocol(_authGeneration);
+
+  Future<int> _probeProtocol(int generation) async {
     try {
-      final response = await _send(
-        _uri(['api', 'execution', 'capabilities']),
-        followRedirects: false,
-      );
-      final caps = _decode(response);
-      if (caps is! Map ||
-          caps['version'] != 2 ||
-          caps['turns'] != true ||
-          caps['completeResults'] != true ||
-          caps['messageUnits'] is! int ||
-          caps['messageUnits'] < 8000) {
-        throw const EntraApiException(
-          'Incompatible execution protocol.',
-          statusCode: 426,
-        );
+      for (final native in [true, false]) {
+        _checkIdentity(generation);
+        try {
+          final caps = _decode(await _send(_uri(['api', native ? 'runtime' : 'execution', 'capabilities']), followRedirects:false));
+          _checkIdentity(generation);
+          if (caps is! Map || caps['messageUnits'] is! int || caps['messageUnits'] < 8000 ||
+              (native ? caps['schemaVersion'] != 41 || caps['privateSubmission'] != true :
+               caps['version'] != 2 || caps['turns'] != true || caps['completeResults'] != true)) {
+            throw const EntraApiException('Incompatible execution protocol.', statusCode:426);
+          }
+          return native ? 41 : 2;
+        } on EntraApiException catch (error) {
+          if (error.statusCode != 404 || (!native && _negotiated)) rethrow;
+        }
       }
-      return true;
-    } on EntraApiException catch (error) {
-      if (!_negotiated && error.statusCode == 404) return false;
+      return 0;
+    } catch (_) {
+      if (_authGeneration == generation) _protocol = null;
       rethrow;
     }
   }
@@ -1139,7 +1141,8 @@ class HttpEntraApiClient
   @override
   Future<void> prompt(String conversationId, String content) async {
     final generation = _authGeneration;
-    final execution = await _executionProtocol();
+    final protocol = await _executionProtocol();
+    final execution = protocol != 0;
     _checkIdentity(generation);
     if (execution) _negotiated = true;
     final id = _newRequestId();
@@ -1149,17 +1152,27 @@ class HttpEntraApiClient
     final response = await _send(
       _uri(['api', 'conversations', conversationId, 'prompt']),
       body: {'content': content, if (execution) 'runId': id},
-      execution: execution,
+      execution: protocol == 2,
       followRedirects: false,
     );
     _checkIdentity(generation);
     if (!execution) return;
     final receipt = _decode(response);
+    if (response.statusCode == 202 &&
+        protocol == 41 &&
+        receipt is Map &&
+        receipt['requestId'] == id &&
+        receipt['message'] is Map &&
+        receipt['message']['id'] == id) {
+      return; // External Dot message, no local run.
+    }
+    final key = protocol == 41 ? 'runId' : 'requestId';
+    final task = protocol == 41 ? 'taskId' : 'turnId';
     if (response.statusCode != 202 ||
         receipt is! Map ||
-        receipt['requestId'] != id ||
-        receipt['turnId'] is! String ||
-        !_uuid.hasMatch(receipt['turnId'])) {
+        receipt[key] != id ||
+        receipt[task] is! String ||
+        !_uuid.hasMatch(receipt[task])) {
       throw const EntraApiException(
         'Delivery unconfirmed. Refresh the conversation before resending.',
       );
@@ -1208,7 +1221,8 @@ class HttpEntraApiClient
   Future<void> cancel(String conversationId) async {
     final generation = _authGeneration;
     final id = _submitted[conversationId];
-    final execution = await _executionProtocol();
+    final protocol = await _executionProtocol();
+    final execution = protocol != 0;
     _checkIdentity(generation);
     if (execution && (id == null || _submitted[conversationId] != id)) {
       throw const EntraApiException('No confirmed request to cancel.');
@@ -1216,7 +1230,7 @@ class HttpEntraApiClient
     final response = await _send(
       _uri(['api', 'conversations', conversationId, 'cancel']),
       body: {if (execution) 'runId': id},
-      execution: execution,
+      execution: protocol == 2,
       followRedirects: false,
     );
     _checkIdentity(generation);
@@ -1383,7 +1397,7 @@ class HttpEntraApiClient
   @override
   Future<void> revokeDevice(String id) async {
     final generation = _authGeneration;
-    final execution = id == 'current' && await _executionProtocol();
+    final execution = id == 'current' && await _executionProtocol() == 2;
     _checkIdentity(generation);
     await _send(
       _uri(['api', 'devices', id]),
@@ -1453,6 +1467,7 @@ class HttpEntraApiClient
         : TailnetTlsTransport(tlsProxyPort);
     _disconnect();
     _authGeneration++;
+    _protocol = null;
     _negotiated = false;
     _submitted.clear();
     _latestSubmission.clear();

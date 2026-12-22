@@ -114,18 +114,18 @@ export class TaskEngine {
         this.database.getTask(reply.id)) return;
     const link = reply.assistantInteraction;
     const db = this.database.sqlite;
-    const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer FROM workspace_inbox WHERE message_id=?").get(reply.id);
+    const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer,json_extract(result,'$.direct') direct FROM workspace_inbox WHERE message_id=?").get(reply.id);
     const wait = link && !link.taskNeedsUserInput && link.workspaceActivity !== "progress" &&
       db.prepare(`SELECT w.id,json_extract(w.spec,'$.onComplete') AS mode FROM background_waits w
-        WHERE conversation_id=? AND state='waiting' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
+        WHERE conversation_id=? AND state='waiting' AND json_extract(w.spec,'$.condition') IS NOT 'success' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
           SELECT 1 FROM json_each(w.spec,'$.taskIds') WHERE value IN (?,?,?)
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
     if (wait && !report) return;
-    if (report && !report.peer) {
+    if (report && !report.peer && !report.direct) {
       // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
       const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
-        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
+        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL AND json_extract(w.result,'$.direct') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
       const wake = wait && wait.mode === "resume" ? wait.id : queued?.wake_id;
       if (wake) {
         db.prepare("UPDATE workspace_inbox SET wake_id=? WHERE message_id=?").run(wake, reply.id);
@@ -158,7 +158,7 @@ export class TaskEngine {
   listTasks({ status, ...filter }: TaskFilter = {}, view: "tracked" | "executions" = "tracked"): Task[] {
     if (view === "executions") return this.database.listTasks({ ...filter, status }).filter(({ id }) => !this.database.isInternalTask(id));
     return this.database.listTasks({ ...filter, source: "task" }).filter((task) => this.isTrackedTask(task)).map((task) => this.trackedTask(task, true))
-      .filter((task) => status === undefined || task.status === status)
+      .filter((task) => status === undefined || (!task.reviewPending && task.status === status))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
   }
 
@@ -218,7 +218,7 @@ export class TaskEngine {
       "SELECT status FROM business_tasks WHERE id=?").get(task.id)?.status : undefined;
     const external = business === "WAITING_EXTERNAL";
     const reviewPending = business === "FOR_REVIEW" && focus.status === "COMPLETED";
-    const status = taskWaitingForWorkspaceInput(this.database, focus)
+    const status = business === "CANCELLED" ? "CANCELLED" : taskWaitingForWorkspaceInput(this.database, focus)
       ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
     if (!preview && !reviewPending && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
@@ -229,12 +229,37 @@ export class TaskEngine {
   }
 
   async cancelTrackedTask(id: string): Promise<Task> {
+    if (this.database.unified && this.taskSummary(id).reviewPending) {
+      return this.journal.commit(append => {
+        const sql = this.database.sqlite;
+        const revision = sql.prepare(`UPDATE business_tasks SET status='CANCELLED'
+          WHERE id=? AND status='FOR_REVIEW' RETURNING revision`).get(id)?.revision;
+        if (!revision) throw new ServiceError(409, "The review has changed");
+        sql.prepare("UPDATE review_inbox SET handled=1 WHERE task_id=? AND revision=?").run(id,revision);
+        sql.prepare(`UPDATE deliveries SET state='void' WHERE state='ready' AND id IN
+          (SELECT delivery_id FROM delivery_items WHERE task_id=? AND revision=?)`).run(id,revision);
+        const task = this.taskSummary(id);
+        append(taskUpdatedEvent(task));
+        return task;
+      });
+    }
     const pending = this.taskExecutions(id).filter(({ status }) => !terminal.has(status));
     if (!pending.length) {
       const focus = this.taskActionTarget(id);
       if (!taskWaitingForWorkspaceInput(this.database, focus)) return this.cancelTask(id);
-      this.journal.commit((append) =>
-        this.saveTask(append, { ...focus, status: "CANCELLED", updatedAt: new Date().toISOString() }));
+      this.journal.commit((append) => {
+        const updatedAt = new Date().toISOString();
+        if (this.database.unified) {
+          const sql = this.database.sqlite;
+          const wake = sql.prepare(`SELECT substr(p.parent_turn,6) id FROM parent_requests p
+            JOIN turns t ON t.id=p.parent_turn JOIN business_tasks b ON b.id=p.task_id AND b.revision=p.revision
+            WHERE p.task_id=? AND p.resumed IS NULL AND t.state='QUEUED'`).get(id);
+          const queued = wake && this.database.getTask(String(wake.id));
+          if (queued?.status === "QUEUED") this.saveTask(append,{...queued,status:"CANCELLED",updatedAt});
+          sql.prepare("UPDATE business_tasks SET status='CANCELLED' WHERE id=?").run(id);
+        }
+        this.saveTask(append, { ...focus, status: "CANCELLED", updatedAt });
+      });
       return this.taskSummary(id);
     }
     // Cancel queued work first so finishing the current execution cannot start another member.
@@ -434,7 +459,7 @@ export class TaskEngine {
   drainQueued(conversationId?: string): void {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
-    const queued = this.database.listTasks({ status: "QUEUED", ...(agentId ? { agentId } : { conversationId }) })
+    const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
@@ -469,7 +494,10 @@ export class TaskEngine {
     if (request?.dedupeKey.startsWith("background:") && this.database.sqlite.prepare(
       "SELECT 1 FROM background_waits WHERE id=? AND state='waiting'").get(task.id)) return true;
     if (request?.promptMessageId) return false;
-    return this.database.taskDependencies(request?.targetTaskId ?? task.id).some(id => this.taskSummary(id).status !== "COMPLETED");
+    return this.database.taskDependencies(request?.targetTaskId ?? task.id).some(id => {
+      const dependency = this.taskSummary(id);
+      return dependency.status !== "COMPLETED" || !!dependency.reviewPending;
+    });
   }
 
   private claim(append: AppendEvent, task: Task, resumed?: TaskRun): Task {
@@ -518,7 +546,7 @@ export class TaskEngine {
       // Both direct auto-start and queue draining come through here. A bot receipt can
       // also have source "chat", so only an actual queued user prompt gets priority.
       if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
-          this.database.listTasks({ conversationId: task.conversationId, status: "QUEUED" })
+          this.database.queuedTurns({conversationId:task.conversationId})
             .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {

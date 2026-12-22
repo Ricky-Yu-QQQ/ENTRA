@@ -36,71 +36,82 @@ const _search = ValueKey('workspace-conversation-search');
 const _send = ValueKey('workspace-send');
 
 void main() {
-  testWidgets('workspace completion opens the exact reply in a long chat', (
-    tester,
-  ) async {
-    final client = _LinkedWorkspaceClient();
-    final main = (await client.listConversations()).first;
-    final work = await client.createConversation(
-      agentId: main.agentId,
-      title: '安装包验收',
+  for (final (delivery, label) in const [
+    (null, '任务已完成'),
+    ('queued', '已收到结果'),
+    ('context', '已收到结果'),
+    ('reported', '已交付'),
+  ]) {
+    testWidgets(
+      'workspace completion opens the exact reply in a long chat ($delivery)',
+      (tester) async {
+        final client = _LinkedWorkspaceClient();
+        final main = (await client.listConversations()).first;
+        final work = await client.createConversation(
+          agentId: main.agentId,
+          title: '安装包验收',
+        );
+        const result = 'Checksum signed and verified.';
+        client.transcripts[main.id] = [
+          MessageModel.fromJson({
+            'id': 'task-result',
+            'conversationId': main.id,
+            'role': 'system',
+            'content': result,
+            'createdAt': '2026-12-01T09:01:00Z',
+            'assistantInteraction': {
+              'requestId': 'package-review',
+              'kind': 'reply',
+              'workspaceActivity': 'completed',
+              if (delivery != null) 'taskId': 'package',
+              'workspaceDelivery': ?delivery,
+              if (delivery == 'reported') 'reportMessageId': 'report',
+              'workspaceTitle': work.title,
+              'peerAgentId': main.agentId,
+              'peerName': '验收助手',
+              'peerConversationId': work.id,
+              'peerMessageId': 'review-reply-12',
+            },
+          }),
+        ];
+        client.transcripts[work.id] = [
+          for (var i = 0; i < 60; i++)
+            MessageModel(
+              id: 'review-reply-$i',
+              conversationId: work.id,
+              role: 'assistant',
+              content: i == 12 ? result : 'Workspace exchange $i',
+              createdAt: '2026-12-01T09:00:00Z',
+              artifacts: const [],
+              traceSteps: const [],
+              a2uiSurfaces: const [],
+            ),
+        ];
+        final controller = await _mount(
+          tester,
+          size: const Size(390, 844),
+          client: client,
+        );
+        await controller.selectConversation(main.id);
+        await tester.pumpAndSettle();
+        final status = find.widgetWithText(TextButton, label);
+        expect(
+          find.descendant(of: status, matching: find.byType(AgentAvatar)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: status, matching: find.text('验收助手')),
+          findsNothing,
+        );
+        expect(find.text(result), findsNothing);
+        expect(tester.getCenter(status).dx, closeTo(195, 1));
+        await _tap(tester, status);
+        expect(controller.activeConversationId, work.id);
+        expect(find.text(result).hitTestable(), findsOneWidget);
+        expect(find.text('Workspace exchange 59'), findsNothing);
+      },
     );
-    const result = 'Checksum signed and verified.';
-    client.transcripts[main.id] = [
-      MessageModel.fromJson({
-        'id': 'task-result',
-        'conversationId': main.id,
-        'role': 'system',
-        'content': result,
-        'createdAt': '2026-12-01T09:01:00Z',
-        'assistantInteraction': {
-          'requestId': 'package-review',
-          'kind': 'reply',
-          'workspaceActivity': 'completed',
-          'workspaceTitle': work.title,
-          'peerAgentId': main.agentId,
-          'peerName': '验收助手',
-          'peerConversationId': work.id,
-          'peerMessageId': 'review-reply-12',
-        },
-      }),
-    ];
-    client.transcripts[work.id] = [
-      for (var i = 0; i < 60; i++)
-        MessageModel(
-          id: 'review-reply-$i',
-          conversationId: work.id,
-          role: 'assistant',
-          content: i == 12 ? result : 'Workspace exchange $i',
-          createdAt: '2026-12-01T09:00:00Z',
-          artifacts: const [],
-          traceSteps: const [],
-          a2uiSurfaces: const [],
-        ),
-    ];
-    final controller = await _mount(
-      tester,
-      size: const Size(390, 844),
-      client: client,
-    );
-    await controller.selectConversation(main.id);
-    await tester.pumpAndSettle();
-    final status = find.widgetWithText(TextButton, '任务已完成');
-    expect(
-      find.descendant(of: status, matching: find.byType(AgentAvatar)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: status, matching: find.text('验收助手')),
-      findsNothing,
-    );
-    expect(find.text(result), findsNothing);
-    expect(tester.getCenter(status).dx, closeTo(195, 1));
-    await _tap(tester, status);
-    expect(controller.activeConversationId, work.id);
-    expect(find.text(result).hitTestable(), findsOneWidget);
-    expect(find.text('Workspace exchange 59'), findsNothing);
-  });
+  }
 
   testWidgets(
     'desktop chat shares one toolbar with the workspace and preserves the draft',

@@ -1,6 +1,6 @@
 import { t } from "./preferences";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
+import { acceptExecution, TaskEventSchema, type TaskEvent } from "@entra/contracts";
 import { addressWorkspaceData, isLocalWorkspaceHost, routedRequest } from "./workspace-address";
 
 export function requestId() {
@@ -76,6 +76,7 @@ export async function apiAt<T = unknown>(hostId: string, resource: string, metho
     return addressWorkspaceData(hostId, value);
   } catch (error) {
     if (error instanceof ApiError && error.status === 503 && remoteConnectionMessages.has(error.message)) {
+      protocols.delete(hostId);
       throw new RemoteHostConnectionError(error.status, error.code);
     }
     throw error;
@@ -175,6 +176,7 @@ export function followJournal(handlers: JournalHandlers, initial: Cursor = { las
     timer = setTimeout(open, Math.min(8000, 250 * 2 ** Math.min(attempts++, 5)));
   }
   function open() {
+    protocols.clear();
     if (native) {
       const id = ++subscription;
       const frames = new Channel<string>(frame);
@@ -198,4 +200,35 @@ export function followJournal(handlers: JournalHandlers, initial: Cursor = { las
     clearTimeout(timer);
     close?.();
   };
+}
+
+const protocols = new Map<string, Promise<0 | 2 | 41>>();
+export function submissionProtocol(host = "") {
+  const cached = protocols.get(host);
+  if (cached) return cached;
+  const probe = negotiate(host).catch(error => {
+    if (protocols.get(host) === probe) protocols.delete(host);
+    throw error;
+  });
+  protocols.set(host, probe);
+  return probe;
+}
+async function negotiate(host: string): Promise<0 | 2 | 41> {
+  const read = (path: string) => host ? apiAt(host,path) : api(path);
+  try {
+    const caps = await read("runtime/capabilities") as Record<string, unknown>;
+    if (caps?.schemaVersion !== 41 || caps.privateSubmission !== true ||
+        typeof caps.messageUnits !== "number" || caps.messageUnits < 8000)
+      throw Error(t("主机执行协议不兼容。", "Incompatible host execution protocol."));
+    return 41;
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) throw error;
+  }
+  try {
+    acceptExecution(await read("execution/capabilities"));
+    return 2;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return 0;
+    throw error;
+  }
 }

@@ -1,7 +1,7 @@
-import { installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
-import { backupExecutionSource } from "./execution-backup.js";
+import { verifyExecutionSchema, ensureExecutionRules, installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
+import { backupExecutionSource, withDatabaseCopy } from "./execution-backup.js";
 import type { LocalFileStore } from "./file-store.js";
-import { assertDrained, upgradeCopy } from "./execution-upgrade.js";
+import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -15,6 +15,15 @@ import { and, asc, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { runMigrations } from "./migrations.js";
 import * as schema from "./schema.js";
 import { TableStore } from "./table-store.js";
+
+// Exclude private rows before ordering so the previous visible reply remains
+// the unread cursor and the previous visible text remains the preview.
+const visibleMessageSource = `
+  (coalesce(run_id,'') NOT IN (SELECT value FROM excluded)
+    OR (role='system' AND json_extract(assistant_interaction,'$.kind')='received'
+      AND json_extract(assistant_interaction,'$.approvalId') IS NULL))
+  AND coalesce(json_extract(assistant_interaction,'$.traceRunId'),'') NOT IN (SELECT value FROM excluded)
+  AND coalesce(json_extract(assistant_interaction,'$.peerConversationId'),'') NOT IN (SELECT value FROM excluded)`;
 
 export type DeviceRecord = typeof schema.devices.$inferSelect;
 export type PairingSession = typeof schema.pairingSessions.$inferSelect;
@@ -131,19 +140,30 @@ export class EntraDatabase {
       const version = this.sqlite.prepare("PRAGMA user_version").get()?.user_version;
       this.unified = version === 41 || !!options?.files;
       if (version === 41) {
-        if (this.sqlite.prepare("SELECT count(*) n FROM sqlite_schema WHERE (type='view' AND name IN ('tasks','task_runs')) OR (type='table' AND name IN ('turns','runs','turn_metadata','run_metadata'))").get()?.n !== 6)
-          throw Error("Incomplete execution schema");
+        verifyExecutionSchema(this.sqlite);
         if (options?.execution) throw Error("Cannot reopen unified storage as an isolated copy");
       } else {
         if (!options?.files && version !== 40) runMigrations(this.sqlite);
         if (options?.files) {
           if (version === 40) throw Error("Unexpected isolated execution database");
           // Reject outstanding work before copying files. Recheck under the migration transaction.
-          if (version === 39) assertDrained(this.sqlite, true);
-          if (version !== 0) backupExecutionSource(this.sqlite, options.files);
+          if (version !== 0) {
+            withDatabaseCopy(this.sqlite, copy => upgradeCopy(copy, true, installExecutionStorage));
+            backupExecutionSource(this.sqlite, options.files);
+          }
           upgradeCopy(this.sqlite, true, installExecutionStorage);
         } else if (options?.execution) upgradeCopy(this.sqlite, true);
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
+      }
+      if (this.unified) ensureExecutionRules(this.sqlite);
+      if (version === 41 && this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='peer_in'").get()) {
+        this.transaction(() => {
+          const legacy = ["peer_tasks","peer_in","peer_out","work_origins","internal_receipts","execution_events","result_attachments"];
+          // Retain the complete group if a nonstandard installation ever populated it.
+          if (legacy.every(table => this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
+            && !this.sqlite.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()))
+            for (const table of legacy) this.sqlite.exec(`DROP TABLE ${table}`);
+        });
       }
     } catch (error) {
       this.sqlite.close();
@@ -218,13 +238,27 @@ export class EntraDatabase {
         UPDATE approvals SET status = 'rejected', resolution_note = ?, resolved_at = ?
         WHERE status = 'pending' AND run_id IN (SELECT id FROM task_runs WHERE status IN (${statuses}))
       `).run(reason, now, ...interruptedStatuses);
-      this.sqlite.prepare(`
-        UPDATE task_runs SET status = 'FAILED', finished_at = ? WHERE status IN (${statuses})
-      `).run(now, ...interruptedStatuses);
-      if (reconcileTasks) {
+      if (this.unified) {
+        this.sqlite.prepare(`UPDATE runs SET state='FAILED', finished_at=?
+          WHERE state IN ('RUNNING','WAITING','WAITING_APPROVAL')`).run(now);
+        if (reconcileTasks) {
+          this.sqlite.prepare(`UPDATE turn_metadata SET error_message=?, updated_at=?
+            WHERE 'turn:'||id IN (SELECT id FROM turns WHERE state IN ('RUNNING','WAITING','RETRYING'))`).run(reason,now);
+          this.sqlite.exec(`UPDATE business_tasks SET status='FAILED' WHERE status='IN_PROGRESS'
+            AND id IN (SELECT l.task_id FROM task_turns l JOIN turns t ON t.id=l.turn_id
+            WHERE t.state IN ('RUNNING','WAITING','RETRYING') AND l.revision=business_tasks.revision AND l.role IN ('execute','supplement'))`);
+          this.sqlite.prepare(`UPDATE turns SET state='FAILED',finished_at=?,lease_owner=NULL,lease_expires_at=NULL
+            WHERE state IN ('RUNNING','WAITING','RETRYING')`).run(now);
+        }
+      } else {
         this.sqlite.prepare(`
-          UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
-        `).run(reason, now, ...interruptedStatuses);
+          UPDATE task_runs SET status = 'FAILED', finished_at = ? WHERE status IN (${statuses})
+        `).run(now, ...interruptedStatuses);
+        if (reconcileTasks) {
+          this.sqlite.prepare(`
+            UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
+          `).run(reason, now, ...interruptedStatuses);
+        }
       }
       this.sqlite.prepare(`
         UPDATE agent_sessions SET status = 'invalid', updated_at = ? WHERE status = 'active'
@@ -366,33 +400,35 @@ export class EntraDatabase {
     return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
   }
 
-  latestAssistantReplies(): Record<string, number> {
+  latestAssistantReplies(hiddenSources: readonly string[] = []): Record<string, number> {
     const rows = this.sqlite.prepare(`
+      WITH excluded AS (SELECT value FROM json_each(?))
       SELECT id, (
-        SELECT seq FROM messages WHERE conversation_id = conversations.id AND (
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND (
           role = 'assistant' OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
         ORDER BY seq DESC LIMIT 1
       ) AS reply FROM conversations
-    `).all();
+    `).all(JSON.stringify(hiddenSources));
     return Object.fromEntries(rows.flatMap(({ id, reply }) =>
       typeof id === "string" && typeof reply === "number" ? [[id, reply]] : []));
   }
 
-  latestConversationPreviews(): Record<string, { seq: number; content: string; attachmentCount: number }> {
+  latestConversationPreviews(hiddenSources: readonly string[] = []): Record<string, { seq: number; content: string; attachmentCount: number }> {
     const rows = this.sqlite.prepare(`
+      WITH excluded AS (SELECT value FROM json_each(?))
       SELECT c.id, m.seq, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND assistant_interaction IS NULL AND (
+        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND assistant_interaction IS NULL AND (
           role IN ('user', 'assistant')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
         ORDER BY seq DESC LIMIT 1
       )
-    `).all() as { id: string; seq: number; content: string; attachmentCount: number }[];
+    `).all(JSON.stringify(hiddenSources)) as { id: string; seq: number; content: string; attachmentCount: number }[];
     return Object.fromEntries(rows.map(({ id, ...preview }) => [id, preview]));
   }
 
@@ -552,6 +588,8 @@ export class EntraDatabase {
   }
 
   taskDependencies(id: string): string[] {
+    if (this.unified) return this.sqlite.prepare("SELECT requires FROM task_dependencies WHERE task_id=? ORDER BY rowid")
+      .all(id).map(row => String(row.requires));
     const row = this.sqlite.prepare("SELECT depends_on FROM task_plans WHERE task_id = ?").get(id);
     return row ? JSON.parse(String(row.depends_on)) : [];
   }
@@ -909,6 +947,18 @@ export class EntraDatabase {
       ORDER BY ${tasks.createdAt}, ${tasks.id}
     `);
   }
+  queuedTurns({agentId, conversationId}: Pick<TaskFilter, "agentId" | "conversationId">): Task[] {
+    if (!this.unified) return this.listTasks({agentId,conversationId,status:"QUEUED"});
+    // Unassigned work acquires a thread when claimed. Once bound only turns can admit it.
+    const rows = this.sqlite.prepare(`SELECT m.id FROM turns t JOIN turn_metadata m ON t.id='turn:'||m.id
+        WHERE t.state='QUEUED' AND (:filterAgent IS NULL OR t.agent_id=:filterAgent) AND (:filterConversation IS NULL OR t.conversation_id=:filterConversation)
+      UNION ALL SELECT m.id FROM turn_metadata m WHERE pending_state='QUEUED'
+        AND (:filterAgent IS NULL OR m.agent_id=:filterAgent) AND (:filterConversation IS NULL OR m.conversation_id=:filterConversation)
+        AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||m.id)`)
+      .all({":filterAgent":agentId ?? null,":filterConversation":conversationId ?? null});
+    return rows.map(({id})=>this.getTask(String(id))!);
+  }
+
   listTasks({ agentId, conversationId, status, source }: TaskFilter = {}): Task[] {
     const { tasks } = schema;
     return this.tasks.list(and(
@@ -918,7 +968,22 @@ export class EntraDatabase {
       source === undefined ? undefined : eq(tasks.source, source),
     ), [desc(tasks.updatedAt), asc(tasks.id)]);
   }
-  deleteTask = (id: string): boolean => this.tasks.deleteById(id);
+  deleteTask = (id: string): boolean => {
+    if (!this.unified) return this.tasks.deleteById(id);
+    return this.transaction(() => {
+      // Never cascade away a conversation or delivery history.
+      const task = this.getTask(id);
+      if (!task || task.attemptCount || !["CREATED","CANCELLED"].includes(task.status)) return false;
+      const turn = "turn:" + id;
+      this.sqlite.prepare("DELETE FROM task_turns WHERE task_id=?").run(id);
+      this.sqlite.prepare("DELETE FROM requirements WHERE task_id=?").run(id);
+      this.sqlite.prepare("DELETE FROM business_tasks WHERE id=?").run(id);
+      this.sqlite.prepare("DELETE FROM turn_payloads WHERE turn_id=?").run(turn);
+      this.sqlite.prepare("DELETE FROM turn_inputs WHERE turn_id=?").run(turn);
+      this.sqlite.prepare("DELETE FROM turns WHERE id=?").run(turn);
+      return !!this.sqlite.prepare("DELETE FROM turn_metadata WHERE id=?").run(id).changes;
+    });
+  };
 
   upsertTaskRun = (value: typeof schema.taskRuns.$inferInsert): TaskRun => {
     if (!this.unified) return this.taskRuns.upsert(value);
@@ -934,7 +999,7 @@ export class EntraDatabase {
   listTaskRuns = (taskId: string): TaskRun[] => this.taskRuns.list(
     eq(schema.taskRuns.taskId, taskId), [asc(schema.taskRuns.attempt)],
   );
-  deleteTaskRun = (id: string): boolean => this.taskRuns.deleteById(id);
+  deleteTaskRun = (id: string): boolean => this.unified ? false : this.taskRuns.deleteById(id);
 
   upsertAgentSession = (value: AgentSession): AgentSession => this.agentSessions.upsert(value);
   getAgentSession = (id: string): AgentSession | undefined => this.agentSessions.get(id);

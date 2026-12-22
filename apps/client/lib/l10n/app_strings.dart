@@ -110,6 +110,8 @@ enum UiText {
   workspaceTaskUpdated('Task requirements added', '补充任务要求'),
   workspaceTaskProgress('Task progress received', '收到任务进度'),
   workspaceTaskCompleted('Task completed', '任务已完成'),
+  workspaceResultReceived('Result received', '已收到结果'),
+  workspaceResultDelivered('Delivered', '已交付'),
   workspaceTaskFailed('Task failed', '任务失败'),
   workspaceTaskCancelled('Task cancelled', '任务已取消'),
   workspaceTaskReply('Task reply', '任务回复'),
