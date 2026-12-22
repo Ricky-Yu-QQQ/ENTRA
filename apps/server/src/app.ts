@@ -1714,8 +1714,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return {
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
           ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
-          ...(query.replies === "1" ? { replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies()).filter(([id])=>!privacy.hidden(id))) } : {}),
-          ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews()).filter(([id])=>!privacy.hidden(id))) } : {}),
+          ...(query.replies === "1" ? { replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
+          ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
         };
       },
@@ -1829,7 +1829,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get<{ Params: { id: string }; Querystring: { compact?: string; replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", async ({ params, query }) => {
         const messages = conversations.listMessages(params.id).filter(m =>
-          !privacy.hidden(m.assistantInteraction?.peerConversationId) && !privacy.hidden(m.assistantInteraction?.traceRunId));
+          !privacy.hidden(m.runId) && !privacy.hidden(m.assistantInteraction?.peerConversationId) && !privacy.hidden(m.assistantInteraction?.traceRunId));
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
         const approvals = Array.from(ids).flatMap((id) => {
           const approval = database!.getApproval(id);
@@ -1838,8 +1838,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             ...approval, commandOrArgs: "", interaction: undefined,
           })];
         });
-        const parts = query.replyParts === "1" ? database!.listReplyParts(params.id) : {};
-        const positions = query.replyParts === "1" ? database!.listReplyPositions(params.id) : {};
+        const visibleIds = new Set(messages.map(m => m.id));
+        const visibleEntries = <T>(items: Record<string, T>) =>
+          Object.fromEntries(Object.entries(items).filter(([id]) => visibleIds.has(id)));
+        const parts = query.replyParts === "1" ? visibleEntries(database!.listReplyParts(params.id)) : {};
+        const positions = query.replyParts === "1" ? visibleEntries(database!.listReplyPositions(params.id)) : {};
         const page = query.limit === undefined ? undefined : parseBody(z.object({
           limit: z.coerce.number().int().min(1).max(30), before: z.string().uuid().optional(),
         }), query);

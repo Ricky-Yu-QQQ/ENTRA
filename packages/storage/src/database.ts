@@ -16,6 +16,13 @@ import { runMigrations } from "./migrations.js";
 import * as schema from "./schema.js";
 import { TableStore } from "./table-store.js";
 
+// Exclude private rows before ordering so the previous visible reply remains
+// the unread cursor and the previous visible text remains the preview.
+const visibleMessageSource = `
+  coalesce(run_id,'') NOT IN (SELECT value FROM excluded)
+  AND coalesce(json_extract(assistant_interaction,'$.traceRunId'),'') NOT IN (SELECT value FROM excluded)
+  AND coalesce(json_extract(assistant_interaction,'$.peerConversationId'),'') NOT IN (SELECT value FROM excluded)`;
+
 export type DeviceRecord = typeof schema.devices.$inferSelect;
 export type PairingSession = typeof schema.pairingSessions.$inferSelect;
 export type ExternalAction = typeof schema.externalActions.$inferSelect;
@@ -391,33 +398,35 @@ export class EntraDatabase {
     return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
   }
 
-  latestAssistantReplies(): Record<string, number> {
+  latestAssistantReplies(hiddenSources: readonly string[] = []): Record<string, number> {
     const rows = this.sqlite.prepare(`
+      WITH excluded AS (SELECT value FROM json_each(?))
       SELECT id, (
-        SELECT seq FROM messages WHERE conversation_id = conversations.id AND (
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND (
           role = 'assistant' OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
         ORDER BY seq DESC LIMIT 1
       ) AS reply FROM conversations
-    `).all();
+    `).all(JSON.stringify(hiddenSources));
     return Object.fromEntries(rows.flatMap(({ id, reply }) =>
       typeof id === "string" && typeof reply === "number" ? [[id, reply]] : []));
   }
 
-  latestConversationPreviews(): Record<string, { seq: number; content: string; attachmentCount: number }> {
+  latestConversationPreviews(hiddenSources: readonly string[] = []): Record<string, { seq: number; content: string; attachmentCount: number }> {
     const rows = this.sqlite.prepare(`
+      WITH excluded AS (SELECT value FROM json_each(?))
       SELECT c.id, m.seq, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND assistant_interaction IS NULL AND (
+        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND assistant_interaction IS NULL AND (
           role IN ('user', 'assistant')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
           AND (trim(content, char(9, 10, 13, 32)) <> '' OR json_array_length(artifacts) > 0)
         ORDER BY seq DESC LIMIT 1
       )
-    `).all() as { id: string; seq: number; content: string; attachmentCount: number }[];
+    `).all(JSON.stringify(hiddenSources)) as { id: string; seq: number; content: string; attachmentCount: number }[];
     return Object.fromEntries(rows.map(({ id, ...preview }) => [id, preview]));
   }
 

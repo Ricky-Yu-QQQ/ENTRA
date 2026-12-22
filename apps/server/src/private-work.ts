@@ -65,6 +65,10 @@ export function privateWork(database: () => EntraDatabase) {
     changes = next;
   }
   return {
+    hiddenMessageSources() {
+      current();
+      return [...runs, ...threads];
+    },
     hidden(id?: string | null) {
       if (!id) return false;
       current();
