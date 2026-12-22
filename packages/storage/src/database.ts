@@ -19,7 +19,9 @@ import { TableStore } from "./table-store.js";
 // Exclude private rows before ordering so the previous visible reply remains
 // the unread cursor and the previous visible text remains the preview.
 const visibleMessageSource = `
-  coalesce(run_id,'') NOT IN (SELECT value FROM excluded)
+  (coalesce(run_id,'') NOT IN (SELECT value FROM excluded)
+    OR (role='system' AND json_extract(assistant_interaction,'$.kind')='received'
+      AND json_extract(assistant_interaction,'$.approvalId') IS NULL))
   AND coalesce(json_extract(assistant_interaction,'$.traceRunId'),'') NOT IN (SELECT value FROM excluded)
   AND coalesce(json_extract(assistant_interaction,'$.peerConversationId'),'') NOT IN (SELECT value FROM excluded)`;
 

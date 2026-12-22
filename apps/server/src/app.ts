@@ -1828,8 +1828,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
     routes.get<{ Params: { id: string }; Querystring: { compact?: string; replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", async ({ params, query }) => {
-        const messages = conversations.listMessages(params.id).filter(m =>
-          !privacy.hidden(m.runId) && !privacy.hidden(m.assistantInteraction?.peerConversationId) && !privacy.hidden(m.assistantInteraction?.traceRunId));
+        const messages = conversations.listMessages(params.id).flatMap(m => {
+          const link = m.assistantInteraction;
+          if (privacy.hidden(link?.peerConversationId) || privacy.hidden(link?.traceRunId)) return [];
+          if (!privacy.hidden(m.runId)) return [m];
+          // savePrompt binds the original incoming card to the private execution.
+          // Keep its stable message ID, never the execution or its output.
+          if (m.role !== "system" || link?.kind !== "received" || link.approvalId) return [];
+          return [{ ...m, runId: null, traceSteps: [], traceMetrics: null, a2uiSurfaces: [] }];
+        });
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
         const approvals = Array.from(ids).flatMap((id) => {
           const approval = database!.getApproval(id);

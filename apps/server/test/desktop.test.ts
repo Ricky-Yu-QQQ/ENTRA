@@ -2697,6 +2697,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       expect.soft(privateReplies.some(m => m.seq === index.previews[id]?.seq)).toBe(false);
       expect.soft(privateReplies.some(m => m.seq === index.replySeqs[id])).toBe(false);
       expect(history.messages.some((m:Message) => m.id === received.id)).toBe(true);
+      expect(history.messages.some((m:Message) => m.runId === receiver || m.runId === reviewer)).toBe(false);
     } finally { evidence.close(); }
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
