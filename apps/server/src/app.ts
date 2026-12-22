@@ -1087,7 +1087,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return endpoint;
       },
     });
-    routes.get("/api/execution/capabilities", () => ({
+    routes.get("/api/runtime/capabilities", () => ({
       schemaVersion: 41, privateSubmission: true, messageUnits: 8000,
     }));
     routes.get("/health", () => ({ ok: true, status: "ok", version: serverPackage.version }));

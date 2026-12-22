@@ -25,10 +25,18 @@ async function submit() {
     redirect: "error" as const,
     signal: AbortSignal.timeout(10000),
   };
-  const caps = await fetch(base + "execution/capabilities", options);
+  const runtime = await fetch(base + "runtime/capabilities", options);
+  const native = runtime.status !== 404;
+  const caps = native
+    ? runtime
+    : await fetch(base + "execution/capabilities", options);
   if (!caps.ok) throw Error();
   const capabilities = await caps.json();
-  const native = z.object({schemaVersion:z.literal(41),privateSubmission:z.literal(true)}).safeParse(capabilities).success;
+  if (native)
+    z.object({
+      schemaVersion: z.literal(41),
+      privateSubmission: z.literal(true),
+    }).parse(capabilities);
   if (!native) acceptExecution(capabilities);
   const response = await fetch(
     base + "conversations/" + conversationId + "/prompt",
@@ -36,10 +44,17 @@ async function submit() {
   );
   if (response.status !== 202) throw Error();
   const body = await response.json();
-  const receipt = native ? z.object({runId:z.literal(runId),taskId:z.string().uuid()})
-    .transform(({taskId})=>({requestId:runId,turnId:"turn:"+taskId})).parse(body) : z
-    .object({ requestId: z.literal(runId), turnId: z.string().uuid() })
-    .parse(body);
+  const receipt = native
+    ? z
+        .object({ runId: z.literal(runId), taskId: z.string().uuid() })
+        .transform(({ taskId }) => ({
+          requestId: runId,
+          turnId: "turn:" + taskId,
+        }))
+        .parse(body)
+    : z
+        .object({ requestId: z.literal(runId), turnId: z.string().uuid() })
+        .parse(body);
   process.stdout.write(JSON.stringify(receipt) + "\n");
 }
 export function submitExecution() {

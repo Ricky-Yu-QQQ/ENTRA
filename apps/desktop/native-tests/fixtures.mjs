@@ -67,7 +67,7 @@ export function verifyNativeState(actual, port) {
 
 export async function verifyCandidateWindow(win, host) {
   if (process.env.ENTRA_NATIVE_EXECUTION_TESTS !== "1") return;
-  assert.equal((await host.api("execution/capabilities")).schemaVersion, 41);
+  assert.equal((await host.api("runtime/capabilities")).schemaVersion, 41);
   const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
   const actual = await waitFor("candidate entry loaded", () => win.evaluate(() => {
     const paths = [...document.querySelectorAll('script[src],link[rel="stylesheet"]')]

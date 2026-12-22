@@ -873,7 +873,7 @@ test("macOS sends through the normal daemon and reloads the saved reply", async 
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("candidate daemon", () => host.api("health"));
-  assert.equal((await host.api("execution/capabilities")).schemaVersion,41);
+  assert.equal((await host.api("runtime/capabilities")).schemaVersion,41);
   const {agent,conversation} = await host.api("agents",{body:{
     name:"Persistent Bot",providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN",
   }});

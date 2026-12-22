@@ -42,7 +42,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   });
   await waitFor(
     "candidate",
-    async () => (await host.api("execution/capabilities")).schemaVersion === 41,
+    async () => (await host.api("runtime/capabilities")).schemaVersion === 41,
   );
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());

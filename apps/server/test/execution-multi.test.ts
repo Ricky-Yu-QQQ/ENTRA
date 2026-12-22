@@ -477,7 +477,9 @@ it.each([false, true])(
             }
           }
           if (!execution) {
-            expect((await api("execution/capabilities",undefined,"wrong")).status).toBe(401);
+            // Existing Android and Flutter clients select the ordinary receipt on 404.
+            expect((await api("execution/capabilities")).status).toBe(404);
+            expect((await api("runtime/capabilities",undefined,"wrong")).status).toBe(401);
             const runId = crypto.randomUUID();
             const cli = spawnSync(process.execPath, ["--import","tsx","apps/server/src/index.ts","--execution-submit"], {
               input:JSON.stringify({port,conversationId:ids[1],token,runId,content:"Fixture reply: Confirmed"}),
