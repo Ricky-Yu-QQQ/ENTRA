@@ -156,11 +156,13 @@ export class BackgroundWaits {
       json_extract(assistant_interaction,'$.kind')='sent' AND json_extract(assistant_interaction,'$.requestId')=?`).get(run.conversationId, floor, id);
   }
 
-  private status(run: TaskRun, id: string, floor: number) {
+  private status(run: TaskRun, id: string, floor: number, requireDelivery = false) {
     const remote = this.peers.taskStatus(run, id, floor);
     if (remote) return remote.task.status;
     const [task] = this.db.listRequestedTasks(run, { historyAfterSeq: floor, taskId: id, limit: 1 });
-    return task && this.tasks.taskSummary(task.id).status;
+    if (!task) return;
+    const summary = this.tasks.taskSummary(task.id);
+    return requireDelivery && summary.reviewPending ? "FOR_REVIEW" : summary.status;
   }
 
   private launch(id: string, cwd: string, command: string) {
@@ -248,7 +250,7 @@ export class BackgroundWaits {
         .get(conversation.id, spec.floor, spec.requestId!);
       if (reply) result = "REPLY · " + reply.id;
     } else if (spec.taskIds) {
-      const states = spec.taskIds.map(id => this.status(run, id, spec.floor) ?? "UNAVAILABLE");
+      const states = spec.taskIds.map(id => this.status(run, id, spec.floor, spec.condition === "success") ?? "UNAVAILABLE");
       const done = (state: string) => terminal.has(state) || state === "UNAVAILABLE";
       if (spec.condition === "any" ? states.some(done) : spec.condition === "success" ?
         states.every(state => state === "COMPLETED") : states.every(done))

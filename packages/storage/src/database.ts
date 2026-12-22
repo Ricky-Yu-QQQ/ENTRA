@@ -1,4 +1,4 @@
-import { installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
+import { installAssistantSteer, installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
 import { backupExecutionSource, withDatabaseCopy } from "./execution-backup.js";
 import type { LocalFileStore } from "./file-store.js";
 import { upgradeCopy } from "./execution-upgrade.js";
@@ -147,6 +147,7 @@ export class EntraDatabase {
         } else if (options?.execution) upgradeCopy(this.sqlite, true);
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
       }
+      if (this.unified) installAssistantSteer(this.sqlite);
     } catch (error) {
       this.sqlite.close();
       throw error;
@@ -554,6 +555,8 @@ export class EntraDatabase {
   }
 
   taskDependencies(id: string): string[] {
+    if (this.unified) return this.sqlite.prepare("SELECT requires FROM task_dependencies WHERE task_id=? ORDER BY rowid")
+      .all(id).map(row => String(row.requires));
     const row = this.sqlite.prepare("SELECT depends_on FROM task_plans WHERE task_id = ?").get(id);
     return row ? JSON.parse(String(row.depends_on)) : [];
   }

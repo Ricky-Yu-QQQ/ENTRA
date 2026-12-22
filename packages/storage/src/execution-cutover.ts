@@ -210,6 +210,7 @@ export function writeTurn(db: DatabaseSync, t: Task, origin: Turn["source"]) {
       title=excluded.title,description=excluded.description,
       revision=revision+(excluded.description!=description),
       status=CASE WHEN excluded.status='COMPLETED' AND (business_tasks.status='FOR_REVIEW' OR
+        EXISTS(SELECT 1 FROM task_plans WHERE task_id=business_tasks.id) OR
         EXISTS(SELECT 1 FROM parent_requests p WHERE p.task_id=business_tasks.id AND p.revision=business_tasks.revision))
         THEN business_tasks.status ELSE excluded.status END`,
     ).run(
@@ -319,4 +320,23 @@ export function writeRun(db: DatabaseSync, r: TaskRun) {
     r.startedAt,
     waiting ? r.status : null,
   );
+}
+
+// Existing v41 databases have the chat-message trigger, but an assistant
+// addition can be acknowledged without inserting a new user message.
+export function installAssistantSteer(db: DatabaseSync) {
+  db.exec(`CREATE TRIGGER IF NOT EXISTS confirm_assistant_steer AFTER UPDATE OF steered_run_id ON assistant_messages
+    WHEN NEW.steered_run_id IS NOT NULL AND OLD.steered_run_id IS NULL AND NEW.route='task'
+    AND EXISTS (SELECT 1 FROM task_turns WHERE task_id=NEW.target_task_id AND turn_id='turn:'||NEW.task_id AND role='supplement')
+    BEGIN
+      SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM runs r JOIN turns t ON t.id=r.turn_id JOIN turns q ON q.id='turn:'||NEW.task_id
+        WHERE r.id=NEW.steered_run_id AND t.conversation_id=q.conversation_id AND t.agent_id=q.agent_id
+          AND q.agent_id=NEW.recipient_agent_id AND t.id!=q.id
+      ) THEN RAISE(ABORT,'Steer outside assigned workspace') END;
+      UPDATE task_turns SET turn_id=(SELECT turn_id FROM runs WHERE id=NEW.steered_run_id)
+        WHERE task_id=NEW.target_task_id AND turn_id='turn:'||NEW.task_id AND role='supplement';
+      UPDATE parent_requests SET resumed=(SELECT turn_id FROM runs WHERE id=NEW.steered_run_id)
+        WHERE task_id=NEW.target_task_id AND resumed='turn:'||NEW.task_id;
+    END;`);
 }

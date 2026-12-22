@@ -117,7 +117,7 @@ export class TaskEngine {
     const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer FROM workspace_inbox WHERE message_id=?").get(reply.id);
     const wait = link && !link.taskNeedsUserInput && link.workspaceActivity !== "progress" &&
       db.prepare(`SELECT w.id,json_extract(w.spec,'$.onComplete') AS mode FROM background_waits w
-        WHERE conversation_id=? AND state='waiting' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
+        WHERE conversation_id=? AND state='waiting' AND json_extract(w.spec,'$.condition') IS NOT 'success' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
           SELECT 1 FROM json_each(w.spec,'$.taskIds') WHERE value IN (?,?,?)
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
