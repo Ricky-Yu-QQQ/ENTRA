@@ -155,7 +155,7 @@ export class RoutineScheduler {
     this.outcomes = options.outcomes ?? new OutcomeManager(database);
     database.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS cognition_routine_tasks (
-        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        task_id TEXT PRIMARY KEY REFERENCES ${database.unified ? "turn_metadata" : "tasks"}(id) ON DELETE CASCADE,
         routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS cognition_routine_tasks_routine ON cognition_routine_tasks(routine_id);

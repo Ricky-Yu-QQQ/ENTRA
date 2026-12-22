@@ -474,7 +474,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const token = localDebug ? undefined : options.authToken ?? process.env.ENTRA_LOCAL_TOKEN ?? loadLocalToken(files.dataDir);
       const allowedHosts = options.allowedHosts ?? (process.env.ENTRA_ALLOWED_HOSTS ?? "")
         .split(",").map((host) => host.trim()).filter(Boolean);
-      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"));
+      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"), {files});
       pairing = new PairingService(database, files.dataDir);
       auth = new LocalAuth(token, allowedHosts, (deviceToken) => {
         const meshId = workspaceHosts?.mobileDeviceId(deviceToken);

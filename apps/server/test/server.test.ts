@@ -1,3 +1,4 @@
+import { legacyFixture } from "./legacy-database.js";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -1355,6 +1356,7 @@ describe("Entra server", () => {
     const { conversation: other } = await createChat();
     await app.close();
 
+    legacyFixture(join(dataDir, "entra.sqlite"));
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     const taskId = randomUUID(), legacyRun = randomUUID(), legacyId = randomUUID();
     const createdAt = new Date().toISOString();

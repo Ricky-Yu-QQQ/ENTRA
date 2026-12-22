@@ -1,0 +1,242 @@
+import type { Task, TaskRun, Turn } from "@entra/contracts";
+import type { DatabaseSync } from "node:sqlite";
+
+// Keep identifiers referenced by the journal, approvals, messages and third-party
+// extension tables. Scheduling fields live exclusively in turns and runs.
+// The old column layout is a read projection for existing API consumers.
+export function installExecutionStorage(db: DatabaseSync) {
+  if (!db.isTransaction)
+    throw Error("Cutover requires the migration transaction");
+  db.exec(`
+    ALTER TABLE tasks RENAME TO turn_metadata;
+    ALTER TABLE task_runs RENAME TO run_metadata;
+    DROP INDEX tasks_status_idx;
+    ALTER TABLE turn_metadata ADD COLUMN pending_state TEXT;
+    ALTER TABLE turn_metadata ADD COLUMN origin_kind TEXT;
+    UPDATE turn_metadata SET origin_kind=coalesce(
+      (SELECT source FROM turns WHERE legacy_id=turn_metadata.id),source);
+    INSERT INTO requirements SELECT id,revision,description FROM business_tasks;
+    CREATE TRIGGER link_plan AFTER INSERT ON task_plans
+      WHEN EXISTS(SELECT 1 FROM business_tasks WHERE id=NEW.task_id) BEGIN
+      UPDATE business_tasks SET origin_conversation_id=(SELECT conversation_id FROM run_metadata WHERE id=NEW.origin_run_id)
+      WHERE id=NEW.task_id;
+      INSERT OR IGNORE INTO task_turns SELECT NEW.task_id,turn_id,'create',1 FROM runs WHERE id=NEW.origin_run_id;
+      INSERT OR IGNORE INTO task_dependencies SELECT NEW.task_id,value FROM json_each(NEW.depends_on);
+    END;
+    CREATE TRIGGER link_supplement AFTER INSERT ON assistant_messages
+    WHEN NEW.route='task' AND NEW.target_task_id IS NOT NULL AND EXISTS(
+      SELECT 1 FROM business_tasks b JOIN turns t ON t.id='turn:'||NEW.task_id
+      WHERE b.id=NEW.target_task_id AND t.agent_id=b.owner_agent_id AND b.workspace_id=t.conversation_id
+    ) BEGIN
+      UPDATE turns SET source='workspace' WHERE id='turn:'||NEW.task_id;
+      UPDATE turn_inputs SET source_kind='workspace' WHERE turn_id='turn:'||NEW.task_id;
+      INSERT INTO task_turns SELECT id,'turn:'||NEW.task_id,'supplement',revision FROM business_tasks WHERE id=NEW.target_task_id;
+    END;
+    ALTER TABLE turn_metadata ADD COLUMN wait_kind TEXT;
+    ALTER TABLE run_metadata ADD COLUMN wait_kind TEXT;
+    UPDATE turn_metadata SET
+      pending_state=CASE WHEN NOT EXISTS(SELECT 1 FROM turns WHERE legacy_id=turn_metadata.id) THEN status END,
+      wait_kind=CASE WHEN status LIKE 'WAITING_%' THEN status END;
+    UPDATE run_metadata SET wait_kind=CASE WHEN status LIKE 'WAITING_%' THEN status END;
+    ALTER TABLE turn_metadata DROP COLUMN status;
+    UPDATE turn_metadata SET lease_owner=NULL,lease_expires_at=NULL WHERE pending_state IS NULL;
+    ALTER TABLE turn_metadata RENAME COLUMN lease_owner TO pending_owner;
+    ALTER TABLE turn_metadata RENAME COLUMN lease_expires_at TO pending_expiry;
+    ALTER TABLE turn_metadata DROP COLUMN attempt_count;
+    ALTER TABLE run_metadata DROP COLUMN status;
+    ALTER TABLE run_metadata DROP COLUMN finished_at;
+    CREATE INDEX turn_lease_expiry ON turns(state,lease_expires_at);
+
+    CREATE VIEW tasks AS
+      SELECT m.rowid AS rowid,m.id,m.conversation_id,m.agent_id,m.title,m.description,
+        CASE WHEN t.state='WAITING' THEN m.wait_kind ELSE coalesce(t.state,m.pending_state) END status,
+        m.priority,coalesce(t.attempt_count,0) attempt_count,m.max_attempts,
+        coalesce(t.lease_owner,m.pending_owner) lease_owner,coalesce(t.lease_expires_at,m.pending_expiry) lease_expires_at,
+        m.checkpoint_json,m.error_message,m.outcome_id,m.created_at,m.updated_at,m.source
+      FROM turn_metadata m LEFT JOIN turns t ON t.id='turn:'||m.id;
+    CREATE VIEW task_runs AS
+      SELECT m.rowid AS rowid,m.id,m.task_id,m.conversation_id,m.agent_id,r.provider_id,r.attempt,
+        CASE WHEN r.state='WAITING' THEN m.wait_kind ELSE r.state END status,
+        r.session_id,m.worktree_path,m.trace_metrics,m.trace_steps,m.artifacts,r.started_at,r.finished_at
+      FROM run_metadata m JOIN runs r ON r.id=m.id;
+
+    CREATE TRIGGER recover_turn INSTEAD OF UPDATE OF status ON tasks BEGIN
+      UPDATE turns SET state=NEW.status,finished_at=NEW.updated_at WHERE id='turn:'||OLD.id;
+      UPDATE turn_metadata SET error_message=NEW.error_message,updated_at=NEW.updated_at WHERE id=OLD.id;
+    END;
+    CREATE TRIGGER recover_run INSTEAD OF UPDATE OF status ON task_runs BEGIN
+      UPDATE runs SET state=NEW.status,finished_at=NEW.finished_at WHERE id=OLD.id;
+    END;
+
+    CREATE TRIGGER link_message AFTER INSERT ON messages WHEN NEW.run_id IS NOT NULL BEGIN
+      INSERT INTO execution_messages(message_id,run_id) VALUES(NEW.id,NEW.run_id);
+    END;
+    CREATE TRIGGER unlink_message BEFORE DELETE ON messages BEGIN
+      DELETE FROM execution_messages WHERE message_id=OLD.id;
+    END;
+    CREATE TRIGGER relink_message AFTER UPDATE OF run_id ON messages WHEN OLD.run_id IS NOT NEW.run_id BEGIN
+      DELETE FROM execution_messages WHERE message_id=OLD.id;
+      INSERT INTO execution_messages SELECT NEW.id,NEW.run_id WHERE NEW.run_id IS NOT NULL;
+    END;
+  `);
+}
+
+export function writeTurn(db: DatabaseSync, t: Task, origin: Turn["source"]) {
+  const source = t.source ?? "task";
+  const waiting = t.status.startsWith("WAITING_");
+  const bound = t.conversationId && t.status !== "CREATED";
+  const id = "turn:" + t.id;
+  db.prepare(
+    `INSERT INTO turn_metadata
+    (id,conversation_id,agent_id,title,description,priority,max_attempts,checkpoint_json,error_message,
+    outcome_id,created_at,updated_at,source,pending_state,wait_kind,pending_owner,pending_expiry,origin_kind)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET conversation_id=excluded.conversation_id,title=excluded.title,
+    description=excluded.description,priority=excluded.priority,max_attempts=excluded.max_attempts,
+    checkpoint_json=excluded.checkpoint_json,error_message=excluded.error_message,outcome_id=excluded.outcome_id,
+    updated_at=excluded.updated_at,pending_state=excluded.pending_state,wait_kind=excluded.wait_kind,
+    pending_owner=excluded.pending_owner,pending_expiry=excluded.pending_expiry`,
+  ).run(
+    t.id,
+    t.conversationId ?? null,
+    t.agentId,
+    t.title,
+    t.description,
+    t.priority,
+    t.maxAttempts,
+    t.checkpointJson ?? null,
+    t.errorMessage ?? null,
+    t.outcomeId ?? null,
+    t.createdAt,
+    t.updatedAt,
+    source,
+    bound ? null : t.status,
+    waiting ? t.status : null,
+    bound ? null : (t.leaseOwner ?? null),
+    bound ? null : (t.leaseExpiresAt ?? null),
+    origin,
+  );
+  if (origin === "task") {
+    const status =
+      t.status === "CREATED"
+        ? "DRAFT"
+        : t.status === "RUNNING" || t.status === "RETRYING"
+          ? "IN_PROGRESS"
+          : t.status === "WAITING_APPROVAL"
+            ? "WAITING_EXTERNAL"
+            : t.status;
+    db.prepare(
+      `INSERT INTO business_tasks(id,owner_agent_id,workspace_id,revision,status,title,description)
+      VALUES(?,?,?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,
+      title=excluded.title,description=excluded.description,
+      revision=revision+(excluded.description!=description),
+      status=CASE WHEN business_tasks.status='FOR_REVIEW' AND excluded.status='COMPLETED'
+        THEN business_tasks.status ELSE excluded.status END`,
+    ).run(
+      t.id,
+      t.agentId,
+      t.conversationId ?? null,
+      status,
+      t.title,
+      t.description,
+    );
+    db.prepare(
+      "INSERT OR IGNORE INTO requirements SELECT id,revision,description FROM business_tasks WHERE id=?",
+    ).run(t.id);
+  }
+  if (!bound || !t.conversationId) return;
+  const state = waiting ? "WAITING" : t.status;
+  const finished = ["FAILED", "CANCELLED", "COMPLETED"].includes(state);
+  const owner = db
+    .prepare("SELECT agent_id FROM conversations WHERE id=?")
+    .get(t.conversationId);
+  if (owner?.agent_id !== t.agentId) throw Error("Turn owner mismatch");
+  db.prepare(
+    `INSERT INTO turns
+    (id,conversation_id,agent_id,source,state,priority,attempt_count,max_attempts,lease_owner,lease_expires_at,created_at,finished_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,priority=excluded.priority,
+    attempt_count=excluded.attempt_count,max_attempts=excluded.max_attempts,lease_owner=excluded.lease_owner,
+    lease_expires_at=excluded.lease_expires_at,finished_at=excluded.finished_at`,
+  ).run(
+    id,
+    t.conversationId,
+    t.agentId,
+    origin,
+    state,
+    t.priority,
+    t.attemptCount,
+    t.maxAttempts,
+    t.leaseOwner ?? null,
+    t.leaseExpiresAt ?? null,
+    t.createdAt,
+    finished ? t.updatedAt : null,
+  );
+  db.prepare(
+    `INSERT INTO turn_inputs(turn_id,conversation_id,agent_id,event_id,source_kind,source_id,ordinal,scope_id)
+    SELECT ?,?,?,?,?,?,0,? WHERE NOT EXISTS(SELECT 1 FROM turn_inputs WHERE turn_id=?)`,
+  ).run(
+    id,
+    t.conversationId,
+    t.agentId,
+    id,
+    origin,
+    t.id,
+    t.conversationId,
+    id,
+  );
+  if (origin === "task")
+    db.prepare(
+      "INSERT OR IGNORE INTO task_turns SELECT id,?,'execute',revision FROM business_tasks WHERE id=?",
+    ).run(id, t.id);
+  db.prepare(
+    `INSERT INTO turn_payloads(turn_id,ordinal,body) VALUES(?,0,?)
+    ON CONFLICT(turn_id,ordinal) DO NOTHING`,
+  ).run(id, t.description);
+}
+
+export function writeRun(db: DatabaseSync, r: TaskRun) {
+  const turnId = "turn:" + r.taskId;
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM turns WHERE id=? AND conversation_id=? AND agent_id=?",
+      )
+      .get(turnId, r.conversationId, r.agentId)
+  )
+    throw Error("Run owner mismatch");
+  const waiting = ["WAITING_USER", "WAITING_EXTERNAL"].includes(r.status);
+  db.prepare(
+    `INSERT INTO runs(id,turn_id,attempt,provider_id,session_id,state,started_at,finished_at)
+    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider_id=excluded.provider_id,
+    session_id=excluded.session_id,state=excluded.state,finished_at=excluded.finished_at`,
+  ).run(
+    r.id,
+    turnId,
+    r.attempt,
+    r.providerId,
+    r.sessionId ?? null,
+    waiting ? "WAITING" : r.status,
+    r.startedAt,
+    r.finishedAt ?? null,
+  );
+  db.prepare(
+    `INSERT INTO run_metadata
+    (id,task_id,conversation_id,agent_id,provider_id,attempt,session_id,worktree_path,trace_metrics,trace_steps,artifacts,started_at,wait_kind)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET worktree_path=excluded.worktree_path,
+    trace_metrics=excluded.trace_metrics,trace_steps=excluded.trace_steps,artifacts=excluded.artifacts,wait_kind=excluded.wait_kind`,
+  ).run(
+    r.id,
+    r.taskId,
+    r.conversationId,
+    r.agentId,
+    r.providerId,
+    r.attempt,
+    r.sessionId ?? null,
+    r.worktreePath ?? null,
+    r.traceMetrics ? JSON.stringify(r.traceMetrics) : null,
+    JSON.stringify(r.traceSteps),
+    JSON.stringify(r.artifacts),
+    r.startedAt,
+    waiting ? r.status : null,
+  );
+}

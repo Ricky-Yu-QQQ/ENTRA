@@ -2,8 +2,7 @@ import {reviewSchema} from "./review-schema.js";
 import { ExecutionSnapshotSchema } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
-// Offline rehearsal only. Never register this as a startup migration until the
-// scheduler, readers and legacy delivery drain can switch in one release.
+// The inventory is valid before the execution tables are installed.
 export function inventory(db: DatabaseSync) {
   const count = (from: string) =>
     Number(db.prepare("SELECT count(*) n FROM " + from).get()?.n);
@@ -174,7 +173,7 @@ function reject(db: DatabaseSync, query: string, reason: string) {
   if (db.prepare(query).get()) throw Error("Upgrade blocked: " + reason);
 }
 
-export function upgradeCopy(db: DatabaseSync, activate = false) {
+export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: DatabaseSync) => void) {
   if (!db.prepare("PRAGMA foreign_keys").get()?.foreign_keys)
     throw Error("Foreign keys required");
   db.exec("BEGIN IMMEDIATE");
@@ -222,7 +221,11 @@ export function upgradeCopy(db: DatabaseSync, activate = false) {
  -- Keep their terminal history without fabricating a trigger or replaying it.
  AND status NOT IN ('COMPLETED','CANCELLED','FAILED') AND NOT EXISTS(SELECT 1 FROM claims WHERE task_id=e.id))
  OR (status='CREATED' AND NOT EXISTS(SELECT 1 FROM business_tasks WHERE id=e.id))
- OR (kind='task' AND NOT EXISTS(SELECT 1 FROM task_plans WHERE task_id=e.id) AND NOT EXISTS(SELECT 1 FROM conversation_threads WHERE id=e.conversation_id AND kind='task'))
+ OR (kind='task' AND NOT EXISTS(SELECT 1 FROM task_plans WHERE task_id=e.id)
+    AND NOT EXISTS(SELECT 1 FROM conversation_threads WHERE id=e.conversation_id AND kind='task')
+    AND NOT (e.status IN ('COMPLETED','CANCELLED','FAILED') AND EXISTS(
+      SELECT 1 FROM task_runs r WHERE r.task_id=e.id AND r.agent_id=e.agent_id AND r.conversation_id=e.conversation_id
+       AND r.status=e.status AND r.finished_at IS NOT NULL)))
  OR (kind='workspace' AND root IS NULL AND source!='task' AND NOT EXISTS(
  SELECT 1 FROM assistant_messages m JOIN task_runs r ON r.id=m.sender_run_id
  JOIN conversation_threads th ON th.id=e.conversation_id AND th.kind='side' AND th.parent_thread_id=r.conversation_id
@@ -282,7 +285,13 @@ export function upgradeCopy(db: DatabaseSync, activate = false) {
         "legacy work has not drained");
     }
     rehearsalSnapshot(db);
-    db.exec("PRAGMA user_version=40; COMMIT");
+    if (finalize) {
+      if (!activate || version !== 39) throw Error("Requires drained v39 database");
+      finalize(db);
+      reject(db, "PRAGMA foreign_key_check", "orphan after cutover");
+      reject(db, "SELECT 1 FROM pragma_integrity_check WHERE integrity_check!='ok'", "cutover integrity");
+    }
+    db.exec(finalize ? "PRAGMA user_version=41; COMMIT" : "PRAGMA user_version=40; COMMIT");
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;

@@ -1,3 +1,6 @@
+import { installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
+import { backupExecutionSource } from "./execution-backup.js";
+import type { LocalFileStore } from "./file-store.js";
 import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -5,7 +8,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { checkField, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
-  Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
+  Turn, Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { and, asc, desc, eq, gt, isNull, lte, sql } from "drizzle-orm";
@@ -119,14 +122,25 @@ export class EntraDatabase {
   private nextSavepoint = 0;
   private commitCallbacks: (() => void)[] | undefined;
 
-  constructor(filename = ":memory:", options?: { execution: true }) {
+  readonly unified: boolean;
+  constructor(filename = ":memory:", options?: { execution?: true; files?: LocalFileStore }) {
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true });
     this.sqlite = new DatabaseSync(filename);
     try {
       this.sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
-      if (!options?.execution || this.sqlite.prepare("PRAGMA user_version").get()?.user_version !== 40)
-        runMigrations(this.sqlite);
-      if (options?.execution) upgradeCopy(this.sqlite, true);
+      const version = this.sqlite.prepare("PRAGMA user_version").get()?.user_version;
+      this.unified = version === 41 || !!options?.files;
+      if (version === 41) {
+        if (options?.execution) throw Error("Cannot reopen unified storage as an isolated copy");
+      } else {
+        if (version !== 40) runMigrations(this.sqlite);
+        if (options?.files) {
+          if (version === 40) throw Error("Unexpected isolated execution database");
+          if (version !== 0) backupExecutionSource(this.sqlite, options.files);
+          upgradeCopy(this.sqlite, true, installExecutionStorage);
+        } else if (options?.execution) upgradeCopy(this.sqlite, true);
+        else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
+      }
     } catch (error) {
       this.sqlite.close();
       throw error;
@@ -853,7 +867,15 @@ export class EntraDatabase {
     return rows.map(({ unavailable, ...row }) => unavailable ? { ...row, cacheHitUnavailable: true } : row);
   }
 
-  upsertTask = (value: typeof schema.tasks.$inferInsert): Task => this.tasks.upsert(value);
+  upsertTask = (value: typeof schema.tasks.$inferInsert, origin?: Turn["source"]): Task => {
+    if (!this.unified) return this.tasks.upsert(value);
+    return this.transaction(() => {
+      const prior = this.sqlite.prepare("SELECT origin_kind FROM turn_metadata WHERE id=?").get(value.id);
+      writeTurn(this.sqlite,{priority:"medium",maxAttempts:3,...this.tasks.get(value.id),...value},
+        prior ? prior.origin_kind as Turn["source"] : origin ?? value.source ?? "task");
+      return this.tasks.get(value.id)!;
+    });
+  };
   getTask = (id: string): Task | undefined => this.tasks.get(id);
   listWorkspaceTaskFollowUps(task: Task): Task[] {
     if (!task.conversationId) return [];
@@ -876,7 +898,13 @@ export class EntraDatabase {
   }
   deleteTask = (id: string): boolean => this.tasks.deleteById(id);
 
-  upsertTaskRun = (value: typeof schema.taskRuns.$inferInsert): TaskRun => this.taskRuns.upsert(value);
+  upsertTaskRun = (value: typeof schema.taskRuns.$inferInsert): TaskRun => {
+    if (!this.unified) return this.taskRuns.upsert(value);
+    return this.transaction(() => {
+      writeRun(this.sqlite,{traceSteps:[],artifacts:[],...this.taskRuns.get(value.id),...value});
+      return this.taskRuns.get(value.id)!;
+    });
+  };
   getTaskRun = (id: string): TaskRun | undefined => this.taskRuns.get(id);
   listTaskRuns = (taskId: string): TaskRun[] => this.taskRuns.list(
     eq(schema.taskRuns.taskId, taskId), [asc(schema.taskRuns.attempt)],
