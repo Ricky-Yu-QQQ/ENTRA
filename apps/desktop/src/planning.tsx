@@ -499,7 +499,7 @@ export function OutcomesPage(p: WorkbenchProps & { edit(value: Outcome): void })
               >
                 {(o) => {
                   const tasks = createMemo(() => linked(o));
-                  const done = createMemo(() => tasks().filter((x) => x.status === "COMPLETED").length);
+                  const done = createMemo(() => tasks().filter((x) => !x.reviewPending && x.status === "COMPLETED").length);
                   return (
                     <a class="outcome-card" href={path("outcomes", o.id)}>
                       <div class="outcome-top">
