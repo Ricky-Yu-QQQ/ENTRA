@@ -27,7 +27,7 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
       const url = "http://127.0.0.1:" + port;
       const child = spawn(
         process.execPath,
-        ["--import", "tsx", "apps/server/src/index.ts"],
+        ["--import", "tsx", "apps/server/test/v40-daemon.ts"],
         {
           env: {
             HOME: root,
@@ -117,7 +117,7 @@ it("boots the daemon with a durable execution copy and survives a hard stop with
 }, 16000);
 
 it("rejects an unbound v39 copy before any schema change", async () => {
-  const { startExecutionCopy } = await import("../src/execution-daemon.js");
+  const { startExecutionCopy } = await import("./v40-daemon.js");
   const { EntraDatabase } = await import("@entra/storage");
   const root = mkdtempSync(join(tmpdir(), "entra-unbound-"));
   const path = join(root, "execution.sqlite");
@@ -141,8 +141,8 @@ it("rejects an unbound v39 copy before any schema change", async () => {
 });
 
 it("reports paused recovery and refuses new work when a persisted attempt lacks evidence", async () => {
-  const { startExecutionCopy } = await import("../src/execution-daemon.js");
-  const { TurnScheduler } = await import("@entra/core");
+  const { startExecutionCopy } = await import("./v40-daemon.js");
+  const { TurnScheduler } = await import("./v40/core.js");
   const { input, scope } = await import(
     "../../../packages/core/test/turn-runtime-fixture.js"
   );

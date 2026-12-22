@@ -639,7 +639,7 @@ test("macOS busy upgrade keeps the daemon until an actual Stop click, then retai
 });
 
 test("macOS expands a workspace process without opening a trace dialog", async (t) => {
-  const host = await workspace(fixture, `${root}/process`, "Mac process fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
+  const host = await workspace(fixture, `${root}/process`, "Mac process fixture", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
@@ -665,7 +665,7 @@ test("macOS expands a workspace process without opening a trace dialog", async (
 });
 
 test("macOS batches two workspace reports without splitting the active main answer", async (t) => {
-  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
+  const host = await workspace(fixture, root + "/reports", "Workspace reports", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
@@ -679,14 +679,11 @@ test("macOS batches two workspace reports without splitting the active main answ
   await win.key("\r", 36);
   await win.text(".chat-approval", "Finish main answer");
   for (const label of ["Alpha", "Beta"]) await win.text(".transcript", label);
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1") {
-    await waitFor("both reports received before delivery", () => win.evaluate(() => {
-      const rows = [...document.querySelectorAll(".transcript .timeline-summary")];
-      return rows.filter(el => el.innerText.includes("已收到结果")).length === 2 &&
-        !rows.some(el => el.innerText.includes("已交付"));
-    }));
-  } else await waitFor("two completed activities", () => win.evaluate(() =>
-    [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("完成任务")).length === 2));
+  await waitFor("both reports received before delivery", () => win.evaluate(() => {
+    const rows = [...document.querySelectorAll(".transcript .timeline-summary")];
+    return rows.filter(el => el.innerText.includes("已收到结果")).length === 2 &&
+      !rows.some(el => el.innerText.includes("已交付"));
+  }));
   const before = await win.evaluate(() => document.querySelector(".transcript").innerText);
   assert.match(before, /我在核对/);
   assert.doesNotMatch(before, /evidence END|internal process only|均已核对|回报不完整/);
@@ -696,15 +693,14 @@ test("macOS batches two workspace reports without splitting the active main answ
   await waitFor("saved workspace summary", () => win.evaluate(() =>
     [...document.querySelectorAll(".transcript article.assistant .bubble")].some(el => el.innerText.trim() === "两个工作台的结果均已核对。")));
   const bubbles = await win.evaluate(() => [...document.querySelectorAll(".transcript article.assistant .bubble")].map(el => el.innerText.trim()));
-  assert.deepEqual(bubbles.slice(-2), ["我在核对你的问题。", "两个工作台的结果均已核对。"]);
-  if (process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1")
-    await waitFor("both deliveries committed", () => win.evaluate(() =>
+  assert.deepEqual(bubbles.slice(-3), ["我会分别核对 Alpha 和 Beta，再汇报结果。", "我在核对你的问题。", "两个工作台的结果均已核对。"]);
+  await waitFor("both deliveries committed", () => win.evaluate(() =>
       [...document.querySelectorAll(".transcript .timeline-summary")].filter(el => el.innerText.includes("已交付")).length === 2));
   await win.screenshot("native-workspace-reports-finished");
 });
 
 test("macOS keeps a streaming main reply intact while a message waits", async (t) => {
-  const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
+  const host = await workspace(fixture, root + "/main-queue", "Mac queue fixture", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
@@ -756,7 +752,7 @@ test("macOS keeps a streaming main reply intact while a message waits", async (t
 });
 
 test("macOS queues workspace Enter and promotes the pending message into the active turn", async (t) => {
-  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true, execution: process.env.ENTRA_NATIVE_EXECUTION_TESTS === "1" });
+  const host = await workspace(fixture, root + "/queued", "Mac queue fixture", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
@@ -781,7 +777,7 @@ test("macOS queues workspace Enter and promotes the pending message into the act
   await win.click("停止生成", { selector: ".composer button" });
 });
 
-test("macOS shows a workspace progress link without a duplicate reply", async (t) => {
+test("macOS shows workspace approval without a progress report", async (t) => {
   const host = await workspace(fixture, root + "/progress", "Mac progress fixture", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
@@ -793,7 +789,8 @@ test("macOS shows a workspace progress link without a duplicate reply", async (t
   await win.click(agent.name, { root: ".chat-list" });
   await win.click("会话列表");
   await win.click("安装包验收", { root: ".workspace-popover-panel" });
-  await win.text(".transcript", "上报任务进度");
+  await win.text(".chat-approval", "批准");
+  assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("上报任务进度")), false);
   assert.equal(await win.evaluate(() => document.querySelectorAll(".transcript .workspace-delivery").length), 0);
   assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("已核对安装包清单。")), false);
   await win.screenshot("native-workspace-progress");
@@ -871,19 +868,25 @@ test("macOS shows the latest context beside send and in the conversation picker"
   await win.screenshot("native-context-picker");
 });
 
-test("macOS sends through a persistent execution copy and reloads the saved reply", async (t) => {
-  const host = await workspace(fixture, root + "/execution", "Execution copy", { execution: true });
+test("macOS sends through the normal daemon and reloads the saved reply", async (t) => {
+  const host = await workspace(fixture, root + "/execution", "Persistent daemon", {codex:true});
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
-  const health = await waitFor("candidate daemon", () => host.api("health"));
-  assert.equal(health.execution, 2);
-  await win.click("test", { root: ".chat-list" });
+  await waitFor("candidate daemon", () => host.api("health"));
+  assert.equal((await host.api("runtime/capabilities")).schemaVersion,41);
+  const {agent,conversation} = await host.api("agents",{body:{
+    name:"Persistent Bot",providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN",
+  }});
+  await win.click(agent.name, { root: ".chat-list" });
   await win.click(null, { selector: composer });
-  await win.replaceText(composer, "Inspect synthetic data");
+  const text="Fixture reply: Saved reply";
+  await win.replaceText(composer, text);
   await win.key("\r", 36);
-  await win.text(".transcript", "Isolated execution completed");
+  await waitFor("persisted assistant reply", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].at(-1)?.innerText.trim() === "Saved reply"));
   await win.evaluate(() => { location.reload(); });
-  await win.text(".transcript", "Isolated execution completed");
-  const history = await host.api("conversations/main/messages");
-  assert.deepEqual(history.messages.map(m => m.content), ["Inspect synthetic data", "Isolated execution completed"]);
+  await waitFor("persisted assistant reply", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].at(-1)?.innerText.trim() === "Saved reply"));
+  const history = await host.api("conversations/"+conversation.id+"/messages");
+  assert.deepEqual(history.messages.slice(-2).map(m => [m.role, m.content]), [["user", text], ["assistant", "Saved reply"]]);
 });

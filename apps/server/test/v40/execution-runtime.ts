@@ -15,7 +15,7 @@ import {
   WorkReview,
   type Attempt,
   type ThreadScope,
-} from "@entra/core";
+} from "./core.js";
 
 const id = z.string().min(1).max(193);
 const revision = z.number().int().positive();

@@ -4587,7 +4587,7 @@ class _ContextPanel extends StatelessWidget {
                       runSpacing: 4,
                       children: [
                         Text(task.title, style: const TextStyle(fontSize: 12)),
-                        TaskStatusBadge(task.status),
+                        TaskStatusBadge(task.reviewPending ? 'FOR_REVIEW' : task.status),
                       ],
                     ),
                   ),

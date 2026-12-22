@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
+  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
@@ -18,7 +18,7 @@ import type { WorkspaceHosts } from "./workspace-hosts.js";
 import type { WorkspaceCall } from "./workspace-wire.js";
 
 const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
-const message = z.string().trim().min(1).max(4000);
+const message = fieldSchema("agentMessage");
 const name = z.string().min(1).max(256);
 const id = z.string().uuid();
 const attachment = ArtifactRefSchema.pick({ name: true, kind: true, mimeType: true }).extend({
@@ -32,7 +32,7 @@ const dispatchBody = z.object({
   sourceName: name, message, ancestors: z.array(z.string().max(193)).min(1).max(8),
   deliveryDeadline:z.number().int().positive().optional(), cancel: z.boolean(), expectsReply: z.boolean().optional(),
 }).strict();
-const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message }).strict();
+const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message: fieldSchema("update") }).strict();
 const taskRead = z.object({ id }).strict();
 const retryBody = taskRead.extend({ attemptCount: z.number().int().nonnegative() }).strict();
 const snapshot = z.object({
@@ -142,6 +142,15 @@ export class WorkspaceDelegations {
       }))).slice(0, limit);
   }
 
+  // Probe only for messages above the previous protocol limit. A failed probe
+  // must not reserve an idempotency key or append to either host's outbox.
+  private async requireCapacity(hostId:string, id:string, text:string) {
+    if (text.length <= 4000) return;
+    const response = await this.hosts.call(hostId,"bot_presence",{id,limits:true}).catch(()=>null);
+    if (!z.object({messageUnits:z.number().int().min(text.length)}).safeParse(response).success)
+      throw new ServiceError(409,"Upgrade or reconnect the paired host before sending more than 4000 UTF-16 units. Nothing was sent.");
+  }
+
   async reply(run: TaskRun, requestId: string, text: string, target?: string) {
     const sql = this.database.sqlite;
     const active = this.database.getConversation(run.conversationId)?.activeRunId === run.id;
@@ -203,8 +212,10 @@ export class WorkspaceDelegations {
       this.database.getConversation(run.conversationId)?.activeRunId !== run.id
     )
       return delivery("rejected");
+    await this.requireCapacity(incoming.hostId,incoming.sourceAgentId,text);
+    if (this.database.getConversation(run.conversationId)?.activeRunId!==run.id) return delivery("cancelled");
     if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
-    if (!this.assistants.claimReply(taskId, requestId, text)) return delivery("rejected");
+    if (!this.assistants.claimReply(taskId, requestId, text,run.id)) return delivery("rejected");
     return this.sendClaimedReply(run, taskId, incoming, text);
   }
 
@@ -340,6 +351,10 @@ export class WorkspaceDelegations {
     const status = await this.presence.status(target);
     if (!authorize()) return delivery("cancelled");
     const remote = parseWorkspaceItemId(target);
+    if (remote && input.manual && input.message.length>4000) {
+      await this.requireCapacity(remote.hostId,remote.id,input.message);
+      if (!authorize()) return delivery("cancelled");
+    }
     const offline = remote && status==="offline" && this.hosts.connectorDirectory().peers.some(p=>p.id===remote.hostId&&!p.online);
     if (status !== "online" && !offline)
       return {
@@ -711,6 +726,32 @@ export class WorkspaceDelegations {
   }
 
   inbox(run: TaskRun, historyAfterSeq: number): { request?: AssistantInboxItem; replies: AssistantInboxItem[] } {
+    // A review consumes only its own request. Do not claim notes or replies
+    // destined for unrelated turns when the owner is reviewing a peer result.
+    if (this.database.unified) {
+      const scope = this.database.sqlite.prepare(`SELECT json_extract(w.result,'$.peerTask') task
+        FROM workspace_inbox w WHERE w.wake_id=? AND json_extract(w.result,'$.peerTask') IS NOT NULL`).get(run.taskId);
+      if (scope) {
+        const taskId = String(scope.task);
+        const task = this.database.getTask(taskId);
+        if (!task || task.conversationId !== run.conversationId || task.agentId !== run.agentId || task.status === "CANCELLED")
+          throw new ServiceError(409, "Private review is no longer authorized");
+        const remote = this.incomingForRun({ ...run, taskId });
+        const mail = !remote && this.database.findAssistantMessage({taskId});
+        const sender = mail && this.database.getTaskRun(mail.senderRunId);
+        const requestId = remote?.id || (mail && mail.id);
+        const botId = remote ? workspaceItemId(remote.hostId, remote.sourceAgentId) : sender && sender.agentId;
+        const visible = requestId && this.database.sqlite.prepare(`SELECT 1 FROM messages
+          WHERE conversation_id=? AND seq>? AND json_extract(assistant_interaction,'$.requestId')=?
+          AND json_extract(assistant_interaction,'$.kind')='received' AND json_extract(assistant_interaction,'$.peerAgentId')=?`)
+          .get(run.conversationId,historyAfterSeq,requestId,botId || null);
+        if (!visible || !botId || !requestId || (remote && (!remote.manual || !remote.expectsReply)) ||
+            (mail && (mail.recipientAgentId !== run.agentId || !mail.expectsReply)))
+          throw new ServiceError(403, "Private review is outside the visible conversation");
+        return {request:{manual:true,requestId,botId,kind:"request",from:remote?.sourceName ?? botId,
+          body:remote ? remote.message : mail ? mail.body : "",artifactIds:[]}, replies:[]};
+      }
+    }
     const incoming = this.incomingForRun(run);
     const request = incoming && {
       manual:incoming.manual,requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.review ? incoming.message+"\n"+incoming.review : incoming.message,
@@ -803,7 +844,11 @@ export class WorkspaceDelegations {
         const {content}=this.artifacts.read(file);
         return {bytes:content.toString("base64"),hash:createHash("sha256").update(content).digest("hex")};
       }
-      case "bot_presence": return this.presence.local(parse(z.object({id:WorkspaceItemIdSchema}).strict(),call.data).id);
+      case "bot_presence": {
+        const query=parse(z.object({id:WorkspaceItemIdSchema,limits:z.literal(true).optional()}).strict(),call.data);
+        const status=this.presence.local(query.id);
+        return query.limits && status!=="rejected" ? {status,messageUnits:inputLimits.agentMessage[1]} : status;
+      }
       case "status": return this.state(this.incomingTask(originHostId, parse(taskRead, call.data).id));
       case "cancel": return this.cancelIncoming(this.incomingTask(originHostId, parse(taskRead, call.data).id));
       case "retry": {
@@ -863,7 +908,7 @@ export class WorkspaceDelegations {
       const reviewed=this.mail.consume({peer:originHostId,scope:"chat:"+input.sourceConversationId,target:agent.id},input.id,input.bound,input.message);
       const title = input.message.replace(/\s+/gu, " ").slice(0, 120);
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
-        conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true });
+        conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true, origin: "peer" });
       this.mail.bind(reviewed.key,input.id,task.id);
       const request: Incoming = {
         review:reviewed.choice.action==="ask"?"Ask for clarification only. "+reviewed.choice.summary:
@@ -905,7 +950,7 @@ export class WorkspaceDelegations {
       const task = this.tasks.createTask({
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
         description: input.message, autoStart: !reviewed.skip,
-      }, { deferStart: true });
+      }, { deferStart: true, origin: "peer" });
       this.mail.bind(reviewed.key,input.actionId,task.id);
       const followUp: Incoming = { ...request, review:reviewed.choice.summary, id: input.actionId, parentRequestId: input.id, message: input.message, artifactIds: reviewed.refs };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")

@@ -360,8 +360,19 @@ if (agyUsage) {
         if (nativeForks) writeTurns(params.threadId, [...readTurns(params.threadId), turn]);
         reply({ turn });
         const lines = params.input?.flatMap((item) => item.type === "text" ? item.text.split("\n") : []) ?? [];
-        const emitDelta = (delta, itemId) =>
+        let acknowledged = false;
+        const visibleItems = new Set();
+        const emitDelta = (delta, itemId) => {
+          if (acknowledged && delta) {
+            itemId ??= "fixture-final";
+            if (!visibleItems.has(itemId)) {
+              visibleItems.add(itemId);
+              notify("item/started", { threadId: params.threadId, turnId: turn.id,
+                item: { type:"agentMessage", id:itemId, phase:"final_answer" } });
+            }
+          }
           notify("item/agentMessage/delta", { threadId: params.threadId, turnId: turn.id, delta, itemId });
+        };
         const complete = (delta, itemId) => {
           emitDelta(delta, itemId);
           notify("turn/completed", { threadId: params.threadId, turn });
@@ -698,6 +709,12 @@ if (agyUsage) {
             } }),
           });
           const { result } = await response.json();
+          if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+            const ack = await call("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
+            if (!ack.messageId) throw Error("Missing acceptance receipt");
+            acknowledged = true;
+            return call(name, args);
+          }
           if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
           return JSON.parse(result.content[0].text);
         };
@@ -747,10 +764,13 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture simultaneous reports")) {
-          emitDelta("我在核对", "stream");
           const v2 = codexMcp?.http_headers?.["x-entra-execution"] === "2";
-          const ack = v2 ? call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" }) : Promise.resolve();
-          void ack.then(() => Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title }))))
+          void call("send_to_user", { kind: "ack", content: "我会分别核对 Alpha 和 Beta，再汇报结果。" })
+            .then(() => {
+              acknowledged = !v2;
+              emitDelta("我在核对", "stream");
+              return Promise.all(["Alpha", "Beta"].map(title => assign({ title, description: "Parallel check " + title })));
+            })
             .then(() => askForApproval("Finish main answer", () => complete("你的问题。", "stream")))
             .catch(() => complete("派发失败。"));
           break;
@@ -779,11 +799,11 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture Linux acceptance")) {
-          const ack = codexMcp?.http_headers?.["x-entra-execution"] === "2"
-            ? call("send_to_user", {kind:"ack",content:"我会核对三项检查。"}) : Promise.resolve();
+          const ack = call("send_to_user", {kind:"ack",content:"我会核对三项检查。"});
           void ack.then(() => assign({ title: "Linux 验收", description: "Linux 验收三项检查" }))
             .then(() => {
               if (lines.includes("Fixture wait for workspace")) {
+                notify("item/started", { ...scope, item: {type:"agentMessage", id:"dispatch", phase:"final_answer"} });
                 emitDelta("正在等待", "dispatch");
                 askForApproval("Finish the dispatch", () => complete("工作台结果。", "dispatch"));
               } else complete("已派发三项检查。");
@@ -840,9 +860,7 @@ if (agyUsage) {
               result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
             ));
           };
-          if (workspaceApproval && codexMcp) void call("report_workspace_progress", { message: "已核对安装包清单。" })
-            .then(ask).catch(() => complete("无法回报工作区进度。"));
-          else ask();
+          ask();
           break;
         }
         const quote = lines.lastIndexOf("<reply_context>");
@@ -864,7 +882,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.some((line) => line.includes('"body":"核对发行签名证书名称。"'))) {
-          void call("report_workspace_progress", { message: "工作台内部记录：当前缺少签名证书名称。", needsUserInput: true })
+          void call("wake_parent", { message: "工作台内部记录：当前缺少签名证书名称。", reason:"needs_decision" })
             .then(() => complete("等待证书名称。"))
             .catch(() => complete("无法上报缺少的信息。"));
           break;
@@ -920,8 +938,7 @@ if (agyUsage) {
         }
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex < 0 && lines.some(line => line.includes("Review handoff files"))) {
-          void call("report_workspace_progress", { message: "Private audit details", channelSummary: "Checked two files" })
-            .then(() => complete("Private workspace result.")).catch(error => complete(error.message));
+          complete("Private workspace result.");
           break;
         }
         if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {
@@ -1031,7 +1048,8 @@ if (agyUsage) {
           }
           const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
           if (reviewer && readinessCheck) {
-            void call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff })
+            void call("send_to_user",{kind:"ack",content:"我先核对安装包签名，再请另一位成员复核。"})
+              .then(() => call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff }))
               .then(() => call("send_to_user",{content:"签名检查通过。验收结果已记入发布清单。"}))
               .then(() => complete("internal only"))
               .catch(() => complete("群聊分工失败。"));
@@ -1059,7 +1077,6 @@ if (agyUsage) {
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => {
               const input = { message: peer[2], priority: peer[2]!=="Fixture private note",
-                ...(peer[2]==="检查安装包签名。" && {response:"result"}),
                 ...(file && { artifactIds: [file[1]] }) };
               return call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input });
             }).then(() => complete(""))
@@ -1071,7 +1088,13 @@ if (agyUsage) {
           notify("item/started", { threadId: params.threadId, turnId: turn.id, item: { ...item, status: "inProgress" } });
           notify("item/completed", { threadId: params.threadId, turnId: turn.id,
             item: { ...item, status: "completed", result: { verified: true } } });
-          complete("签名检查通过。");
+          const mail = JSON.parse(lines[lines.lastIndexOf("<assistant_inbox>")+1]).find(item=>item.body==="检查安装包签名。");
+          void call("send_to_agent",{target:{type:"agent",id:mail.botId},priority:true,message:"签名检查通过。",replyTo:mail.requestId})
+            .then(()=>complete("")).catch(()=>complete("发送失败。"));
+          break;
+        }
+        if (!results && lines.some(line => line.includes('"body":"Check private artifact"'))) {
+          complete("Private workspace evidence");
           break;
         }
         const fixturePrefix = "Fixture reply: ";

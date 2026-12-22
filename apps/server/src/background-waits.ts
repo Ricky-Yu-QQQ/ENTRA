@@ -1,3 +1,4 @@
+import { firstReceipt } from "./first-receipt.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -106,6 +107,7 @@ export class BackgroundWaits {
       description: "Start one background job, then end this turn. job.type github_ci needs granted repository, connectionId, runId and full sha. shell requires explicit host command approval. timeout in seconds.",
       inputSchema: start,
     }, (input, { signal }) => reply(async () => {
+      firstReceipt(this.db,run).check();
       const job = input.job;
       if (job.type === "github_ci") {
         this.connectors.authorize(run.agentId, job.connectionId, "github", false, job.repository);
@@ -286,7 +288,7 @@ export class BackgroundWaits {
         return;
       }
       this.tasks.createTask({ agentId: agent.id, conversationId: conversation.id, title: "Background wait", description,
-        source: "chat", autoStart: true }, { id: row.id });
+        source: "chat", autoStart: true }, { id: row.id, origin: "resume" });
     });
   }
 }

@@ -1,3 +1,4 @@
+import { legacyFixture } from "./legacy-database.js";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -759,6 +760,9 @@ describe("M4 API", () => {
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     try {
       expect(db.getTask(task.id)).toMatchObject({ id: task.id, outcomeId: outcome.id, attemptCount: 1 });
+      expect(db.sqlite.prepare("SELECT rule_id,trigger_id,turn_id FROM automation_runs").all())
+        .toEqual([{rule_id:routine.id,trigger_id:task.id,turn_id:"turn:"+task.id}]);
+      expect(db.sqlite.prepare("SELECT id FROM business_tasks").all()).toEqual([{id:direct.id}]);
       expect(db.getOutcome(outcome.id)?.taskIds).toEqual([task.id, direct.id]);
       expect(db.sqlite.prepare("SELECT actor FROM cognition_outcome_audit ORDER BY rowid").all())
         .toEqual([{ actor: device.id }, { actor: "user" }, { actor: "scheduler" }, { actor: "scheduler" }, { actor: device.id }]);
@@ -1342,6 +1346,55 @@ describe("Entra server", () => {
     await http(409, (await makeRelease(3, original)).request);
     await http(422, (await makeRelease(5, next, digest(next), "c".repeat(64))).request);
   });
+  it.each([false, true])("continues a migrated choice once in the same thread, already queued: %s", async (wasQueued) => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-history-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const options = { dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+      tailscale: unavailableTailscale(), dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 };
+    const app = createApp(options);
+    const agent = await createTestAgent(app);
+    const before = await cognitionHttp(app);
+    const createChat = async () => (await before(201, { method: "POST", url: "/api/conversations",
+      payload: { agentId: agent.id, title: "Choose output" } })).conversation;
+    const target = await createChat();
+    const other = await createChat();
+    await app.close();
+    const path = join(dataDir, "entra.sqlite");
+    legacyFixture(path);
+    const old = new EntraDatabase(path);
+    const choice = randomUUID(), queued = randomUUID();
+    try {
+      for (const [conversationId, id, content] of [
+        [target.id, choice, "Use the second option, a diff."],
+        [other.id, randomUUID(), "Use a2ui instead."],
+      ]) {
+        old.upsertMessage({ id, conversationId, role:"user",content,createdAt:new Date().toISOString() });
+      }
+      const now = new Date().toISOString();
+      if (wasQueued) old.upsertTask({id:queued,source:"chat",title:"Continue",description:"Continue with my selection.",
+        conversationId:target.id,agentId:agent.id,status:"QUEUED",attemptCount:0,createdAt:now,updatedAt:now,
+        checkpointJson:JSON.stringify({type:"chat-prompt",artifacts:[]})});
+    } finally { old.close(); }
+    const upgraded = createApp(options);
+    const http = await cognitionHttp(upgraded);
+    const url = "/api/conversations/" + target.id;
+    let status = async () => (await http(200, {url:"/api/tasks/"+queued})).task.status;
+    if (!wasQueued) {
+      const { runId } = await http(202, {method:"POST",url:url+"/prompt",payload:{content:"Continue with my selection."}});
+      status = async () => (await http(200, {url:"/api/runs/"+runId+"/trace"})).run.status;
+    }
+    await waitFor(async () => expect(await status())
+      .toBe("COMPLETED"), {timeout:6000});
+    await upgraded.close();
+    const reopened = await cognitionHttp(createApp(options));
+    const { messages } = await reopened(200, {url:url+"/messages"});
+    expect(messages[0].id).toBe(choice);
+    if (wasQueued) expect(messages.filter((m:{id:string})=>m.id===queued)).toHaveLength(1);
+    expect(messages).toHaveLength(3);
+    expect(messages.at(-1)).toMatchObject({role:"assistant",runId:messages[1].runId,artifacts:[{kind:"diff"}]});
+    expect(messages.at(-1).a2uiSurfaces ?? []).toEqual([]);
+  });
+
   it("quotes the selected part of a reply stored by an older daemon", async () => {
     const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-legacy-reply-"));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
@@ -1355,6 +1408,7 @@ describe("Entra server", () => {
     const { conversation: other } = await createChat();
     await app.close();
 
+    legacyFixture(join(dataDir, "entra.sqlite"));
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     const taskId = randomUUID(), legacyRun = randomUUID(), legacyId = randomUUID();
     const createdAt = new Date().toISOString();

@@ -331,3 +331,71 @@ it.each(["peer", "side", "unlinked"] as const)(
     }
   },
 );
+
+it.each([true, false])("retains completed non-routine automation (receipt present: %s)", present => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec(`INSERT INTO tasks(id,agent_id,conversation_id,title,description,status,attempt_count,created_at,updated_at,source)
+      VALUES('delivery','a','c','x','private','COMPLETED',1,'now','now','automation');
+      INSERT INTO task_runs(id,task_id,conversation_id,agent_id,provider_id,attempt,status,started_at,finished_at)
+      VALUES('delivered','delivery','c','a','p',1,'COMPLETED','now','now')`);
+    if (present) db.exec("INSERT INTO bot_receipts VALUES('delivery','internal','a','c','request','target',0,'timeout',-1)");
+    upgradeCopy(db);
+    expect(db.prepare("SELECT t.source,t.state FROM turns t JOIN runs r ON r.turn_id=t.id WHERE r.id='delivered'").get())
+      .toEqual({source: present ? "resume" : "automation", state:"COMPLETED"});
+    expect(db.prepare("SELECT 1 FROM automation_runs WHERE turn_id='turn:delivery'").get()).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM business_tasks WHERE id='delivery'").get()).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+it("refuses an unclaimed pending automation without choosing a rule", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec("DELETE FROM cognition_routine_tasks");
+    expect(() => upgradeCopy(db)).toThrow(/ambiguous/);
+  } finally {
+    db.close();
+  }
+});
+
+it("restores run-backed message links without copying or reordering historical interactions", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec(`
+      INSERT INTO messages(id,conversation_id,run_id,seq,role,content,created_at,reply_to_message_id)
+      VALUES('quote','c','r3',2,'user','continue','now','reply'),
+            ('unsent','c',NULL,3,'user','not executed','now',NULL);
+    `);
+    const before = db.prepare("SELECT * FROM messages ORDER BY seq").all();
+    upgradeCopy(db);
+    upgradeCopy(db);
+    expect(db.prepare("SELECT * FROM messages ORDER BY seq").all()).toEqual(before);
+    expect(db.prepare("SELECT * FROM execution_messages ORDER BY message_id").all()).toEqual([
+      { message_id: "quote", run_id: "r3" },
+      { message_id: "reply", run_id: "r3" },
+    ]);
+    expect(db.prepare("SELECT count(*) n FROM review_inbox").get()?.n).toBe(0);
+  } finally {
+    db.close();
+  }
+});
+
+it("blocks a historical run link to a different thread before committing", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    fixture(db);
+    db.exec(`INSERT INTO conversations(id,title,agent_id,workspace_path,compaction_epoch,created_at,updated_at)
+      VALUES ('elsewhere','other','a','/tmp',0,'now','now');
+      DELETE FROM workspace_inbox;
+      UPDATE messages SET conversation_id='elsewhere' WHERE id='reply'`);
+    expect(() => upgradeCopy(db)).toThrow(/message scope/);
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(39);
+  } finally {
+    db.close();
+  }
+});

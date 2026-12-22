@@ -5,14 +5,14 @@ import {
   candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { createEntraServer } from "../src/app.js";
+import { createFixtureServer } from "./v40-app.js";
 
 it("dispatches a private prompt through the application, publishes once and denies other threads", async () => {
   const storage = candidateStorage();
   const db = storage.sqlite;
   let allowed = true,
     calls = 0;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -81,7 +81,7 @@ it("drains only bound workspaces, keeping their result private until parent deli
   const db = storage.sqlite;
   let taskId = "";
   const gate = Promise.withResolvers<void>();
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -158,7 +158,7 @@ it("stops only the matching chat attempt and ignores late output without blockin
   const db = storage.sqlite;
   const gate = Promise.withResolvers<void>();
   let stopped = false;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -263,7 +263,7 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
     checks = 0,
     original = "";
   const tick = randomUUID();
-  const options: import("../src/execution-app.js").ExecutionHost = {
+  const options: import("./v40-app.js").ExecutionHost = {
     storage,
     scope,
     authorize: () => true,
@@ -283,7 +283,7 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
       return { type: "answer", body: "resumed" };
     },
   };
-  const app = createEntraServer({ execution: options });
+  const app = createFixtureServer({ execution: options });
   await app.inject({
     method: "POST",
     url: "/api/conversations/main/prompt",
@@ -291,7 +291,7 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
     payload: { content: "wait", runId: randomUUID() },
   });
   await app.close();
-  const second = createEntraServer({ execution: options });
+  const second = createFixtureServer({ execution: options });
   try {
     const headers = { authorization: "Bearer " + second.authToken };
     const post = (action: string, payload: object) =>
@@ -327,7 +327,7 @@ it("resumes only a verified approval after app restart and deduplicates no-chang
 it("rejects over-limit JSON before dedupe, then accepts a corrected UTF-16 prompt with the same request ID", async () => {
   const storage = candidateStorage();
   const db = storage.sqlite;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -371,7 +371,7 @@ it("journals only committed private messages, streams them once and replays the 
   const storage = candidateStorage();
   const db = storage.sqlite;
   let allowed = true;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -444,7 +444,7 @@ it("dispatches the scheduled slot from the application poller without creating a
     "CREATE TRIGGER offline BEFORE UPDATE ON routines BEGIN SELECT observe_slot(); SELECT RAISE(ABORT,'rollback'); END",
   );
   const calls: string[] = [];
-  const app = createEntraServer({
+  const app = createFixtureServer({
     routinePollIntervalMs: 10,
     execution: {
       storage,
@@ -485,7 +485,7 @@ it("starts independent workspaces and accepts another chat before either result"
   const gate = Promise.withResolvers<void>();
   let children = 0;
   let answered = false;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     execution: {
       storage,
       scope,
@@ -584,7 +584,7 @@ it("pauses unknown side effects across restart and retries only a proven dead ex
       return { type: "answer" as const, body: "safe retry" };
     },
   };
-  const first = createEntraServer({ execution: base });
+  const first = createFixtureServer({ execution: base });
   await first.inject({
     method: "POST",
     url: "/api/conversations/main/prompt",
@@ -596,7 +596,7 @@ it("pauses unknown side effects across restart and retries only a proven dead ex
   db.exec("UPDATE turns SET lease_expires_at='2001-01-01T00:00:00.000Z'");
   try {
     for (const health of ["unknown", "alive", "dead"] as const) {
-      const app = createEntraServer({
+      const app = createFixtureServer({
         execution: {
           ...base,
           reconcile: (id: string) => ({ health, safeToRetry: id === old }),
@@ -635,7 +635,7 @@ it("rejects a wrong schema or disabled FK enforcement before creating the event 
     storage.sqlite.exec("PRAGMA " + pragma);
     try {
       expect(() =>
-        createEntraServer({
+        createFixtureServer({
           execution: {
             storage,
             scope,

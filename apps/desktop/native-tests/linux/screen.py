@@ -605,8 +605,14 @@ def local_stream_scroll(desktop, bot, conversation_id, channel_id):
 
     desktop.wait_for("local history to be committed", lambda: saved_reply("History seeded"))
     wait_for_latest_reply(desktop, editor, "History seeded", "01-local-history.png")
-    desktop.click(editor)
-    command("xdotool", "type", "--clearmodifiers", "Fixture long streamed reply")
+
+    def type_request(content):
+        desktop.click(editor)
+        desktop.wait_for("empty composer before input", lambda: not read_text(editor).strip())
+        command("xdotool", "type", "--clearmodifiers", "--delay", "35", content)
+        desktop.wait_for("complete scroll request in composer", lambda: read_text(editor).strip() == content)
+
+    type_request("Fixture long streamed reply")
     desktop.click(desktop.control("发送"))
     desktop.control("停止生成")
     final_phrase = "Final local scroll marker"
@@ -617,8 +623,7 @@ def local_stream_scroll(desktop, bot, conversation_id, channel_id):
     desktop.wait_for("the streamed local reply to be committed", lambda: saved_reply(final_phrase))
     desktop.control("发送")
     wait_for_latest_reply(desktop, editor, final_phrase, "02-latest-local-reply.png")
-    desktop.click(editor)
-    command("xdotool", "type", "--clearmodifiers", "Fixture scroll approval")
+    type_request("Fixture scroll approval")
     desktop.click(desktop.control("发送"))
     desktop.click(desktop.control("批准"))
     approved_phrase = "Final approval scroll marker"

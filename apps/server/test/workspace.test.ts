@@ -1,3 +1,4 @@
+import { legacyFixture } from "./legacy-database.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -717,6 +718,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
     })).json();
     await Promise.all(network.map(async ({ app }) => { await app.close(); live.delete(app); }));
     for (const host of network) {
+      legacyFixture(join(root, host.name, "entra.sqlite"));
       const db = new DatabaseSync(join(root, host.name, "entra.sqlite"));
       try {
         db.exec(`

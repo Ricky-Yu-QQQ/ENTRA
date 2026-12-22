@@ -364,6 +364,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
     const followUpTurn = Promise.withResolvers<void>();
     const supplementTurn = Promise.withResolvers<void>();
     const maintenanceTurn = Promise.withResolvers<void>();
+    const assignmentTurn = Promise.withResolvers<void>();
     const keptTurn = Promise.withResolvers<void>();
     const sharedWorkspaceTurn = Promise.withResolvers<void>();
     const directUpdateTurn = Promise.withResolvers<void>();
@@ -376,7 +377,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes("Start the release verification")) await mainTurn.promise;
       if (input.text.includes('"body":"Verify the release artifacts"')) await workerTurn.promise;
       if (input.text.includes("Send a note and archive")) await followUpTurn.promise;
-      if (input.text.includes("Manage the finished workspaces")) await maintenanceTurn.promise;
+      if (input.text.includes("Manage the finished workspaces")) await assignmentTurn.promise;
+      if (input.text.includes("Resume maintenance after delivery")) await maintenanceTurn.promise;
       if (input.text.includes('"body":"Check the checksum"')) await keptTurn.promise;
       if (input.text.includes('"body":"Verify the installer"')) await sharedWorkspaceTurn.promise;
       if (input.text.includes('"body":"Check only the desktop packages"')) {
@@ -406,6 +408,11 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+        const ack = await callTool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
+        if (!ack.messageId) throw Error("Missing acceptance receipt");
+        return callTool(runId, name, args);
+      }
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
     }
@@ -472,7 +479,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
       const names = await callTool(worker[0], "", {});
-      expect(names).toEqual(expect.arrayContaining(["report_workspace_progress", "history_search", "list_tasks", "task_status"]));
+      expect(names).not.toContain("report_workspace_progress");
+      expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
         expect(names).not.toContain(name);
       }
@@ -492,15 +500,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect((await history(work.threadId)).find(({ id }) => id === started.assistantInteraction?.peerMessageId)).toMatchObject({
         assistantInteraction: { kind: "received", peerMessageId: started.id },
       });
-      expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
-      const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
-      expect(update.assistantInteraction).toMatchObject({ workspaceDelivery: "recorded" });
-      expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
+      expect((await history(main.id)).some(m=>m.assistantInteraction?.workspaceActivity==="progress")).toBe(false);
       expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
         input: { conversationId: main.id, messageId: started.id },
         dispatch: { conversationId: work.threadId, messageId: started.assistantInteraction?.peerMessageId },
-        reports: [{ conversationId: work.threadId, messageId: update.assistantInteraction?.peerMessageId,
-          description: "The package inventory is ready." }],
       });
       mainTurn.resolve();
       await waitForIdle(main.id);
@@ -564,7 +567,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await state(queued.taskId)).toBe("RUNNING");
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
-        expect(activities).toHaveLength(providerId === "codex-app-server" ? 4 : 3);
+        expect(activities).toHaveLength(providerId === "codex-app-server" ? 3 : 2);
         expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
@@ -699,7 +702,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await send(unassigned.id, "A workspace with no task");
       await waitForIdle(unassigned.id);
       expect((await history(main.id)).some(({ assistantInteraction }) => assistantInteraction?.peerConversationId === unassigned.id)).toBe(false);
-      const maintenance = await send(main.id, "Manage the finished workspaces");
+      let maintenance = await send(main.id, "Manage the finished workspaces");
       const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
       expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
@@ -714,7 +717,16 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await waitForIdle(work.threadId);
 
       const complete = await assign(maintenance, { title: "Signature check", description: "Check the signature" });
-      await vi.waitFor(async () => expect(await thread(complete.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
+      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
+      await vi.waitFor(async () => expect((await api("GET", `/api/tasks/${complete.taskId}`)).task.reviewPending).toBe(true));
+      expect((await thread(complete.threadId)).archivedAt).toBeNull();
+      assignmentTurn.resolve();
+      for (const item of [complete,investigation]) {
+        await vi.waitFor(async () => expect(await thread(item.threadId)).toMatchObject({ archivedAt: expect.any(String) }), {timeout:8000});
+        expect((await api("GET", `/api/tasks/${item.taskId}`)).task.reviewPending).toBeFalsy();
+      }
+      await waitForIdle(main.id);
+      maintenance = await send(main.id, "Resume maintenance after delivery");
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
         assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
       expect(delivered?.assistantInteraction?.peerMessageId).toBeTruthy();
@@ -727,7 +739,6 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
-      const investigation = await assign(maintenance, { title: "Inspect", description: "Find signature evidence" });
       await vi.waitFor(async () => expect(await thread(investigation.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
       const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", newWorkspace: "Issue" };
       const follow = await callTool(maintenance, "start_task", followBrief);
@@ -746,10 +757,13 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(worker).toBeDefined();
         return worker![0];
       });
-      const blocker = { message: "Linux needed for the final checksum", needsCoordination: true };
-      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
-      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
+      const blocker = { message: "Linux needed for the final checksum", reason: "blocked" };
+      expect(await callTool(checksum, "wake_parent", blocker)).toEqual({ handedOff: true });
+      await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
+      expect((await history(main.id)).filter(m=>m.assistantInteraction?.taskId===kept.taskId &&
+        m.assistantInteraction?.workspaceActivity==="completed")).toHaveLength(0);
       expect((await history(main.id)).filter(message => message.content.includes(blocker.message))).toHaveLength(1);
+      expect(await callTool(maintenance,"task_status",{taskId:kept.taskId})).toMatchObject({task:{status:"WAITING_EXTERNAL"}});
       keptTurn.resolve();
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
       expect(await thread(kept.threadId)).toMatchObject({ archivedAt: null, autoArchive: false });
@@ -887,6 +901,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       workerTurn.resolve();
       followUpTurn.resolve();
       supplementTurn.resolve();
+      assignmentTurn.resolve();
       maintenanceTurn.resolve();
       keptTurn.resolve();
       sharedWorkspaceTurn.resolve();
@@ -1058,10 +1073,22 @@ it.each([
       "content-type": "application/json", accept: "application/json, text/event-stream",
     }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
   }
+  // Seed pre-cutover automatic assignments through the internal ledger.
+  // The current MCP schema must reject those fields, even on a resumed run.
+  function legacyAssignment(runId: string,input:{targetAgentId:string;message:string;taskId?:string;artifactIds?:string[]}) {
+    const context = mounts.mock.calls.find(([ctx])=>ctx.run.id===runId)![0];
+    return context.assistantTools!.send({...input,priority:true,expectsReply:true,
+      route:input.taskId ? "follow_up" : "task"});
+  }
   async function tool(runId: string, name: string, args: object) {
     const response = await mcp(runId, "tools/call", { name, arguments: args });
     expect(response.status).toBe(200);
     const { result } = await response.json();
+    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+      const ack = await tool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
+      if (!ack.messageId) throw Error("Missing acceptance receipt");
+      return tool(runId, name, args);
+    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   async function assign(runId: string, brief: { title: string; description: string }) {
@@ -1123,9 +1150,11 @@ it.each([
     }
     expect(await tool(sourceRunId, "assistant_search", { query: "验收" })).toMatchObject({ agents: [{ id: recipient.id }] });
     const brief = { targetAgentId: recipient.id, message: "Signature work" };
-    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, targetAgentId: sender.id }, true))).toMatchObject({ isError: true });
-    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [randomUUID()] }, true))).toMatchObject({ isError: true });
-    const request = await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [artifactId] }, true));
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, targetAgentId: sender.id }))).toMatchObject({ status:"rejected",accepted:false });
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [randomUUID()] }))).toMatchObject({ status:"rejected",accepted:false });
+    for(const field of ["response","sourceTaskId","relatedRequestId","trackTask"])
+      expect(await tool(sourceRunId,"send_to_agent",{...botEnvelope(brief),[field]:"result"})).toMatchObject({isError:true});
+    const request = legacyAssignment(sourceRunId,{ ...brief, artifactIds: [artifactId] });
     expect(request).toMatchObject({ accepted: true, requestId: expect.any(String), taskId: expect.any(String), recipientConversationId: normalChat.id });
     expect(await task(request.taskId)).toMatchObject({ status: "QUEUED", conversationId: normalChat.id });
     expect(await messages(normalChat.id)).toContainEqual(expect.objectContaining({
@@ -1137,14 +1166,19 @@ it.each([
         kind: "sent", requestId: request.requestId, peerAgentId: recipient.id, traceRunId: sourceRunId,
       }),
     }));
-    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({ ...brief, artifactIds: [artifactId] }, true))).toEqual(request);
+    expect(legacyAssignment(sourceRunId,{ ...brief, artifactIds: [artifactId] })).toEqual(request);
     const cancel = await tool(sourceRunId, "send_to_agent", botEnvelope({
-      ...brief, message: "Cancel this queued check", expectsReply: false,
+      ...brief, message: "Cancel this queued check",
     }));
     expect(cancel).toMatchObject({ recipientConversationId: normalChat.id });
     expect(await api("POST", `/api/tasks/${cancel.taskId}/cancel`, {})).toMatchObject({ task: { status: "CANCELLED" } });
+    const noteText = "Background progress".padEnd(7996, "中") + "😀é";
+    const noteId = randomUUID();
+    expect(await tool(sourceRunId, "send_to_agent", botEnvelope({
+      ...brief, priority: false, requestId: noteId, message: noteText + " ",
+    }))).toMatchObject({ isError: true });
     const note = await tool(sourceRunId, "send_to_agent", botEnvelope({
-      ...brief, priority: false, expectsReply: false, message: "Background progress",
+      ...brief, priority: false, requestId: noteId, message: noteText,
     }));
     expect(note).toMatchObject({ accepted: true, requestId: expect.any(String), priority: false,status:"delivered" });
     expect(await tool(sourceRunId,"get_presence",{botId:recipient.id})).toMatchObject({online:true});
@@ -1163,7 +1197,7 @@ it.each([
     const requestText = inputs.get(recipientRunId)!;
     expect(requestText).toContain("Use the supplied brief and attachments");
     expect(requestText).not.toContain("Sender-only detail");
-    expect(requestText).not.toContain("Background progress");
+    expect(requestText).not.toContain(noteText);
     const inbox = JSON.parse(/<assistant_inbox>\n([^\n]+)\n<\/assistant_inbox>/u.exec(requestText)![1]);
     expect(inbox).toMatchObject([{ requestId: request.requestId, from: "发布助手", attachments: [{ name: "signature.txt" }] }]);
     const attachmentPath = inbox[0].attachments[0].path;
@@ -1210,7 +1244,7 @@ it.each([
       { kind: "sent", authorAgentId: sender.id, content: brief.message, artifacts: [file] },
       { kind: "reply", authorAgentId: recipient.id, content: expect.stringContaining("fixture reply.") },
     ]);
-    expect(chat.messages.map(({ content }) => content)).toContain("Background progress");
+    expect(chat.messages.map(({ content }) => content)).toContain(noteText);
     expect(chat.messages.map(({ content }) => content).join(" ")).not.toContain("Sender-only detail");
     const openedByRecipient = AssistantChatSchema.parse(await api("GET", assistantChatPath(received.conversationId, received.id)));
     expect(openedByRecipient.participants.map(({ id }) => id)).toEqual([recipient.id, sender.id]);
@@ -1219,10 +1253,10 @@ it.each([
     await api("GET", assistantChatPath(unrelated.id, reply.id), undefined, 404);
 
     const nextRecipient = await start(normalChat.id, "Continue my normal check");
-    expect(inputs.get(nextRecipient)).toContain('"body":"Background progress"');
+    expect(inputs.get(nextRecipient)).toContain(JSON.stringify(noteText));
     await waitForIdle(normalChat.id);
     const laterRecipient = await start(normalChat.id, "One more normal check");
-    expect(inputs.get(laterRecipient)).not.toContain("Background progress");
+    expect(inputs.get(laterRecipient)).not.toContain(noteText);
     const nextOrigin = await start(origin.id, "What did the verifier say?");
     expect(inputs.get(nextOrigin)).not.toContain('"kind":"reply"');
     expect(resumedInputs()).toHaveLength(1);
@@ -1238,7 +1272,7 @@ it.each([
     let queued;
     try {
       const run = await start(origin.id, "Queue restart request");
-      queued = await tool(run, "send_to_agent", botEnvelope({ ...brief, message: "Verify after restart" }, true));
+      queued = legacyAssignment(run,{ ...brief, message: "Verify after restart" });
       expect(await task(queued.taskId)).toMatchObject({ status: "QUEUED" });
       expect(await tool(run, "task_status", { taskId: queued.taskId })).toMatchObject({ task: { status: "QUEUED", attemptCount: 0 } });
       hold.get("Queue restart request")!.resolve();
@@ -1310,7 +1344,7 @@ it.each([
     });
     expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
 
-    const delegation = await tool(routingRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Scoped delegation work" }, true));
+    const delegation = legacyAssignment(routingRun,{ ...toRecipient, message: "Scoped delegation work" });
     expect(delegation.recipientConversationId).toBe(normalChat.id);
     const intake = await vi.waitFor(() => {
       const runId = [...inputs].find(([, text]) => text.includes('"body":"Scoped delegation work"'))?.[0];
@@ -1324,10 +1358,10 @@ it.each([
     const steer = recipientProvider === "codex-app-server"
       ? vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValueOnce(undefined) : undefined;
     try {
-      const followUp = await tool(routingRun, "send_to_agent", botEnvelope({
-        ...toRecipient, taskId: delegation.taskId, message: "Keep the workspace unchanged.",
-      }));
+      const followUp = legacyAssignment(routingRun,{ ...toRecipient,taskId:delegation.taskId,message:"Keep the workspace unchanged." });
       expect(followUp).toMatchObject({ taskId: delegation.taskId, recipientConversationId: delegation.recipientConversationId });
+      // The ledger schedules routing after commit. Let it attempt delivery before releasing the original turn.
+      await new Promise<void>(resolve=>setImmediate(resolve));
       if (steer) await vi.waitFor(() => expect(steer.mock.lastCall?.[1].text).toContain("Keep the workspace unchanged."));
       hold.get("Scoped delegation work")!.resolve();
       await vi.waitFor(async () => {
@@ -1383,8 +1417,9 @@ it.each([
     expect(dm.messageId).toBeTruthy();
     expect(await tool(heldRun,"send_to_user",statusPost)).toEqual(dm);
     expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
-    expect((await api("GET",room)).messages).toHaveLength(1);
-    const privateTask = await tool(heldRun, "send_to_agent", botEnvelope({ ...toRecipient, message: "Internal signing detail" }, true));
+    expect((await api("GET",room)).messages.map((m:Message)=>m.content)).toEqual([
+      "Hold a private check in the room","I’ll check the request and verify the result."]);
+    const privateTask = legacyAssignment(heldRun,{ ...toRecipient, message: "Internal signing detail" });
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
       role: "system", content: expect.stringMatching(/^← 验收助手/u),
@@ -1396,7 +1431,7 @@ it.each([
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
-      "Hold a private check in the room", "The private check is complete.",
+      "Hold a private check in the room", "I’ll check the request and verify the result.", "The private check is complete.",
     ]);
     await api("POST", `${room}/messages`, { content: "Continue the public discussion",targetAgentIds:[sender.id] }, 202);
     await vi.waitFor(() => {
@@ -1620,6 +1655,11 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
   }
   async function call(name: string, args: object) {
     const result = await mcp("tools/call", { name, arguments: args });
+    if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+      const ack = await call("send_to_user", {kind:"ack",content:"I’ll verify the requested repository and mailbox."});
+      expect(ack.messageId).toBeTruthy();
+      return call(name,args);
+    }
     return result.isError ? result : JSON.parse(result.content[0].text);
   }
   try {
@@ -2369,6 +2409,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const continuation = "A Bot finished work requested in this conversation";
   const quiet = '"body":"Silent package check"';
   const privateCheck='"body":"Reply directly across hosts"';
+  const privateReview = Promise.withResolvers<string>();
+  const reviewEnd = Promise.withResolvers<void>();
   const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
@@ -2380,6 +2422,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
     const turn = input.text.includes(continuation) ? turns.get(continuation)
       : [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    if (input.text.includes("<workspace_results>") && input.text.includes("Peer evidence")) {
+      privateReview.resolve(input.runId);
+      expect(input.text).toContain("Private workspace evidence");
+      await reviewEnd.promise;
+    }
     if (input.text.includes(continuation)) resumedInputs.push(input.text);
     if (input.text.includes("All related tasks in this workspace have ended")) summaries.push(input.runId);
     turn?.started.resolve(input.runId);
@@ -2430,20 +2477,28 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+        const ack = await tool("send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."}, targetRunId);
+        if (!ack.messageId) throw Error("Missing acceptance receipt");
+        return tool(name, args, targetRunId);
+      }
       expect(result.isError).not.toBe(true);
       return JSON.parse(result.content[0].text);
     }
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
-    const note = {target:{type:"agent",id:agents[0].id},message:"Package information only",priority:false,requestId:randomUUID()};
+    const note = {target:{type:"agent",id:agents[0].id},message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
-    const receipt = await tool("send_to_agent", botEnvelope(args, true));
+    const original = mounts.mock.calls.find(([ctx])=>ctx.run.id===runId)![0];
+    const legacyRemote = () => original.workspace!.send(original.run,
+      {...args,priority:true,route:"task",expectsReply:true},original.historyAfterSeq,()=>original.authorize(true));
+    const receipt = await legacyRemote();
     expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { sourceTaskId: sourcePlan.taskId } });
-    expect(await tool("send_to_agent", botEnvelope(args, true))).toMatchObject({ taskId: receipt.taskId });
+    expect(await legacyRemote()).toMatchObject({ taskId: receipt.taskId });
     const incoming = turns.get('"body":"Perform the Linux regression"')!;
     const intake = await waitTurn('"body":"Perform the Linux regression"');
     const entryPath = `conversations/${destination.conversation.id}/messages`;
@@ -2492,7 +2547,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       expect(summaries).toEqual([]);
     };
     await assertPrivate();
-    const silent = await tool("send_to_agent", botEnvelope({ targetAgentId: agents[0].id, message: "Silent package check", expectsReply: false }));
+    // Reproduce an older, active but explicitly no-reply request.
+    const silent = await original.workspace!.sendMessage(original.run,{
+      targetAgentId:agents[0].id,message:"Silent package check",priority:true,route:"message",
+      manual:true,expectsReply:false,
+    },original.historyAfterSeq,()=>original.authorize(true),()=>{throw Error("Expected the paired host");});
     expect(silent).toMatchObject({status:"delivered",delivered:true});
     const silentRun = await waitTurn(quiet);
     await tool("start_task", { title: "Silent child", description: "Quiet check", newWorkspace: "Quiet worker" }, silentRun);
@@ -2531,11 +2590,29 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
     const macId=(await api(mac,"workspace")).hostId;
-    const answer=(text:string)=>tool("send_to_agent",{target:{type:"agent",id:macId+"~"+source.agent.id},replyTo:direct.requestId,message:text,priority:true},receiver);
+    const delegated = await tool("start_task", { title:"Peer evidence", description:"Check private artifact", newWorkspace:"Private evidence" },receiver);
+    turns.get(privateCheck)!.done.resolve();
+    const reviewer=await privateReview.promise;
+    const context=mounts.mock.calls.find(([ctx])=>ctx.run.id===reviewer)![0];
+    expect(()=>context.publishUser!("Internal review", "final")).toThrow(/private request/);
+    const answer=(text:string)=>tool("send_to_agent",{target:{type:"agent",id:macId+"~"+source.agent.id},replyTo:direct.requestId,message:text,priority:true},reviewer);
     expect(await answer("confirmed")).toMatchObject({status:"delivered"});
     expect(await answer("confirmed")).toMatchObject({status:"duplicate"});
     expect(await answer("other")).toMatchObject({status:"rejected"});
-    turns.get(privateCheck)!.done.resolve();
+    reviewEnd.resolve();
+    await vi.waitFor(async()=>{
+      const state = new EntraDatabase(join(linuxData, "entra.sqlite"));
+      try {
+        expect(state.getTaskRun(reviewer)?.status).toBe("COMPLETED");
+        expect(state.sqlite.prepare(`SELECT d.state,w.body FROM deliveries d JOIN delivery_items l ON l.delivery_id=d.id
+          JOIN work_results w ON w.message_id=l.message_id WHERE l.task_id=?`).all(delegated.taskId))
+          .toEqual([{state:"closed",body:"Private workspace evidence"}]);
+        expect(state.sqlite.prepare("SELECT status FROM business_tasks WHERE id=?").get(delegated.taskId)?.status).toBe("COMPLETED");
+      } finally { state.close(); }
+      const main = (await api(linux,entryPath)).messages as Message[];
+      expect(main.filter(m=>m.runId===reviewer && m.role==="assistant" && !!m.content)).toEqual([]);
+      expect(main.some(m=>m.content.includes("Private workspace evidence"))).toBe(false);
+    },{timeout:5000});
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
     // Hold one mail envelope without breaking heartbeats. The sending run can query its
@@ -2551,7 +2628,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     });
     try {
       const requestId = randomUUID();
-      const pending = await tool("send_to_agent", botEnvelope({ targetAgentId: botId, message: "Delayed note", requestId, expectsReply: false }), resumed);
+      const pending = await tool("send_to_agent", botEnvelope({ targetAgentId: botId, message: "Delayed note", requestId }), resumed);
       expect(pending).toMatchObject({ status: "pending", requestId, delivered: false, retryable: false });
       const lookup = () => tool("get_delivery", { deliveryId: pending.deliveryId }, resumed);
       expect(await lookup()).toMatchObject({status:"pending",requestId});
@@ -2563,6 +2640,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     }
     turns.get(continuation)!.done.resolve();
   } finally {
+    reviewEnd.resolve();
     for (const turn of turns.values()) turn.done.resolve();
     await Promise.allSettled([linux.close(), mac.close()]);
     hold.mockRestore();
@@ -2572,10 +2650,9 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   }
 }, 45_000);
 
-function botEnvelope({targetAgentId, priority=true, expectsReply=true, taskId, ...body}: {
-  targetAgentId:string; message:string; priority?:boolean; expectsReply?:boolean; taskId?:string;
-  sourceTaskId?:string; artifactIds?:string[]; requestId?:string;
-}, result=false) {
-  return {target:{type:"agent",id:targetAgentId},priority,...body,relatedRequestId:taskId,
-    response:result?"result":expectsReply?"explicit":"none"};
+function botEnvelope({targetAgentId, priority=true, ...body}: {
+  targetAgentId:string; message:string; priority?:boolean;
+  artifactIds?:string[]; requestId?:string;
+}) {
+  return {target:{type:"agent",id:targetAgentId},priority,...body};
 }

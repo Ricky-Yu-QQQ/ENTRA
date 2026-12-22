@@ -93,8 +93,8 @@ import {
   scope,
   input,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { ExecutionRuntime } from "../src/execution-runtime.js";
-import { executionServer } from "../src/execution-tools.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
+import { executionServer } from "./v40/execution-tools.js";
 it("limits the v2 workspace bridge to a terminal wake and lists no progress tools", async () => {
   const db = candidate(),
     side = { ...scope, conversationId: "side" };

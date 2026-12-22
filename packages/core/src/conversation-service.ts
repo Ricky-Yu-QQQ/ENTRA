@@ -1,3 +1,4 @@
+import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -206,6 +207,7 @@ interface Execution {
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
   explicitChannel?: boolean;
+  privateReview?: boolean;
   sent?: Map<string,string>;
   formal?: {id:string;final:boolean};
   reminded?: boolean;
@@ -593,25 +595,21 @@ export class ExecutionCoordinator {
     const now = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), conversationId: conversation.id, agentId: agent.id, title: conversation.title,
-      description: content, status: "RUNNING", priority: "medium", attemptCount: 1, maxAttempts: 3, source: "chat",
+      description: content, status: "QUEUED", priority: "medium", attemptCount: 0, maxAttempts: 3, source: "chat",
       createdAt: now, updatedAt: now,
     };
-    const run: TaskRun = {
-      id: options.runId ?? randomUUID(), taskId: task.id, conversationId: conversation.id, agentId: agent.id, providerId: provider.id,
-      attempt: 1, status: "RUNNING", traceMetrics: null, traceSteps: [], artifacts: [], startedAt: now,
-    };
-    const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
+    const runId = options.runId ?? randomUUID();
     this.journal.commit((append) => {
       // Re-read under the write lock so stale callers cannot start a second run.
       const current = this.database.getConversation(conversation.id);
       if (!current) throw new ServiceError(404, `Conversation ${conversation.id} was not found`);
       if (this.database.getThread(current.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
-      if (this.database.getTaskRun(run.id)) throw new ServiceError(409, "This run ID has already been used.");
+      if (this.database.getTaskRun(runId)) throw new ServiceError(409, "This run ID has already been used.");
+      const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
+      const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
-      const savedTask = this.database.upsertTask(task);
-      this.database.upsertTaskRun(run);
       let message: MessageRecord;
       if (replacement) {
         this.editableMessage(current.id, replacement.id, replacement.runId!);
@@ -628,7 +626,6 @@ export class ExecutionCoordinator {
       const root = replacedUpdate?.promptMessageId && replacedUpdate.targetTaskId
         ? this.database.getTask(replacedUpdate.targetTaskId) : this.workspacePromptTask(current, options);
       if (root) this.options.assistantMessaging?.linkWorkspacePrompt(savedTask, root, message.id, run);
-      this.database.upsertConversation({ ...current, activeRunId: run.id, updatedAt: now });
       append(runEvent(run, "run_started", {}, now));
       append(taskUpdatedEvent(savedTask, run.id));
       this.database.afterCommit(() => {
@@ -640,7 +637,7 @@ export class ExecutionCoordinator {
         else this.launch(execution, agent, current, accessKey, prompt);
       });
     });
-    return { runId: run.id, taskId: task.id, conversationId: conversation.id };
+    return { runId, taskId: task.id, conversationId: conversation.id };
   }
 
   submitChatPrompt(conversationId: string, content: string, context: () => { conversation: Conversation; replyTo?: ReplyContext },
@@ -1278,7 +1275,12 @@ export class ExecutionCoordinator {
       const thread = this.database.getThread(conversation.id);
       const initialBranch = !baseline && !!thread?.branchMessageId;
       const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      execution.privateReview = !!this.database.sqlite.prepare(
+        "SELECT 1 FROM workspace_inbox WHERE wake_id=? AND json_extract(result,'$.peerTask') IS NOT NULL"
+      ).get(run.taskId);
       const workspaceInbox = this.options.workspaceInbox?.(run, historyAfterSeq);
+      if (execution.privateReview && !workspaceInbox?.request?.manual)
+        throw new ServiceError(403, "Missing private review recipient");
       execution.historyScope = { key: accessKey, floor: historyAfterSeq };
       const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
         && saved && baseline.session_id === saved.id && baseline.prefix_hash === saved.lastPromptHash
@@ -1554,6 +1556,7 @@ export class ExecutionCoordinator {
   private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm") {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
+    if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
@@ -1594,11 +1597,16 @@ export class ExecutionCoordinator {
     let messageId: string | undefined;
     let traceMetrics = run.traceMetrics;
 
+    if (execution.privateReview && ["message_delta","a2ui_surface","a2ui_surface_deleted","tool_call","tool_update","plan_updated"].includes(event.type)) return;
     switch (event.type) {
       case "run_finished":
-        if (!execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+        if (!execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+            this.database.hasUserPrompt(run) && !this.database.sqlite.prepare(`SELECT 1 FROM task_plans WHERE origin_run_id=?
+              UNION ALL SELECT 1 FROM background_waits WHERE run_id=?
+              UNION ALL SELECT 1 FROM assistant_messages WHERE sender_run_id=? AND expects_reply=1`).get(run.id,run.id,run.id) &&
             !execution.formal?.final && !execution.replies.size && !execution.surfaces.size && !event.artifacts?.length) {
-          if (!execution.reminded && execution.handle && execution.mcp) {
+          if (!execution.reminded && execution.handle && execution.mcp && (!this.database.unified ||
+              this.database.sqlite.prepare("INSERT OR IGNORE INTO reply_reminders(turn_id) SELECT turn_id FROM runs WHERE id=?").run(run.id).changes)) {
             execution.reminded=true;
             const session=execution.handle.id;
             queueMicrotask(()=>{
@@ -1817,6 +1825,13 @@ export class ExecutionCoordinator {
     });
   }
 
+  endHandoff(runId: string) {
+    const execution = this.active.get(runId);
+    if (!execution || execution.completion || execution.cancellation) return;
+    execution.mcp?.revoke();
+    this.complete(execution, {type:"run_finished",stopReason:"handed_off"});
+  }
+
   private complete(execution: Execution, outcome: TerminalOutcome): void {
     execution.mcp?.revoke();
     if ((!execution.worktree || !execution.submitted) && !outcome.artifacts?.length) {
@@ -1841,7 +1856,7 @@ export class ExecutionCoordinator {
     const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
-    const artifacts = outcome.artifacts ?? run.artifacts;
+    const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
     const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
       ({ ...reply, content: chunks.join("") }));
@@ -1902,8 +1917,19 @@ export class ExecutionCoordinator {
         });
       }
       archiveCompletedThread(this.database, savedTask, append);
+      if (workspaceNotice && this.database.unified) {
+        const accepted = this.database.sqlite.prepare(`SELECT r.task_id FROM review_inbox i
+          JOIN work_results w ON w.task_id=i.task_id AND i.revision=w.revision
+          JOIN task_runs r ON r.id=w.run_id
+          JOIN business_tasks b ON b.id=i.task_id AND b.revision=i.revision
+          WHERE i.review_turn='turn:'||? AND i.handled=1 AND b.status='COMPLETED'`).all(run.taskId);
+        for (const row of accepted) {
+          const work = this.database.getTask(String(row.task_id));
+          if (work) archiveCompletedThread(this.database, {...work,updatedAt:now}, append);
+        }
+      }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
-      const keepSession = !!session && session.supportsResume && !compact &&
+      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
         (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
           (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
       if (session) {

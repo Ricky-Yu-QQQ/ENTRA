@@ -281,7 +281,7 @@ class _TaskCardState extends State<_TaskCard> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            TaskStatusBadge(task.status),
+            TaskStatusBadge(task.reviewPending ? 'FOR_REVIEW' : task.status),
             ManagerBadge(
               context.l10n.code(task.priority),
               color: switch (task.priority) {
@@ -405,6 +405,7 @@ class TaskStatusBadge extends StatelessWidget {
       'RUNNING' || 'RETRYING' => AgentPresence.working,
       'COMPLETED' => AgentPresence.done,
       'FAILED' => AgentPresence.error,
+      'FOR_REVIEW' => AgentPresence.waiting,
       _ when status.startsWith('WAITING_') => AgentPresence.waiting,
       _ => AgentPresence.idle,
     }, label: context.l10n.code(status));

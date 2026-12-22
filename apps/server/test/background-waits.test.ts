@@ -52,6 +52,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (result?.isError && result.content[0].text.startsWith("Acknowledgement required")) {
+        const ack = await callTool(runId, "send_to_user", {kind:"ack",content:"I’ll check the request and verify the result."});
+        if (!ack.messageId) throw Error("Missing acceptance receipt");
+        return callTool(runId, name, args);
+      }
       if (schemas) return Object.fromEntries(result.tools.map((t: { name: string; inputSchema: object }) => [t.name, t.inputSchema]));
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
@@ -102,11 +107,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });
       if (mode === "automatic") {
         const tools = await callTool(sideRun()!, "", {}, true);
-        expect(tools.report_workspace_progress).toMatchObject({ required: ["message"], additionalProperties: false,
-          properties: { message: { minLength: 1, maxLength: 2000 }, channelSummary: { maxLength: 160 },
-            needsCoordination: { type: "boolean" }, needsUserInput: { type: "boolean" } } });
-        for (const args of [{ summary: "x", evidence: "y" }, { message: "x", needsCoordination: true, needsUserInput: true }])
-          expect(await callTool(sideRun()!, "report_workspace_progress", args)).toMatchObject({ isError: true });
+        expect(tools.report_workspace_progress).toBeUndefined();
+        expect(tools.wake_parent).toMatchObject({ additionalProperties:false,properties:{
+          message:{minLength:1,maxLength:2000},reason:{enum:["needs_decision","blocked","contact_agent"]}}});
+        for (const args of [{message:"ordinary update"},{reason:"progress",message:"x"}])
+          expect(await callTool(sideRun()!, "wake_parent", args)).toMatchObject({isError:true});
       }
       const stage = await callTool(sideRun()!, "wait_for", { condition: "timer", timeout: 1, instruction: "Resume inventory" });
       expect(stage.waitId).toBeTruthy();
@@ -136,6 +141,20 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       if (mode === "wait_for all") await vi.waitFor(async () => expect(await tool("background_waits", {}))
         .toContainEqual(expect.objectContaining({ id: fanIn.waitId, state: "finished" })), { timeout: 6000 });
       expect(reports()).toHaveLength(0);
+      const pendingReview = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+      try {
+        const receipt = pendingReview.sqlite.prepare(`SELECT state,attempts,accepted_at,first_action_at FROM first_receipts
+          WHERE id='ack:'||(SELECT task_id FROM task_runs WHERE id=?)`).get(origin);
+        expect(receipt).toMatchObject({state:"accepted",attempts:1});
+        expect(Number(receipt!.first_action_at)).toBeGreaterThanOrEqual(Number(receipt!.accepted_at));
+        for (const item of parallel) {
+          expect((await api("GET","/api/tasks/"+item.taskId)).task.reviewPending).toBe(true);
+          expect(pendingReview.getThread(item.threadId)?.archivedAt).toBeFalsy();
+          expect(pendingReview.sqlite.prepare(`SELECT b.status,i.handled FROM business_tasks b
+            JOIN review_inbox i ON i.task_id=b.id AND i.revision=b.revision WHERE b.id=?`).get(item.taskId))
+            .toEqual({status:"FOR_REVIEW",handled:0});
+        }
+      } finally { pendingReview.close(); }
       expect((await receipts()).map((item: { content: string }) => item.content).join("")).not.toContain("evidence");
       const approval = async (approved: boolean, count: number) => {
         const taskId = mounts.mock.calls.find(([ctx]) => ctx.run.id === origin)![0].run.taskId;
@@ -206,6 +225,12 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       await app.close();
       const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
+        for (const item of parallel) {
+          expect(db.sqlite.prepare(`SELECT b.status,i.handled,length(w.body) units,d.state
+            FROM business_tasks b JOIN review_inbox i ON i.task_id=b.id JOIN work_results w ON w.task_id=b.id
+            JOIN delivery_items l ON l.message_id=w.message_id JOIN deliveries d ON d.id=l.delivery_id WHERE b.id=?`).get(item.taskId))
+            .toMatchObject({status:"COMPLETED",handled:1,units:32000,state:"closed"});
+        }
         expect(db.getTask(cancelled.waitId)).toBeUndefined();
         expect(db.getTask(group.waitId)).toBeUndefined();
         db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);

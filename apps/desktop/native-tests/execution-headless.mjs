@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 // Exercise the native fixtures without a desktop window. Requires build:web.
 import { chromium, expect } from "@playwright/test";
 import { test } from "node:test";
@@ -12,7 +13,6 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "entra-headless-"));
   const host = await workspace({}, join(root, "case"), "Candidate", {
     codex: true,
-    execution: true,
   });
   const bin = join(root, "case", "bin");
   const child = spawn(
@@ -26,8 +26,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
         PATH: bin,
         TMPDIR: root,
         ENTRA_DATA_DIR: host.data,
-        ENTRA_EXECUTION_CODEX: join(bin, "codex"),
-        ENTRA_EXECUTION_SANDBOX: "1",
+        CODEX_HOME: join(root,"case","codex"),
         ENTRA_NATIVE_UI_TESTS: "1",
         ENTRA_ROUTINE_INTERVAL_MS: "0",
         ENTRA_SIMULATED_PROVIDERS: "0",
@@ -44,7 +43,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   });
   await waitFor(
     "candidate",
-    async () => (await host.api("health")).execution === 2,
+    async () => (await host.api("runtime/capabilities")).schemaVersion === 41,
   );
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
@@ -109,6 +108,7 @@ test("candidate desktop with isolated native fixtures", async (t) => {
   await t.test("process", async () => {
     await open("Process Bot", true);
     await enter("Fixture process pages");
+    await expect(feed).toContainText("检查完成。");
     await page.locator(".run-process > .process-toggle").click();
     await expect(page.locator(".process-comment")).toContainText(
       "正在核对构建结果。",
@@ -133,6 +133,12 @@ test("candidate desktop with isolated native fixtures", async (t) => {
     await approve();
     await expect(feed).toContainText("两个工作台的结果均已核对。");
     await expect(rows.filter({ hasText: "已交付" })).toHaveCount(2);
+    const answers = await feed.locator("article.assistant .bubble").allInnerTexts();
+    assert.deepEqual(answers.slice(-3).map(text => text.trim()), [
+      "我会分别核对 Alpha 和 Beta，再汇报结果。",
+      "我在核对你的问题。",
+      "两个工作台的结果均已核对。",
+    ]);
   });
   await t.test("main", async () => {
     await open("Queue Bot");

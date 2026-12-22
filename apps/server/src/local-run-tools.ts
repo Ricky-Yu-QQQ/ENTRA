@@ -1,7 +1,8 @@
+import { firstReceipt } from "./first-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
-import { fieldSchema, TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
+import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
 import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -33,19 +34,17 @@ export const runSchemas = {
         threadId: id.optional(), newWorkspace: fieldSchema("newWorkspace").trim().optional(), sourceTaskId: id.optional(),
         key: id.optional(), dependsOn: z.array(id).max(32).optional(),
       }).strict(),
-  report_workspace_progress: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict(),
+  wake_parent: executionInputs.wake_parent,
   list_tasks: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
 };
 export const taskExample = 'Example: {"title":"Review","description":"Check boundaries","newWorkspace":"QA"}. No channelSummary.';
-export const progressExample = 'Report progress while work remains. After verification send only the final reply. Example: {"message":"Review done, testing next","channelSummary":"Testing started"}.';
+export const wakeExample = 'Only for blockers requiring parent action. This ends the turn. Example: {"reason":"needs_decision","message":"Which signing identity should I use?"}';
 export const conditionalInputs = {
   start_task: runSchemas.start_task.refine(input => !(input.threadId && input.newWorkspace),
     "Choose threadId or newWorkspace, not both.").refine(input => input.taskId
       ? !!(input.threadId || input.newWorkspace) && !input.title && !input.description && !input.outcomeId &&
         !input.sourceTaskId && !input.key && !input.dependsOn
       : !!input.title && !!input.description, "Supply title and description, or taskId and one destination without new task fields."),
-  report_workspace_progress: runSchemas.report_workspace_progress.refine(input =>
-    !(input.needsUserInput && input.needsCoordination), "Only one of needsUserInput and needsCoordination may be true."),
 };
 const messagePageSize = 4000;
 const skillPageSize = 6000;
@@ -108,8 +107,13 @@ export function createRunToolServer(
   };
   const kind = database.getThread(run.conversationId)?.kind;
   const worker = kind === "side" || kind === "task";
+  const receiptGate = firstReceipt(database,run);
+  const action = (work:()=>unknown) => reply(()=>{
+    if (!worker) receiptGate.check();
+    return work();
+  });
   if (!worker) registerPlanningTools(mcp, context, database, reply);
-  if (connectors) registerConnectorTools(mcp, context, connectors, reply,
+  if (connectors) registerConnectorTools(mcp, context, connectors, action,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
@@ -332,8 +336,6 @@ export function createRunToolServer(
   }
   const assistantTools = context.assistantTools;
   if (assistantTools) {
-    const send = (input: SendAssistantMessage) => context.workspace && parseWorkspaceItemId(input.targetAgentId)
-      ? context.workspace.send(run, input, historyAfterSeq, () => context.authorize(true)) : assistantTools.send(input);
     mcp.registerTool("assistant_search", {
       description: "Find ENTRA Bots across the workspace by name, role, or host. Use the returned Bot ID for send_to_agent.",
       inputSchema: z.object({ query: z.string().trim().max(300).default(""), limit }).strict(),
@@ -343,15 +345,13 @@ export function createRunToolServer(
       return agents ? { agents } : assistantTools.search(query, limit);
     }));
 
-    const envelope = z.object({
-      targetAgentId: z.string().trim().min(1).max(193), message: z.string().trim().min(1).max(4000), artifactIds: z.array(z.string().uuid()).max(4).optional(),
-    });
     if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Give each post a UUID requestId and reuse it on retry.",
-      inputSchema:z.object({requestId:z.string().uuid().optional(),content:z.string().trim().min(1).max(16000),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
+      inputSchema:z.object({requestId:z.string().uuid().optional(),content:fieldSchema("userContent").trim(),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
     }, ({ content, kind, to, requestId }) => reply(() => {
       const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
-      const send = () => publishOnce(key, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
+      const publish = (id?:string) => publishOnce(id, ["user", content, kind, to], () => context.publishUser!(content, kind, to));
+      const send = () => kind==="ack" && !to ? receiptGate.submit(content,publish) : publish(key);
       try {
         return send();
       } catch (error) {
@@ -365,12 +365,13 @@ export function createRunToolServer(
       }
     }));
     mcp.registerTool("send_to_agent",{
-      description:"Send only authorized content to a Bot privately or a joined channel publicly. priority=false stores a note without waking a Bot. A receipt is not completion. For independent work requiring a result use response=result. To add instructions use relatedRequestId. Do not reassign without explicit user direction.",
-      inputSchema:z.object({target:z.object({type:z.enum(["agent","channel"]),id:envelope.shape.targetAgentId}).strict(),
-        message:envelope.shape.message,priority:z.boolean(),
-        response:z.enum(["explicit","result","none"]).optional(), relatedRequestId:id.optional(), sourceTaskId:id.optional(),
-        recipients:z.array(id).min(1).max(8).optional(),replyTo:z.string().uuid().optional(),artifactIds:envelope.shape.artifactIds,requestId:z.string().uuid().optional()}).strict(),
+      description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      inputSchema:executionInputs.send_to_agent.extend({
+        target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
+        recipients:z.array(id).min(1).max(8).optional(),
+      }).strict(),
     },input=>reply(async()=>{
+      if (!input.replyTo && !worker) receiptGate.check();
       if(input.recipients) {
         const current = database.getChannelDelivery(run.taskId);
         if (!context.channelTools || !current || input.target.type !== "channel" || current.channelId !== input.target.id ||
@@ -388,22 +389,11 @@ export function createRunToolServer(
         return publishOnce(input.requestId,["channel",input.target.id,input.message],
           ()=>context.publishChannel!(input.target.id,input.message));
       }
-      const result = input.response === "result";
-      if ((result || input.relatedRequestId || input.sourceTaskId) && (worker || !input.priority))
-        throw new ServiceError(400, "Independent work requires an active main chat");
-      if (input.sourceTaskId) {
-        const source = assistantTools.taskStatus(input.sourceTaskId).task;
-        if (!result || source.agentId !== run.agentId || database.getTask(source.id)?.source !== "task")
-          throw new ServiceError(404,"The source task is outside this Bot's work.");
-      }
       const message:SendAssistantMessage = {
         targetAgentId:input.target.id, message:input.message, priority:input.priority,
-        route:input.relatedRequestId ? "follow_up" : result ? "task" : "message",
-        taskId:input.relatedRequestId, sourceTaskId:input.sourceTaskId, artifactIds:input.artifactIds,
-        requestId:input.requestId, expectsReply:input.priority && input.response !== "none",
-        manual:!result && !input.relatedRequestId,
+        route:"message",artifactIds:input.artifactIds,requestId:input.requestId,
+        expectsReply:input.priority,manual:true,
       };
-      if (result && !input.relatedRequestId) return send(message);
       const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
         : assistantTools.send(message);
       return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
@@ -419,13 +409,13 @@ export function createRunToolServer(
       annotations: mutation,
     }, input => {
       const result = conditionalInputs.start_task.safeParse(input);
-      return result.success ? reply(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
+      return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
       inputSchema: z.object({ taskId: id, message }).strict(), annotations: mutation,
-    }, ({ taskId, message }) => reply(() => updateTask(taskId, message)));
+    }, ({ taskId, message }) => action(() => updateTask(taskId, message)));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -438,39 +428,35 @@ export function createRunToolServer(
     if (createWorkspace) mcp.registerTool("create_workspace", {
       description: "Create an empty workspace. Set autoArchive for temporary work. Keep it open for ongoing work or when requested.",
       inputSchema: z.object({ title, autoArchive: z.boolean().default(false) }).strict(), annotations: mutation,
-    }, ({ title, autoArchive }) => reply(() => createWorkspace(title, autoArchive)));
+    }, ({ title, autoArchive }) => action(() => createWorkspace(title, autoArchive)));
 
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
       inputSchema: z.object({ threadId: id, message: fieldSchema("workspaceMessage").trim(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId, message, taskId }) => reply(() => messageWorkspace(threadId, message, taskId)));
+    }, ({ threadId, message, taskId }) => action(() => messageWorkspace(threadId, message, taskId)));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {
       description: "Reopen this Bot's archived workspace only on an explicit user request to resume that work. Ask which workspace if ambiguous. Then use update_task for existing work, start_task for a new one.",
       inputSchema: z.object({ threadId: id }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId }) => reply(() => reopenWorkspace(threadId)));
+    }, ({ threadId }) => action(() => reopenWorkspace(threadId)));
 
     const archiveWorkspace = assistantTools.archiveWorkspace;
     if (archiveWorkspace) mcp.registerTool("archive_workspace", {
       description: "Archive a finished workspace when the user requests it. Keeps its history and allows it to be reopened. Requires no running or queued work in that workspace.",
       inputSchema: z.object({ threadId: id }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId }) => reply(() => archiveWorkspace(threadId)));
+    }, ({ threadId }) => action(() => archiveWorkspace(threadId)));
 
-    const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
-    if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: progressExample + " For group work include channelSummary, a short public update without logs, paths or private details. Report a distinct milestone while work remains or a blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
-      inputSchema: runSchemas.report_workspace_progress,
+    const wakeParent = assistantTools.wakeParent;
+    if (wakeParent) mcp.registerTool("wake_parent", {
+      description: wakeExample,
+      inputSchema: runSchemas.wake_parent,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, input => {
-      const result = conditionalInputs.report_workspace_progress.safeParse(input);
-      if (!result.success) return toolFailure(result.error.issues[0].message + " " + progressExample);
-      return reply(() => reportWorkspaceProgress(input.message, input.needsUserInput, input.needsCoordination, input.channelSummary));
-    });
+    }, input => reply(() => wakeParent(input.message, input.reason)));
 
     mcp.registerTool("list_tasks", {
       description: worker ? "List the assignment for this workspace. Limit: integer 1–12, default 5." : "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",

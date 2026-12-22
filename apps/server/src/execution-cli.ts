@@ -25,17 +25,36 @@ async function submit() {
     redirect: "error" as const,
     signal: AbortSignal.timeout(10000),
   };
-  const caps = await fetch(base + "execution/capabilities", options);
+  // The scoped v2 daemon forbids unknown routes. Only a missing v2
+  // endpoint permits a second, read-only probe before the single POST.
+  const v2 = await fetch(base + "execution/capabilities", options);
+  const native = v2.status === 404;
+  const caps = native ? await fetch(base + "runtime/capabilities", options) : v2;
   if (!caps.ok) throw Error();
-  acceptExecution(await caps.json());
+  const capabilities = await caps.json();
+  if (native)
+    z.object({
+      schemaVersion: z.literal(41),
+      privateSubmission: z.literal(true),
+    }).parse(capabilities);
+  if (!native) acceptExecution(capabilities);
   const response = await fetch(
     base + "conversations/" + conversationId + "/prompt",
     { ...options, method: "POST", body: JSON.stringify({ runId, content }) },
   );
   if (response.status !== 202) throw Error();
-  const receipt = z
-    .object({ requestId: z.literal(runId), turnId: z.string().uuid() })
-    .parse(await response.json());
+  const body = await response.json();
+  const receipt = native
+    ? z
+        .object({ runId: z.literal(runId), taskId: z.string().uuid() })
+        .transform(({ taskId }) => ({
+          requestId: runId,
+          turnId: "turn:" + taskId,
+        }))
+        .parse(body)
+    : z
+        .object({ requestId: z.literal(runId), turnId: z.string().uuid() })
+        .parse(body);
   process.stdout.write(JSON.stringify(receipt) + "\n");
 }
 export function submitExecution() {

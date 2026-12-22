@@ -1,6 +1,7 @@
+import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
-import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
+import { TaskSchema, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
@@ -63,8 +64,8 @@ export class TaskEngine {
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
-    { deferStart = false, externalMessage = false, outcomeActor = "user", id = randomUUID(), checkpointJson, createdAt }: {
-      deferStart?: boolean; externalMessage?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
+    { deferStart = false, externalMessage = false, outcomeActor = "user", origin, id = randomUUID(), checkpointJson, createdAt }: {
+      origin?: Turn["source"]; deferStart?: boolean; externalMessage?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
     } = {},
   ): Task {
     return this.journal.commit((append) => {
@@ -86,7 +87,7 @@ export class TaskEngine {
         attemptCount: 0, checkpointJson, createdAt: createdAt ?? now, updatedAt: now,
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
-      const task = this.saveTask(append, parsed.data);
+      const task = this.saveTask(append, parsed.data, undefined, origin);
       if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
       if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
       return task;
@@ -113,7 +114,7 @@ export class TaskEngine {
         this.database.getTask(reply.id)) return;
     const link = reply.assistantInteraction;
     const db = this.database.sqlite;
-    const report = db.prepare("SELECT 1 FROM workspace_inbox WHERE message_id=?").get(reply.id);
+    const report = db.prepare("SELECT json_extract(result,'$.peerTask') peer FROM workspace_inbox WHERE message_id=?").get(reply.id);
     const wait = link && !link.taskNeedsUserInput && link.workspaceActivity !== "progress" &&
       db.prepare(`SELECT w.id,json_extract(w.spec,'$.onComplete') AS mode FROM background_waits w
         WHERE conversation_id=? AND state='waiting' AND (json_extract(w.spec,'$.requestId')=? OR EXISTS (
@@ -121,10 +122,10 @@ export class TaskEngine {
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
     if (wait && !report) return;
-    if (report) {
+    if (report && !report.peer) {
       // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
       const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
-        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id ORDER BY t.created_at LIMIT 1`).get(conversation.id);
+        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
       const wake = wait && wait.mode === "resume" ? wait.id : queued?.wake_id;
       if (wake) {
         db.prepare("UPDATE workspace_inbox SET wake_id=? WHERE message_id=?").run(wake, reply.id);
@@ -144,7 +145,7 @@ export class TaskEngine {
     }
     this.createTask({ agentId: agent.id, conversationId: conversation.id, autoStart: true,
       title: "Respond to a Bot reply", description: "Review the Bot's result and update the user in this conversation." },
-    { id: reply.id, deferStart: !!report });
+    { id: reply.id, deferStart: !!report, origin: "resume" });
     if (report) this.database.afterCommit(() => {
       // Make the task durable immediately, even if the daemon exits during the short batching window.
       this.reportTimers.set(reply.id, setTimeout(() => {
@@ -213,12 +214,17 @@ export class TaskEngine {
   private trackedTask(task: Task, preview = false): Task & { preview?: string } {
     const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
     const focus = this.taskFocus(work);
-    const status = taskWaitingForWorkspaceInput(this.database, focus) ? "WAITING_USER" : focus.status;
-    if (!preview && work.length === 1 && status === task.status) return task;
+    const business = this.database.unified ? this.database.sqlite.prepare(
+      "SELECT status FROM business_tasks WHERE id=?").get(task.id)?.status : undefined;
+    const external = business === "WAITING_EXTERNAL";
+    const reviewPending = business === "FOR_REVIEW" && focus.status === "COMPLETED";
+    const status = taskWaitingForWorkspaceInput(this.database, focus)
+      ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
+    if (!preview && !reviewPending && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
     const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
     const text = preview ? this.database.taskPreview(work.at(-1)!) : undefined;
-    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt,
+    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt, ...(reviewPending && { reviewPending: true }),
       ...(text && text !== task.description && { preview: text.slice(0, 500) }) };
   }
 
@@ -489,19 +495,9 @@ export class TaskEngine {
       append(threadEvent(this.database.archiveThread(thread.id, null)!));
     }
     const leaseOwner = randomUUID();
-    const attempt = resumed ? task.attemptCount : task.attemptCount + 1;
-    const running = this.database.upsertTask({
-      ...task, status: "RUNNING", conversationId: conversation.id, attemptCount: attempt, errorMessage: null,
-      leaseOwner, leaseExpiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString(), updatedAt: now,
-    });
-    const providerId = conversation.runtimeOverride?.providerId ?? agent.providerId;
-    const run = this.database.upsertTaskRun(resumed ? {
-      ...resumed, status: "RUNNING", providerId, sessionId: resumed.providerId === providerId ? resumed.sessionId : null,
-    } : {
-      id: randomUUID(), taskId: task.id, agentId: agent.id, providerId,
-      conversationId: conversation.id, attempt, status: "RUNNING", startedAt: now,
-    });
-    const linked = this.database.upsertConversation({ ...conversation, activeRunId: run.id, updatedAt: now });
+    const { running, run, linked } = claimThread(this.database, task, conversation,
+      conversation.runtimeOverride?.providerId ?? agent.providerId, now, resumed?.id ?? randomUUID(),
+      { owner: leaseOwner, expiresAt: new Date(Date.parse(now) + leaseDurationMs).toISOString() }, resumed);
     append(taskUpdatedEvent(running, run.id));
     if (!resumed) this.appendRunEvent(append, run, "run_started", now);
     this.database.afterCommit(() => this.execute(running, run, linked, !!resumed, leaseOwner));
@@ -678,8 +674,8 @@ export class TaskEngine {
     return this.database.listTaskRuns(task.id).find(({ attempt }) => attempt === task.attemptCount);
   }
 
-  private saveTask(append: AppendEvent, task: Task, runId?: string): Task {
-    const saved = this.database.upsertTask(task);
+  private saveTask(append: AppendEvent, task: Task, runId?: string, origin?: Turn["source"]): Task {
+    const saved = this.database.upsertTask(task, origin);
     const mail=this.database.sqlite.prepare("SELECT * FROM mail_execution WHERE task=?").get(saved.id);
     if(mail){
       const done=["COMPLETED","FAILED","CANCELLED"].includes(saved.status);

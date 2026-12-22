@@ -1,3 +1,4 @@
+import { recoverChat } from "./execution-history.js";
 import {
   ConversationApprovalSchema,
   fieldSchema,
@@ -10,7 +11,7 @@ import type { ExecutionContext } from "./execution-runtime.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
-import type { ThreadScope } from "@entra/core";
+import type { ThreadScope } from "./core.js";
 import type { EntraDatabase } from "@entra/storage";
 
 const firstReply = z.object({
@@ -475,7 +476,7 @@ export class ExecutionDirectory {
               ? "<workspace_results>\n" +
                 JSON.stringify(ctx.results) +
                 "\n</workspace_results>"
-              : String(ctx.inputs[0].body),
+              : recoverChat(this.storage.sqlite, scope, ctx.runId, String(ctx.inputs[0].body)),
       });
       if (!automated && session.supportsSteer)
         this.steering.set(scope.conversationId, {

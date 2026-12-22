@@ -1,0 +1,208 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { it, expect } from "vitest";
+import { EntraDatabase, LocalFileStore, runMigrations } from "../src/index.js";
+
+it.each([false, true])(
+  "uses one execution state across a normal restart, previous database: %s",
+  (existing) => {
+    const root = mkdtempSync(join(tmpdir(), "entra-cutover-"));
+    const files = new LocalFileStore(root);
+    const path = join(files.dataDir, "entra.sqlite");
+    const seed = (storage: EntraDatabase) => {
+      storage.sqlite
+        .exec(`INSERT INTO providers(id,name,kind,command,args,isolated_home_dir,isolation_mode,capabilities,status,updated_at)
+      VALUES ('p','test','simulated','cmd','[]','/tmp','isolated','{}','ok','now');
+      INSERT INTO agents(id,name,description,role,provider_id,memory_scopes,skill_scopes,tool_permissions,workspace_path,status,created_at,updated_at)
+      VALUES ('a','test','','bot','p','[]','[]','[]','/tmp','active','now','now');
+      INSERT INTO conversations(id,title,agent_id,workspace_path,compaction_epoch,created_at,updated_at)
+      VALUES ('c','test','a','/tmp',0,'now','now')`);
+      storage.upsertTask({
+        id: "chat",
+        conversationId: "c",
+        agentId: "a",
+        title: "plan",
+        description: "options",
+        source: "chat",
+        status: "COMPLETED",
+        attemptCount: 1,
+        createdAt: "now",
+        updatedAt: "now",
+      });
+      storage.upsertTaskRun({
+        id: "run",
+        taskId: "chat",
+        conversationId: "c",
+        agentId: "a",
+        providerId: "p",
+        attempt: 1,
+        status: "COMPLETED",
+        startedAt: "now",
+        finishedAt: "now",
+      });
+      storage.upsertMessage({
+        id: "choice",
+        runId: "run",
+        conversationId: "c",
+        role: "user",
+        content: "second option",
+        createdAt: "now",
+      });
+    };
+    try {
+      if (existing) {
+        const old = new EntraDatabase(path);
+        try {
+          seed(old);
+        } finally {
+          old.close();
+        }
+      }
+      const storage = new EntraDatabase(path, { files });
+      try {
+        if (!existing) seed(storage);
+        const db = storage.sqlite;
+        expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(41);
+        expect(() => runMigrations(db)).toThrow(/Unsupported/);
+        expect(
+          db
+            .prepare(
+              "SELECT count(*) n FROM sqlite_schema WHERE name IN ('tasks','task_runs') AND type='table'",
+            )
+            .get()?.n,
+        ).toBe(0);
+        expect(
+          db.prepare("SELECT count(*) n FROM business_tasks").get()?.n,
+        ).toBe(0);
+        expect(storage.getMessage("choice")?.content).toBe("second option");
+        const chat = storage.getTask("chat")!;
+        storage.upsertTask({
+          ...chat,
+          id: "work",
+          source: "task",
+          status: "CREATED",
+          conversationId: null,
+          attemptCount: 0,
+        });
+        storage.planTask("work", "run", []);
+        storage.upsertTask({
+          ...storage.getTask("work")!,
+          conversationId: "c",
+          status: "QUEUED",
+        });
+        expect(
+          db.prepare("SELECT role FROM task_turns ORDER BY role").all(),
+        ).toEqual([{ role: "create" }, { role: "execute" }]);
+        expect(() =>
+          storage.upsertTaskRun({
+            ...storage.getTaskRun("run")!,
+            taskId: "work",
+          }),
+        ).toThrow("Run identity mismatch");
+        expect(() =>
+          storage.upsertTask({ ...chat, conversationId: null }),
+        ).toThrow("Turn owner mismatch");
+        db.exec("UPDATE turns SET state='CANCELLED' WHERE id='turn:work'");
+        expect(storage.getTask("work")?.status).toBe("CANCELLED");
+      } finally {
+        storage.close();
+      }
+      const next = new EntraDatabase(path, { files });
+      try {
+        expect(next.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual(
+          [],
+        );
+        expect(
+          next.sqlite.prepare("SELECT * FROM execution_messages").all(),
+        ).toEqual([{ message_id: "choice", run_id: "run" }]);
+        expect(next.getTaskRun("run")?.taskId).toBe("chat");
+        next.upsertTask({
+          ...next.getTask("chat")!,
+          id: "additional",
+          attemptCount: 0,
+        });
+        next.upsertMessage({
+          id: "additional",
+          role: "user",
+          runId: "run",
+          conversationId: "c",
+          content: "keep the old ID",
+          createdAt: "later",
+        });
+        expect(
+          next.sqlite
+            .prepare(
+              "SELECT source_id FROM turn_inputs WHERE turn_id='turn:chat' ORDER BY ordinal",
+            )
+            .all(),
+        ).toEqual([{ source_id: "choice" }, { source_id: "additional" }]);
+        expect(
+          next.sqlite
+            .prepare("SELECT id FROM turns WHERE id='turn:additional'")
+            .get(),
+        ).toBeUndefined();
+        expect(next.getTask("additional")?.status).toBe("COMPLETED");
+        expect(
+          readdirSync(root).filter((n) => n.endsWith(".verified")),
+        ).toHaveLength(Number(existing));
+      } finally {
+        next.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("preserves the original schema and rolls back every intermediate migration on conflict", () => {
+  const root = mkdtempSync(join(tmpdir(), "entra-rollback-"));
+  const files = new LocalFileStore(root);
+  const path = join(root, "entra.sqlite");
+  try {
+    const old = new EntraDatabase(path);
+    old.sqlite.exec("PRAGMA user_version=38; CREATE TABLE turns(id TEXT)");
+    old.close();
+    expect(() => new EntraDatabase(path, { files })).toThrow(/turns/);
+    const backup = readdirSync(root).find((name) =>
+      name.endsWith(".verified"),
+    )!;
+    for (const file of [path, join(root, backup, "entra.sqlite")]) {
+      const connection = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(
+          connection.prepare("PRAGMA user_version").get()?.user_version,
+        ).toBe(38);
+        expect(
+          connection.prepare("PRAGMA integrity_check").get()?.integrity_check,
+        ).toBe("ok");
+      } finally {
+        connection.close();
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects repeated starts before backup while a legacy result is unacknowledged", () => {
+  const root = mkdtempSync(join(tmpdir(), "entra-undrained-"));
+  const files = new LocalFileStore(root);
+  const path = join(root, "entra.sqlite");
+  try {
+    const old = new EntraDatabase(path);
+    old.sqlite.exec(`INSERT INTO mail_outbox(workspace,peer,id,action,payload,state)
+      VALUES('w','peer','key','result_ack','{}','unknown')`);
+    old.close();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(() => new EntraDatabase(path, { files })).toThrow(/not drained/);
+    }
+    expect(readdirSync(root).filter(n => n.startsWith(".pre-upgrade-"))).toEqual([]);
+    const original = new EntraDatabase(path);
+    expect(original.sqlite.prepare("SELECT state FROM mail_outbox").get()?.state).toBe("unknown");
+    original.close();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

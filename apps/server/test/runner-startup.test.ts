@@ -570,11 +570,8 @@ it("bounds public exchanges and stops without cancelling the next human request"
       const snapshot = (await request(app, room)).json();
       const handoff = snapshot.taskActivities.filter((a: { taskTitle: string }) => a.taskTitle === "Review handoff");
       expect(handoff.filter((a: { workspaceActivity: string }) => a.workspaceActivity === "started")).toHaveLength(1);
-      expect(handoff).toContainEqual(expect.objectContaining({
-        agentId: members[1], workspaceActivity: "progress", channelSummary: "Checked two files",
-        taskId: handoff[0].taskId, workspaceId: handoff[0].workspaceId,
-      }));
-      expect(JSON.stringify(snapshot)).not.toContain("Private audit details");
+      expect(handoff.some((a:{workspaceActivity:string})=>a.workspaceActivity==="progress")).toBe(false);
+      expect(JSON.stringify(snapshot)).not.toContain("Private workspace result.");
     }, { timeout: 5000 });
     for (const [content, authorAgentId] of [["Review verified", members[1]], ["Review and update verified", members[0]]]) {
       if (authorAgentId === members[0]) await send("Fixture channel workspace", [authorAgentId]);

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect, vi } from "vitest";
 import { candidate } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { startExecutionCopy } from "../src/execution-daemon.js";
+import { startExecutionCopy } from "./v40-daemon.js";
 
 const transport = vi.hoisted(() => vi.fn());
 vi.mock("../src/dot-mcp/webhook.js", async (importOriginal) => ({

@@ -4,7 +4,7 @@ import {
   input,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { ExecutionRuntime } from "../src/execution-runtime.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
 it.each([
   "chat",
   "channel",

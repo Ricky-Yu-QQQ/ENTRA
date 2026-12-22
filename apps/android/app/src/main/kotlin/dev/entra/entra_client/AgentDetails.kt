@@ -209,7 +209,7 @@ private fun AssistantInfo(
     }
     val paths = (listOf(bot.workspace) + model.threads.filter { it.botId == bot.id }.map { it.workspace })
         .filter(String::isNotBlank).distinct()
-    val taskCount = model.tasks.count { it.text("agentId") == bot.id && it.text("status") !in setOf("COMPLETED", "FAILED", "CANCELLED") }
+    val taskCount = model.tasks.count { it.text("agentId") == bot.id && it.taskDisplayStatus() !in setOf("COMPLETED", "FAILED", "CANCELLED") }
     val query = mapOf("agentId" to bot.id)
     val goals = if (model.connected) rememberResource(model, "api/outcomes", query = query).data else null
     val rules = if (model.connected) rememberResource(model, "api/routines", query = query).data else null

@@ -5,7 +5,7 @@ import {
   TurnScheduler,
   type Attempt,
   type ThreadScope,
-} from "@entra/core";
+} from "./core.js";
 import { executionInputs, parseAgentSend } from "@entra/contracts";
 
 export type Packet = ReturnType<typeof parseAgentSend> & {

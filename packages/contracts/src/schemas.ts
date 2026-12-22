@@ -431,6 +431,7 @@ export const TaskSchema = z.object({
   title: z.string(),
   description: z.string(),
   status: TaskStatusSchema,
+  reviewPending: z.boolean().optional(),
   priority: z.enum(["low", "medium", "high", "urgent"]).default("medium"),
   attemptCount: z.number().int().nonnegative(),
   maxAttempts: z.number().int().positive().default(3),

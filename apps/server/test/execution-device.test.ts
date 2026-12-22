@@ -8,7 +8,7 @@ import {
   candidateStorage,
   scope,
 } from "../../../packages/core/test/turn-runtime-fixture.js";
-import { createEntraServer } from "../src/app.js";
+import { createFixtureServer } from "./v40-app.js";
 
 it("negotiates device writes, checks the host grant and rejects a revoked paired device", async () => {
   const dir = mkdtempSync(join(tmpdir(), "device-test-"));
@@ -24,7 +24,7 @@ it("negotiates device writes, checks the host grant and rejects a revoked paired
     tailnetNodeName: "fixture.example.ts.net",
   });
   let allowed = false;
-  const app = createEntraServer({
+  const app = createFixtureServer({
     webDir: dir,
     execution: {
       storage,

@@ -1229,7 +1229,7 @@ export class ChannelService {
     const scheduler = this.scheduler();
     const task = scheduler.createTask(
       { agentId, conversationId: threadId, title: channel.title, description, autoStart: true },
-      { deferStart: true },
+      { deferStart: true, origin: "channel" },
     );
     this.database.addChannelDelivery({
       id: task.id,

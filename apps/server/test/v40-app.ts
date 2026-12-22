@@ -1,12 +1,13 @@
-import { executionTools, toolPath } from "./execution-native-tools.js";
-import { processQuery, processView } from "./process-view.js";
+import { visibleSql, historySql } from "./v40/execution-history.js";
+import { executionTools, toolPath } from "./v40/execution-native-tools.js";
+import { processQuery, processView } from "../src/process-view.js";
 import {
   botInput,
   sideInput,
   type ExecutionDirectory,
-} from "./execution-directory.js";
+} from "./v40/execution-directory.js";
 import serverPackage from "../package.json" with { type: "json" };
-import { LocalAuth, loadLocalToken } from "./local-auth.js";
+import { LocalAuth, loadLocalToken } from "../src/local-auth.js";
 import { PairingService } from "@entra/core";
 import serveStatic from "@fastify/static";
 import { mkdtempSync, rmSync, realpathSync } from "node:fs";
@@ -16,9 +17,9 @@ import {
   type ExecutionFiles,
   resultFiles,
   sendArtifact,
-} from "./execution-files.js";
+} from "./v40/execution-files.js";
 import { RoutineScheduler } from "@entra/cognition";
-import { ExecutionMail, type Packet } from "./execution-mail.js";
+import { ExecutionMail, type Packet } from "./v40/execution-mail.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
 import websocket from "@fastify/websocket";
@@ -26,8 +27,8 @@ import {
   streamJournal,
   journalOptions,
   type JournalQuery,
-} from "./journal-stream.js";
-import type { FastifyInstance } from "fastify";
+} from "../src/journal-stream.js";
+import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   MessageSchema,
@@ -35,19 +36,20 @@ import {
   maxChatRequestBytes,
   inputLimits,
 } from "@entra/contracts";
-import { EventJournal, type ThreadScope } from "@entra/core";
-import { ExecutionRuntime } from "./execution-runtime.js";
-import { historyPage, traceVersion } from "./history-page.js";
-import type { ReceiptService } from "./wake.js";
+import { EventJournal } from "@entra/core";
+import type { ThreadScope } from "./v40/core.js";
+import { ExecutionRuntime } from "./v40/execution-runtime.js";
+import { historyPage, traceVersion } from "../src/history-page.js";
+import type { ReceiptService } from "./v40/wake.js";
 
 declare module "fastify" {
   interface FastifyInstance {
-    readonly executionDot?: import("./dot-mcp/bridge.js").DotBridge;
+    readonly executionDot?: import("../src/dot-mcp/bridge.js").DotBridge;
   }
 }
 export interface ExecutionHost {
   routineId?: string;
-  dot?: { bridge: import("./dot-mcp/bridge.js").DotBridge; port: number };
+  dot?: { bridge: import("../src/dot-mcp/bridge.js").DotBridge; port: number };
   storage: EntraDatabase;
   copy?: LocalFileStore;
   directory?: ExecutionDirectory;
@@ -65,7 +67,7 @@ export interface ExecutionHost {
     remoteHost: string;
     workspace: string;
     hosts: Pick<
-      import("./workspace-hosts.js").WorkspaceHosts,
+      import("../src/workspace-hosts.js").WorkspaceHosts,
       "connectorDirectory"
     >;
     secret: string;
@@ -617,25 +619,7 @@ export function executionApp(
       },
     });
   }
-  const visibleSql = (
-    run = "x.run_id",
-  ) => `SELECT m.id,m.conversation_id conversationId,m.seq,m.role,m.content,m.created_at createdAt,${run} runId
-      FROM messages m LEFT JOIN execution_messages x ON x.message_id=m.id LEFT JOIN runs r ON r.id=x.run_id
-      WHERE m.conversation_id=? AND EXISTS(SELECT 1 FROM turn_inputs i WHERE i.conversation_id=m.conversation_id
-        AND i.scope_id=? AND i.generation=? AND i.agent_id=? AND (i.source_kind='chat' OR
-          (i.source_kind='automation' AND m.role='assistant' AND i.turn_id=r.turn_id AND EXISTS(
-            SELECT 1 FROM automation_runs a WHERE a.turn_id=i.turn_id AND a.rule_id=i.source_id AND a.trigger_id=i.event_id)) OR
-          (i.source_kind='resume' AND EXISTS(SELECT 1 FROM deliveries d WHERE d.id=m.id AND d.state='closed')))
-        AND (i.turn_id=r.turn_id OR (m.role='user' AND i.source_id=m.id)))`;
-  // A user message can be published before claim. Associate it with the
-  // actual attempt only on history reads, leaving journal replay immutable.
-  const history = db.prepare(
-    visibleSql(`coalesce(x.run_id,
-    CASE WHEN m.role='user' THEN (SELECT a.id FROM turn_inputs src JOIN runs a ON a.turn_id=src.turn_id
-      WHERE src.conversation_id=m.conversation_id AND src.source_kind='chat' AND src.source_id=m.id
-        AND src.scope_id=? AND src.generation=? AND src.agent_id=?
-      ORDER BY a.attempt DESC LIMIT 1) END)`) + " ORDER BY m.seq",
-  );
+  const history = db.prepare(historySql + " ORDER BY m.seq");
   const one = db.prepare(visibleSql() + " AND m.id=?");
   const lookup = (key: string) => {
     const row = db
@@ -1491,4 +1475,10 @@ export function executionApp(
     };
   });
   return app;
+}
+
+
+// Frozen v40 interoperability harness. Never imported by the production daemon.
+export function createFixtureServer(options: {execution: ExecutionHost; routinePollIntervalMs?:number; webDir?:string}) {
+  return executionApp(Fastify({routerOptions:{maxParamLength:193}}),options.execution,options.routinePollIntervalMs,options.webDir);
 }

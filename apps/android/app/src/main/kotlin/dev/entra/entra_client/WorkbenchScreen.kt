@@ -375,6 +375,7 @@ internal fun statusText(status: String): String = when (status) {
     "WAITING_USER" -> "等候回复"
     "WAITING_APPROVAL" -> "等候审批"
     "WAITING_EXTERNAL" -> "等候外部"
+    "FOR_REVIEW" -> "待验收"
     "RETRYING" -> "正在重试"
     "COMPLETED" -> "已完成"
     "FAILED" -> "失败"

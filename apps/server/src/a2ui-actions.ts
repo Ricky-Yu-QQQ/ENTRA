@@ -22,7 +22,7 @@ export class A2uiActionJournal extends EventJournal {
         conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         instance_id TEXT NOT NULL,
         surface_id TEXT NOT NULL,
-        followup_task_id TEXT NOT NULL REFERENCES tasks(id),
+        followup_task_id TEXT NOT NULL REFERENCES ${storage.unified ? "turn_metadata" : "tasks"}(id),
         action TEXT NOT NULL,
         submitted_at TEXT NOT NULL,
         UNIQUE (conversation_id, instance_id, surface_id)

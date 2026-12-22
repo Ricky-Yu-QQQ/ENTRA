@@ -1,12 +1,12 @@
-import { DotBridge } from "./dot-mcp/bridge.js";
-import { loadLocalToken } from "./local-auth.js";
+import { DotBridge } from "../src/dot-mcp/bridge.js";
+import { loadLocalToken } from "../src/local-auth.js";
 import { createHash } from "node:crypto";
-import { ExecutionDirectory } from "./execution-directory.js";
+import { ExecutionDirectory } from "./v40/execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
-import { EntraDatabase, LocalFileStore } from "@entra/storage";
-import { createEntraServer } from "./app.js";
+import { backupExecutionSource, EntraDatabase, LocalFileStore } from "@entra/storage";
+import { createFixtureServer } from "./v40-app.js";
 
 // Never fall through to the legacy daemon when a dedicated copy is unusable.
 export function startExecutionCopy(
@@ -87,6 +87,7 @@ export function startExecutionCopy(
         if (version !== 40 || !dot.current(probe))
           throw Error("Dot owner not bound");
       } else simulatedScope(probe);
+      if (version === 39) backupExecutionSource(probe, files);
     } finally {
       probe.close();
     }
@@ -110,7 +111,7 @@ export function startExecutionCopy(
         : simulatedScope(db);
     if (!scope) throw Error("Unbound execution main");
     const routineId = main ? process.env.ENTRA_EXECUTION_ROUTINE : undefined;
-    const app = createEntraServer({
+    const app = createFixtureServer({
       routinePollIntervalMs: main
         ? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 60_000)
         : 0,
@@ -220,4 +221,12 @@ function dotBinding(root: string, raw: string) {
         };
     },
   };
+}
+
+if (import.meta.main) {
+  const app = startExecutionCopy(process.env.ENTRA_DATA_DIR,"127.0.0.1",process.env.ENTRA_WEB_DIR,
+    process.env.ENTRA_EXECUTION_SANDBOX==="1");
+  process.once("SIGTERM",()=>void app.close());
+  process.once("SIGINT",()=>void app.close());
+  void app.listen({port:Number(process.env.PORT),host:"127.0.0.1"});
 }

@@ -67,7 +67,7 @@ export function verifyNativeState(actual, port) {
 
 export async function verifyCandidateWindow(win, host) {
   if (process.env.ENTRA_NATIVE_EXECUTION_TESTS !== "1") return;
-  assert.equal((await host.api("health")).execution, 2);
+  assert.equal((await host.api("runtime/capabilities")).schemaVersion, 41);
   const expected = candidateAssets(await readFile(join(desktop, "dist/index.html"), "utf8"));
   const actual = await waitFor("candidate entry loaded", () => win.evaluate(() => {
     const paths = [...document.querySelectorAll('script[src],link[rel="stylesheet"]')]
@@ -153,26 +153,17 @@ async function bundleFor(fixture, parent) {
   return executable;
 }
 
-export async function workspace(fixture, directory, name, { codex = false, execution = false } = {}) {
+export async function workspace(fixture, directory, name, { codex = false } = {}) {
   await mkdir(directory);
   const data = join(directory, "workspace");
   await mkdir(data);
-  if (execution) {
-    run(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-      import { candidate } from "./packages/core/test/turn-runtime-fixture.ts";
-      const db = candidate(process.argv[1]);
-      db.exec("DELETE FROM conversations WHERE id!='main'");
-      db.close();
-    `, join(data, "execution.sqlite")]);
-  }
   const bin = join(directory, "bin");
   await mkdir(bin);
   const codexHome = join(directory, "codex");
   if (codex) {
     const runner = await readFile(join(repository, "apps/server/test/fixtures/runner-device-login.cjs"), "utf8");
     await mkdir(codexHome);
-    const identity = execution ? "const fixtureExecutionRoot = " + JSON.stringify(await realpath(data)) + ";\n" : "";
-    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${identity}${runner}`, { mode: 0o700 });
+    await writeFile(join(bin, "codex"), `#!${process.execPath}\n${runner}`, { mode: 0o700 });
     await writeFile(join(codexHome, "auth.json"), '{"fixture":true}', { mode: 0o600 });
   }
   const port = await privatePort();
@@ -180,8 +171,6 @@ export async function workspace(fixture, directory, name, { codex = false, execu
   const env = {
     HOME: directory, PATH: bin, TMPDIR: directory, XDG_CONFIG_HOME: join(directory, "xdg-config"), XDG_DATA_HOME: join(directory, "xdg-data"),
     CODEX_HOME: codexHome, GROK_HOME: join(directory, "grok"), ENTRA_DATA_DIR: data,
-    ...(execution ? { ENTRA_EXECUTION_SANDBOX: "1" } : {}),
-    ...(execution && codex ? { ENTRA_EXECUTION_CODEX: join(bin, "codex") } : {}),
     ENTRA_SIMULATED_PROVIDERS: codex ? "0" : "1", ENTRA_WORKSPACE_HOST_NAME: name, ENTRA_ROUTINE_INTERVAL_MS: "0",
     ENTRA_DESKTOP_PORT: String(port), ENTRA_NATIVE_UI_TESTS: "1", HOST: "127.0.0.1", PORT: String(port),
     ...(process.env.LLVM_PROFILE_FILE ? { LLVM_PROFILE_FILE: resolve(process.env.LLVM_PROFILE_FILE) } : {}),
@@ -209,13 +198,6 @@ export async function workspace(fixture, directory, name, { codex = false, execu
     assert.ok(response.ok, `${method} ${path} returned HTTP ${response.status}`);
     if (response.status === 204) return;
     const result = await response.json();
-    if (execution && codex && method === "POST" && (path === "agents" || path.endsWith("/side-threads"))) {
-      const { agentId, id } = result.conversation;
-      for (const key of [agentId, id]) assert.match(key, /^[0-9a-f-]{36}$/);
-      const isolated = join(data, "bots", agentId, id, "home");
-      await mkdir(isolated, { recursive: true, mode: 0o700 });
-      await writeFile(join(isolated, "auth.json"), '{"fixture":true}', { mode: 0o600, flag: "wx" });
-    }
     return result;
   }
 
