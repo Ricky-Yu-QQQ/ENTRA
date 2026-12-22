@@ -207,6 +207,7 @@ interface Execution {
   assistantRequest?: AssistantMessageRecord;
   channelDelivery?: ChannelDelivery;
   explicitChannel?: boolean;
+  privateReview?: boolean;
   sent?: Map<string,string>;
   formal?: {id:string;final:boolean};
   reminded?: boolean;
@@ -1274,7 +1275,12 @@ export class ExecutionCoordinator {
       const thread = this.database.getThread(conversation.id);
       const initialBranch = !baseline && !!thread?.branchMessageId;
       const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      execution.privateReview = !!this.database.sqlite.prepare(
+        "SELECT 1 FROM workspace_inbox WHERE wake_id=? AND json_extract(result,'$.peerTask') IS NOT NULL"
+      ).get(run.taskId);
       const workspaceInbox = this.options.workspaceInbox?.(run, historyAfterSeq);
+      if (execution.privateReview && !workspaceInbox?.request?.manual)
+        throw new ServiceError(403, "Missing private review recipient");
       execution.historyScope = { key: accessKey, floor: historyAfterSeq };
       const knownSession = sameAccess && baseline.epoch === conversation.compactionEpoch
         && saved && baseline.session_id === saved.id && baseline.prefix_hash === saved.lastPromptHash
@@ -1550,6 +1556,7 @@ export class ExecutionCoordinator {
   private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm") {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
+    if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
@@ -1590,9 +1597,10 @@ export class ExecutionCoordinator {
     let messageId: string | undefined;
     let traceMetrics = run.traceMetrics;
 
+    if (execution.privateReview && ["message_delta","a2ui_surface","a2ui_surface_deleted","tool_call","tool_update","plan_updated"].includes(event.type)) return;
     switch (event.type) {
       case "run_finished":
-        if (!execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+        if (!execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
             !execution.formal?.final && !execution.replies.size && !execution.surfaces.size && !event.artifacts?.length) {
           if (!execution.reminded && execution.handle && execution.mcp) {
             execution.reminded=true;
@@ -1844,7 +1852,7 @@ export class ExecutionCoordinator {
     const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
-    const artifacts = outcome.artifacts ?? run.artifacts;
+    const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
     const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
       ({ ...reply, content: chunks.join("") }));

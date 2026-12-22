@@ -1072,6 +1072,10 @@ if (agyUsage) {
             .then(()=>complete("")).catch(()=>complete("发送失败。"));
           break;
         }
+        if (!results && lines.some(line => line.includes('"body":"Check private artifact"'))) {
+          complete("Private workspace evidence");
+          break;
+        }
         const fixturePrefix = "Fixture reply: ";
         const canned = lines.find((line) => line.startsWith(fixturePrefix));
         if (canned?.includes("保留这条验收决定")) {

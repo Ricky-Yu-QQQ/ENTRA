@@ -19,6 +19,34 @@ export function installExecutionStorage(db: DatabaseSync) {
     CREATE TABLE review_notices(notice_id TEXT PRIMARY KEY REFERENCES messages(id),
       task_id TEXT NOT NULL,revision INTEGER NOT NULL,
       FOREIGN KEY(task_id,revision) REFERENCES review_inbox(task_id,revision));
+    CREATE TRIGGER confirm_peer_reply AFTER UPDATE OF status ON workspace_reply_log
+    WHEN NEW.status='delivered' AND NEW.origin=NEW.task BEGIN
+      UPDATE deliveries SET state='accepted',receipt='remote:'||NEW.task
+      WHERE id='peer:'||NEW.task AND state='unknown' AND body=NEW.body;
+    END;
+    CREATE TRIGGER confirm_local_reply AFTER UPDATE OF reply_message_id ON assistant_messages
+    WHEN NEW.reply_message_id IS NOT NULL AND NEW.route='message' BEGIN
+      UPDATE deliveries SET state='accepted',receipt='message:'||NEW.reply_message_id
+      WHERE id='peer:'||NEW.task_id AND state='unknown';
+    END;
+    CREATE TRIGGER close_peer_review AFTER UPDATE OF state ON deliveries
+    WHEN NEW.state='accepted' AND NEW.id LIKE 'peer:%' BEGIN
+      INSERT OR IGNORE INTO task_turns
+        SELECT b.id,i.review_turn,k.role,b.revision FROM delivery_items d
+        JOIN business_tasks b ON b.id=d.task_id AND b.revision=d.revision AND b.status='FOR_REVIEW'
+        JOIN review_inbox i ON i.task_id=b.id AND i.revision=b.revision
+        CROSS JOIN (SELECT 'review' role UNION ALL SELECT 'deliver') k
+        WHERE d.delivery_id=NEW.id AND i.handled=0 AND i.review_turn IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM task_turns l JOIN turns t ON t.id=l.turn_id
+          WHERE l.task_id=b.id AND l.role IN ('execute','supplement') AND t.state NOT IN ('CANCELLED','FAILED','COMPLETED'));
+      UPDATE review_inbox SET handled=1 WHERE (task_id,revision,review_turn) IN (
+        SELECT d.task_id,d.revision,l.turn_id FROM delivery_items d JOIN task_turns l
+        ON d.task_id=l.task_id AND d.revision=l.revision AND l.role='deliver' WHERE d.delivery_id=NEW.id);
+      UPDATE business_tasks SET status='COMPLETED' WHERE status='FOR_REVIEW' AND (id,revision) IN (
+        SELECT d.task_id,d.revision FROM delivery_items d JOIN review_inbox i
+        ON d.task_id=i.task_id AND d.revision=i.revision WHERE d.delivery_id=NEW.id AND i.handled=1);
+      UPDATE deliveries SET state='closed' WHERE id=NEW.id;
+    END;
     CREATE TRIGGER link_plan AFTER INSERT ON task_plans
       WHEN EXISTS(SELECT 1 FROM business_tasks WHERE id=NEW.task_id) BEGIN
       UPDATE business_tasks SET origin_conversation_id=(SELECT conversation_id FROM run_metadata WHERE id=NEW.origin_run_id)

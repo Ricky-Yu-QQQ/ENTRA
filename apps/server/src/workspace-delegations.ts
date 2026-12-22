@@ -215,7 +215,7 @@ export class WorkspaceDelegations {
     await this.requireCapacity(incoming.hostId,incoming.sourceAgentId,text);
     if (this.database.getConversation(run.conversationId)?.activeRunId!==run.id) return delivery("cancelled");
     if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
-    if (!this.assistants.claimReply(taskId, requestId, text)) return delivery("rejected");
+    if (!this.assistants.claimReply(taskId, requestId, text,run.id)) return delivery("rejected");
     return this.sendClaimedReply(run, taskId, incoming, text);
   }
 
@@ -726,6 +726,32 @@ export class WorkspaceDelegations {
   }
 
   inbox(run: TaskRun, historyAfterSeq: number): { request?: AssistantInboxItem; replies: AssistantInboxItem[] } {
+    // A review consumes only its own request. Do not claim notes or replies
+    // destined for unrelated turns when the owner is reviewing a peer result.
+    if (this.database.unified) {
+      const scope = this.database.sqlite.prepare(`SELECT json_extract(w.result,'$.peerTask') task
+        FROM workspace_inbox w WHERE w.wake_id=? AND json_extract(w.result,'$.peerTask') IS NOT NULL`).get(run.taskId);
+      if (scope) {
+        const taskId = String(scope.task);
+        const task = this.database.getTask(taskId);
+        if (!task || task.conversationId !== run.conversationId || task.agentId !== run.agentId || task.status === "CANCELLED")
+          throw new ServiceError(409, "Private review is no longer authorized");
+        const remote = this.incomingForRun({ ...run, taskId });
+        const mail = !remote && this.database.findAssistantMessage({taskId});
+        const sender = mail && this.database.getTaskRun(mail.senderRunId);
+        const requestId = remote?.id || (mail && mail.id);
+        const botId = remote ? workspaceItemId(remote.hostId, remote.sourceAgentId) : sender && sender.agentId;
+        const visible = requestId && this.database.sqlite.prepare(`SELECT 1 FROM messages
+          WHERE conversation_id=? AND seq>? AND json_extract(assistant_interaction,'$.requestId')=?
+          AND json_extract(assistant_interaction,'$.kind')='received' AND json_extract(assistant_interaction,'$.peerAgentId')=?`)
+          .get(run.conversationId,historyAfterSeq,requestId,botId || null);
+        if (!visible || !botId || !requestId || (remote && (!remote.manual || !remote.expectsReply)) ||
+            (mail && (mail.recipientAgentId !== run.agentId || !mail.expectsReply)))
+          throw new ServiceError(403, "Private review is outside the visible conversation");
+        return {request:{manual:true,requestId,botId,kind:"request",from:remote?.sourceName ?? botId,
+          body:remote ? remote.message : mail ? mail.body : "",artifactIds:[]}, replies:[]};
+      }
+    }
     const incoming = this.incomingForRun(run);
     const request = incoming && {
       manual:incoming.manual,requestId: incoming.id, botId:workspaceItemId(incoming.hostId,incoming.sourceAgentId), from: incoming.sourceName, body: incoming.review ? incoming.message+"\n"+incoming.review : incoming.message,

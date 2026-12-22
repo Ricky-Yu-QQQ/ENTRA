@@ -2382,6 +2382,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const continuation = "A Bot finished work requested in this conversation";
   const quiet = '"body":"Silent package check"';
   const privateCheck='"body":"Reply directly across hosts"';
+  const privateReview = Promise.withResolvers<string>();
+  const reviewEnd = Promise.withResolvers<void>();
   const turns = new Map([quiet,privateCheck, "Prepare cross-host regression", '"body":"Perform the Linux regression"', '"body":"Verify the Linux packages"', continuation]
     .map((text) => [text, { started: Promise.withResolvers<string>(), done: Promise.withResolvers<void>() }]));
   const summaries: string[] = [];
@@ -2393,6 +2395,11 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
   const hold = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (id, input) {
     const turn = input.text.includes(continuation) ? turns.get(continuation)
       : [...turns].find(([phrase]) => input.text.includes(phrase))?.[1];
+    if (input.text.includes("<workspace_results>") && input.text.includes("Peer evidence")) {
+      privateReview.resolve(input.runId);
+      expect(input.text).toContain("Private workspace evidence");
+      await reviewEnd.promise;
+    }
     if (input.text.includes(continuation)) resumedInputs.push(input.text);
     if (input.text.includes("All related tasks in this workspace have ended")) summaries.push(input.runId);
     turn?.started.resolve(input.runId);
@@ -2551,11 +2558,29 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
     const macId=(await api(mac,"workspace")).hostId;
-    const answer=(text:string)=>tool("send_to_agent",{target:{type:"agent",id:macId+"~"+source.agent.id},replyTo:direct.requestId,message:text,priority:true},receiver);
+    const delegated = await tool("start_task", { title:"Peer evidence", description:"Check private artifact", newWorkspace:"Private evidence" },receiver);
+    turns.get(privateCheck)!.done.resolve();
+    const reviewer=await privateReview.promise;
+    const context=mounts.mock.calls.find(([ctx])=>ctx.run.id===reviewer)![0];
+    expect(()=>context.publishUser!("Internal review", "final")).toThrow(/private request/);
+    const answer=(text:string)=>tool("send_to_agent",{target:{type:"agent",id:macId+"~"+source.agent.id},replyTo:direct.requestId,message:text,priority:true},reviewer);
     expect(await answer("confirmed")).toMatchObject({status:"delivered"});
     expect(await answer("confirmed")).toMatchObject({status:"duplicate"});
     expect(await answer("other")).toMatchObject({status:"rejected"});
-    turns.get(privateCheck)!.done.resolve();
+    reviewEnd.resolve();
+    await vi.waitFor(async()=>{
+      const state = new EntraDatabase(join(linuxData, "entra.sqlite"));
+      try {
+        expect(state.getTaskRun(reviewer)?.status).toBe("COMPLETED");
+        expect(state.sqlite.prepare(`SELECT d.state,w.body FROM deliveries d JOIN delivery_items l ON l.delivery_id=d.id
+          JOIN work_results w ON w.message_id=l.message_id WHERE l.task_id=?`).all(delegated.taskId))
+          .toEqual([{state:"closed",body:"Private workspace evidence"}]);
+        expect(state.sqlite.prepare("SELECT status FROM business_tasks WHERE id=?").get(delegated.taskId)?.status).toBe("COMPLETED");
+      } finally { state.close(); }
+      const main = (await api(linux,entryPath)).messages as Message[];
+      expect(main.filter(m=>m.runId===reviewer && m.role==="assistant" && !!m.content)).toEqual([]);
+      expect(main.some(m=>m.content.includes("Private workspace evidence"))).toBe(false);
+    },{timeout:5000});
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
     // Hold one mail envelope without breaking heartbeats. The sending run can query its
@@ -2583,6 +2608,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     }
     turns.get(continuation)!.done.resolve();
   } finally {
+    reviewEnd.resolve();
     for (const turn of turns.values()) turn.done.resolve();
     await Promise.allSettled([linux.close(), mac.close()]);
     hold.mockRestore();

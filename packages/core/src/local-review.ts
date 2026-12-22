@@ -106,3 +106,46 @@ export function acceptLocalReport(
     }
   });
 }
+
+// Bind a receipt to exactly the results the reviewer saw, before transport.
+// A later retry may confirm those references but never add a newer revision.
+export function preparePeerReport(
+  db: DatabaseSync,
+  runId: string,
+  task: string,
+  body: string,
+) {
+  const rows = db
+    .prepare(
+      `SELECT b.id,b.revision,w.message_id,b.origin_conversation_id,r.turn_id
+    FROM runs r JOIN turns t ON t.id=r.turn_id
+    JOIN workspace_inbox x ON 'turn:'||x.wake_id=t.id
+    JOIN review_notices n ON n.notice_id=x.message_id
+    JOIN business_tasks b ON b.id=n.task_id AND b.revision=n.revision
+      AND b.owner_agent_id=t.agent_id AND b.origin_conversation_id=t.conversation_id
+    JOIN work_results w ON w.task_id=b.id AND w.revision=b.revision
+    JOIN review_inbox i ON i.task_id=b.id AND i.revision=b.revision
+    WHERE r.id=? AND r.state='RUNNING' AND b.status='FOR_REVIEW' AND i.handled=0
+      AND json_extract(x.result,'$.peerTask')=?`,
+    )
+    .all(runId, task);
+  if (!rows.length) return;
+  const key = "peer:" + task;
+  if (
+    !db
+      .prepare("INSERT OR IGNORE INTO deliveries VALUES(?,?,?,'unknown',NULL)")
+      .run(key, rows[0].origin_conversation_id, body).changes
+  )
+    return;
+  for (const row of rows) {
+    db.prepare("INSERT INTO delivery_items VALUES(?,?,?,?)").run(
+      key,
+      row.id,
+      row.revision,
+      row.message_id,
+    );
+    db.prepare(
+      "UPDATE review_inbox SET review_turn=? WHERE task_id=? AND revision=?",
+    ).run(row.turn_id, row.id, row.revision);
+  }
+}
