@@ -89,7 +89,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
     const disableRuntimeConnectors = config?.disableRuntimeConnectors ?? savedConfig.disableRuntimeConnectors;
     const askRuntimeConnectors = config?.askRuntimeConnectors ?? savedConfig.askRuntimeConnectors;
     const permissionMode = config?.permissionMode ?? savedConfig.permissionMode;
-    const reopen = this.openSession({ ...savedConfig, deferSteer: config?.deferSteer, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, permissionMode }, { externalId, existing })
+    const reopen = this.openSession({ ...savedConfig, beforeNativeAction: config?.beforeNativeAction, deferSteer: config?.deferSteer, mcpServers, disableRuntimeConnectors, askRuntimeConnectors, permissionMode }, { externalId, existing })
       .finally(() => this.resuming.delete(sessionId));
     this.resuming.set(sessionId, reopen);
     return reopen;

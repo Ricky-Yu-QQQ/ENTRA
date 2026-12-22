@@ -393,6 +393,30 @@ if (agyUsage) {
         }
         if (lines.includes("Fixture native policy")) { complete(runtimeMode); break; }
         const scope = { threadId: params.threadId, turnId: turn.id };
+        const call = async (name, args) => {
+          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
+            const discovery = await fetch(codexMcp.url, {
+              method: "POST", headers: { ...codexMcp.http_headers,
+                "content-type": "application/json", accept: "application/json, text/event-stream" },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+            });
+            const { result } = await discovery.json();
+            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
+            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
+          }
+          const response = await fetch(codexMcp.url, {
+            method: "POST", headers: { ...codexMcp.http_headers,
+              "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+              name, arguments: args,
+            } }),
+          });
+          const { result } = await response.json();
+          if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
+          return JSON.parse(result.content[0].text);
+        };
+        const acknowledge = content => call("send_to_user", { kind: "ack", content })
+          .then(() => { acknowledged = true; });
         const askForApproval = (reason, resolve) => {
           pendingApproval = { id: randomUUID(), resolve };
           send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: {
@@ -690,35 +714,11 @@ if (agyUsage) {
           } });
           break;
         }
-        const call = async (name, args) => {
-          if (codexMcp.http_headers?.["x-entra-execution"] === "2") {
-            const discovery = await fetch(codexMcp.url, {
-              method: "POST", headers: { ...codexMcp.http_headers,
-                "content-type": "application/json", accept: "application/json, text/event-stream" },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-            });
-            const { result } = await discovery.json();
-            const allowed = name === "update_task" ? "update_task" : "send_to_user,start_task";
-            if (result.tools.map(t => t.name).sort().join() !== allowed) throw Error("Invalid tool grant");
-          }
-          const response = await fetch(codexMcp.url, {
-            method: "POST", headers: { ...codexMcp.http_headers,
-              "content-type": "application/json", accept: "application/json, text/event-stream" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-              name, arguments: args,
-            } }),
-          });
-          const { result } = await response.json();
-          if (!result || result.isError) throw new Error(`Fixture ${name} call failed`);
-          return JSON.parse(result.content[0].text);
-        };
-        const acknowledge = content => call("send_to_user", { kind: "ack", content })
-          .then(() => { acknowledged = true; });
         const assign = brief => call("start_task", brief.threadId ? brief : { ...brief, newWorkspace: brief.title });
         const workspaceReport = lines.indexOf("<workspace_results>");
         const results = workspaceReport < 0 ? "" : lines[workspaceReport + 1];
         const acceptResults = (content, requests) => {
-          const reviews = JSON.parse(results).filter(row => row.revision && (requests.includes(row.request) || (row.title === "Inventory" && row.report?.includes("Verify inventory"))))
+          const reviews = JSON.parse(results).filter(row => row.revision && (requests.includes(row.title) || requests.includes(row.request) || (row.title === "Inventory" && row.report?.includes("Verify inventory"))))
             .map(({ taskId, revision, messageId }) => ({ taskId, revision, messageId }));
           return call("send_to_user", { kind:"final", content, reviews }).then(() => complete(""))
             .catch(() => complete("核验失败"));
@@ -732,11 +732,11 @@ if (agyUsage) {
           break;
         }
         if (results.includes("采用发行签名证书继续核对。")) {
-          complete("已按发行签名证书完成验收。");
+          void acceptResults("已按发行签名证书完成验收。", ["核对签名证书"]);
           break;
         }
         if (results.includes("复核校验和。")) {
-          complete("补充的校验和检查已结束。");
+          void acceptResults("补充的校验和检查已结束。", ["安装包验收"]);
           break;
         }
         if (lines.includes("只处理新要求")) { complete("新要求已单独记录"); break; }
@@ -828,7 +828,7 @@ if (agyUsage) {
         }
         if (results.includes("等待安装包验收确认。")) {
           emitDelta("验收记录已核对。", "workspace-overview");
-          complete("安装包验收结果已汇总。", "workspace-result");
+          void acceptResults("安装包验收结果已汇总。", ["安装包验收"]);
           break;
         }
         const interleavedTask = "交错验收需要等待补充。";
@@ -895,7 +895,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("用发行签名证书。")) {
-          void call("list_tasks", { status: "WAITING_USER" }).then(({ tasks }) => {
+          void acknowledge("我会把证书名称转给工作区。").then(() => call("list_tasks", { status: "WAITING_USER" })).then(({ tasks }) => {
             const task = tasks.find(({ title }) => title === "核对签名证书");
             return call("update_task", { taskId: task.id, message: "采用发行签名证书继续核对。" });
           }).then(() => complete("我让验收任务继续了。"))

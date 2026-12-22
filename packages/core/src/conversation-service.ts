@@ -1875,7 +1875,7 @@ export class ExecutionCoordinator {
     const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
       ({ ...reply, content: chunks.join("") }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const last = replies.pop();
+    const last = execution.formal?.final ? undefined : replies.pop();
     const delivered = execution.formal && !last ? this.database.getMessage(execution.formal.id) : undefined;
     const finalContent = delivered?.content ?? last?.content ?? "";
     const replyPosition = last?.position;
