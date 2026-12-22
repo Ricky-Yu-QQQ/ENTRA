@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
-import { executionInputs, fieldSchema, TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
+import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
 import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -330,8 +330,6 @@ export function createRunToolServer(
   }
   const assistantTools = context.assistantTools;
   if (assistantTools) {
-    const send = (input: SendAssistantMessage) => context.workspace && parseWorkspaceItemId(input.targetAgentId)
-      ? context.workspace.send(run, input, historyAfterSeq, () => context.authorize(true)) : assistantTools.send(input);
     mcp.registerTool("assistant_search", {
       description: "Find ENTRA Bots across the workspace by name, role, or host. Use the returned Bot ID for send_to_agent.",
       inputSchema: z.object({ query: z.string().trim().max(300).default(""), limit }).strict(),
@@ -341,9 +339,6 @@ export function createRunToolServer(
       return agents ? { agents } : assistantTools.search(query, limit);
     }));
 
-    const envelope = z.object({
-      targetAgentId: z.string().trim().min(1).max(193), message: fieldSchema("agentMessage"), artifactIds: z.array(z.string().uuid()).max(4).optional(),
-    });
     if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Give each post a UUID requestId and reuse it on retry.",
       inputSchema:z.object({requestId:z.string().uuid().optional(),content:fieldSchema("userContent").trim(),kind:z.enum(["ack","progress","final"]).default("final"),to:z.literal("dm").optional()}).strict(),
@@ -363,11 +358,11 @@ export function createRunToolServer(
       }
     }));
     mcp.registerTool("send_to_agent",{
-      description:"Send only authorized content to a Bot privately or a joined channel publicly. priority=false stores a note without waking a Bot. A receipt is not completion. For independent work requiring a result use response=result. To add instructions use relatedRequestId. Do not reassign without explicit user direction.",
-      inputSchema:z.object({target:z.object({type:z.enum(["agent","channel"]),id:envelope.shape.targetAgentId}).strict(),
-        message:envelope.shape.message,priority:z.boolean(),
-        response:z.enum(["explicit","result","none"]).optional(), relatedRequestId:id.optional(), sourceTaskId:id.optional(),
-        recipients:z.array(id).min(1).max(8).optional(),replyTo:z.string().uuid().optional(),artifactIds:envelope.shape.artifactIds,requestId:z.string().uuid().optional()}).strict(),
+      description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      inputSchema:executionInputs.send_to_agent.extend({
+        target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
+        recipients:z.array(id).min(1).max(8).optional(),
+      }).strict(),
     },input=>reply(async()=>{
       if(input.recipients) {
         const current = database.getChannelDelivery(run.taskId);
@@ -386,22 +381,11 @@ export function createRunToolServer(
         return publishOnce(input.requestId,["channel",input.target.id,input.message],
           ()=>context.publishChannel!(input.target.id,input.message));
       }
-      const result = input.response === "result";
-      if ((result || input.relatedRequestId || input.sourceTaskId) && (worker || !input.priority))
-        throw new ServiceError(400, "Independent work requires an active main chat");
-      if (input.sourceTaskId) {
-        const source = assistantTools.taskStatus(input.sourceTaskId).task;
-        if (!result || source.agentId !== run.agentId || database.getTask(source.id)?.source !== "task")
-          throw new ServiceError(404,"The source task is outside this Bot's work.");
-      }
       const message:SendAssistantMessage = {
         targetAgentId:input.target.id, message:input.message, priority:input.priority,
-        route:input.relatedRequestId ? "follow_up" : result ? "task" : "message",
-        taskId:input.relatedRequestId, sourceTaskId:input.sourceTaskId, artifactIds:input.artifactIds,
-        requestId:input.requestId, expectsReply:input.priority && input.response !== "none",
-        manual:!result && !input.relatedRequestId,
+        route:"message",artifactIds:input.artifactIds,requestId:input.requestId,
+        expectsReply:input.priority,manual:true,
       };
-      if (result && !input.relatedRequestId) return send(message);
       const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
         : assistantTools.send(message);
       return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,

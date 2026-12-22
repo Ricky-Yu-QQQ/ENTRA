@@ -211,6 +211,7 @@ export class AssistantMessaging {
           peerAgentId: agent.id,
           peerName: agent.name,
           peerConversationId: run.conversationId,
+          peerMessageId: interactionMessageId(run.conversationId, requestId, "received"),
           traceRunId: run.id,
         },
         text,

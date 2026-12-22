@@ -1056,7 +1056,6 @@ if (agyUsage) {
           void call("assistant_search", { query: peer[1] })
             .then(({ agents }) => {
               const input = { message: peer[2], priority: peer[2]!=="Fixture private note",
-                ...(peer[2]==="检查安装包签名。" && {response:"result"}),
                 ...(file && { artifactIds: [file[1]] }) };
               return call("send_to_agent", { target: { type: "agent", id: agents[0].id }, ...input });
             }).then(() => complete(""))
@@ -1068,7 +1067,9 @@ if (agyUsage) {
           notify("item/started", { threadId: params.threadId, turnId: turn.id, item: { ...item, status: "inProgress" } });
           notify("item/completed", { threadId: params.threadId, turnId: turn.id,
             item: { ...item, status: "completed", result: { verified: true } } });
-          complete("签名检查通过。");
+          const mail = JSON.parse(lines[lines.lastIndexOf("<assistant_inbox>")+1]).find(item=>item.body==="检查安装包签名。");
+          void call("send_to_agent",{target:{type:"agent",id:mail.botId},priority:true,message:"签名检查通过。",replyTo:mail.requestId})
+            .then(()=>complete("")).catch(()=>complete("发送失败。"));
           break;
         }
         const fixturePrefix = "Fixture reply: ";
