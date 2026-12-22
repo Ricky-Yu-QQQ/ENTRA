@@ -882,9 +882,11 @@ test("macOS sends through the normal daemon and reloads the saved reply", async 
   const text="Fixture reply: Saved reply";
   await win.replaceText(composer, text);
   await win.key("\r", 36);
-  await win.text(".transcript", "Saved reply");
+  await waitFor("persisted assistant reply", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].at(-1)?.innerText.trim() === "Saved reply"));
   await win.evaluate(() => { location.reload(); });
-  await win.text(".transcript", "Saved reply");
+  await waitFor("persisted assistant reply", () => win.evaluate(() =>
+    [...document.querySelectorAll(".transcript article.assistant .bubble")].at(-1)?.innerText.trim() === "Saved reply"));
   const history = await host.api("conversations/"+conversation.id+"/messages");
-  assert.deepEqual(history.messages.slice(-2).map(m => m.content), [text, "Saved reply"]);
+  assert.deepEqual(history.messages.slice(-2).map(m => [m.role, m.content]), [["user", text], ["assistant", "Saved reply"]]);
 });
