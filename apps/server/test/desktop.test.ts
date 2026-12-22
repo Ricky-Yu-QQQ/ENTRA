@@ -1323,9 +1323,11 @@ it.each([
     const receipt = { deliveryId: normal.requestId };
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "pending" });
     expect(await tool(receiving, "get_delivery", receipt)).toMatchObject({ isError: true });
-    const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true});
+    const respond=(text:string)=>tool(receiving,"send_to_agent",{target:{type:"agent",id:sender.id},replyTo:normal.requestId,message:text,priority:true,artifactIds:[artifactId]});
     expect(await respond("Model answer")).toMatchObject({status:"delivered"});
     expect(await respond("Model answer")).toMatchObject({status:"duplicate"});
+    expect((await messages(origin.id)).find((m:Message)=>m.assistantInteraction?.kind==="reply" &&
+      m.assistantInteraction.requestId===normal.requestId)?.artifacts.map((a:{id:string})=>a.id)).toEqual([artifactId]);
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "delivered" });
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
     hold.get(questionKey)!.resolve();
@@ -1417,6 +1419,7 @@ it.each([
     }, 201);
     const room = `/api/channels/${channel.id}`;
     const threadId = (await api("GET", room)).members.find(({ agentId }: { agentId: string }) => agentId === sender.id).threadId;
+    await api("POST", `${room}/messages`, { content: " ".repeat(16000)+"x",targetAgentIds:[sender.id] }, 400);
     await api("POST", `${room}/messages`, { content: "Hold a private check in the room",targetAgentIds:[sender.id] }, 202);
     const heldRun = await vi.waitFor(() => {
       const id = [...inputs].find(([, text]) => text.includes("Hold a private check in the room"))?.[0];

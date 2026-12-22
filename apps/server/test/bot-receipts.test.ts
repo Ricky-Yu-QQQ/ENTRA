@@ -90,3 +90,17 @@ it("only exposes confirmed Dot reservations and silently expires abandoned ones"
     db.sqlite.close();
   }
 });
+
+it("exposes one stable scoped ID when the transport itself immediately returns pending",async()=>{
+  const db=new EntraDatabase();
+  try {
+    const receipts=new BotReceipts(db,"internal",async()=>true);
+    const scope={owner:randomUUID(),thread:randomUUID()};
+    const request=randomUUID(),bot=randomUUID(),deadline=Date.now()+botDeliveryTimeoutMs;
+    const send=()=>receipts.wait(scope,request,bot,deadline,Promise.resolve(delivery("pending")));
+    const result=await send();
+    expect(result).toHaveProperty("deliveryId");
+    expect(await send()).toMatchObject(result);
+    expect(receipts.get(scope,(result as Receipt).deliveryId).status).toBe("pending");
+  }finally{db.close()}
+});
