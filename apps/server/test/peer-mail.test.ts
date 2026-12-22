@@ -368,3 +368,21 @@ it("does not confirm an old channel write across lost authorization", async () =
   await vi.waitFor(() => expect(mail.outbox()[0].state).toBe("delivered"));
   expect(relay.mock.calls[1]).toEqual(relay.mock.calls[0]);
 });
+
+it("makes explicit revocation terminal even if a transport later returns success",async()=>{
+  const mail=open();
+  const reply=Promise.withResolvers<boolean>();
+  route.mockReturnValueOnce(reply.promise);
+  const pending=mail.queue(host,"bot_reply",prompt,{id:prompt});
+  Object.assign(node,{revokedConnectorHosts:()=>new Set([host])});
+  try {
+    active=false;
+    reply.resolve(true);
+    expect(await pending).toBe("rejected");
+    expect(mail.outbox()[0].state).toBe("rejected");
+    active=true;
+    time=10000;
+    mail.tick();
+    expect(route).toHaveBeenCalledTimes(1);
+  } finally { Reflect.deleteProperty(node,"revokedConnectorHosts"); }
+});

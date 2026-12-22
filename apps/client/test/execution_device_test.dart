@@ -7,6 +7,29 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('validates v41 receipts and cancels the confirmed run', () async {
+    String? id;
+    final client = HttpEntraApiClient(
+      baseUrl: Uri.parse('http://127.0.0.1:3192'),
+      bearerToken: 'fixture',
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/api/execution/capabilities') return http.Response('',404);
+        if (req.url.path == '/api/runtime/capabilities') return http.Response(
+          '{"schemaVersion":41,"privateSubmission":true,"messageUnits":8000}',200);
+        final run=jsonDecode(req.body)['runId'];
+        expect(run,isNotNull);
+        if(req.url.path.endsWith('/cancel')){
+          expect(run,id);
+          return http.Response('{"cancelled":true}',200);
+        }
+        id=run;
+        return http.Response(jsonEncode({'runId':run,'taskId':'f9bf3342-c816-446e-be2c-4fd1e3ed9c24'}),202);
+      }),
+    );
+    await client.prompt('one','hello');
+    await client.cancel('one');
+  });
+
   const caps = {
     'version': 2,
     'turns': true,

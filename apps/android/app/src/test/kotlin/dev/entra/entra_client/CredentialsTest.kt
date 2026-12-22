@@ -59,7 +59,7 @@ class ExecutionCapabilitiesTest {
             paths.add(req.url.encodedPath)
             val read = req.method == "GET"
             okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
-                .code(if (read) 200 else 202).message("fixture")
+                .code(if (read && caps.contains("schemaVersion") && req.url.encodedPath.contains("/execution/")) 404 else if (read) 200 else 202).message("fixture")
                 .body(okhttp3.ResponseBody.create(null, if (read) caps else receipt)).build()
         }.build()
         val connection = Connection(endpoint("http://127.0.0.1:3192"), "test", client)
@@ -71,6 +71,10 @@ class ExecutionCapabilitiesTest {
         assertThrows(ApiError::class.java) { submit() }
         receipt = json("requestId" to run, "turnId" to java.util.UUID.randomUUID().toString()).toString()
         assertEquals(run, submit().getString("requestId"))
-        assertEquals(2, paths.count { it.endsWith("/prompt") })
+        caps = """{"schemaVersion":41,"privateSubmission":true,"messageUnits":8000}"""
+        assertThrows(ApiError::class.java) { submit() }
+        receipt = json("runId" to run, "taskId" to java.util.UUID.randomUUID().toString()).toString()
+        assertEquals(run, submit().getString("runId"))
+        assertEquals(4, paths.count { it.endsWith("/prompt") })
     }
 }
