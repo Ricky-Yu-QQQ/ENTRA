@@ -2683,6 +2683,21 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       expect(main.filter(m=>m.runId===reviewer && m.role==="assistant" && !!m.content)).toEqual([]);
       expect(main.some(m=>m.content.includes("Private workspace evidence"))).toBe(false);
     },{timeout:5000});
+    const evidence = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    try {
+      const privateReplies = [receiver, reviewer].flatMap(id => evidence.listRunReplies(id));
+      expect(privateReplies.some(m => m.runId === receiver && m.content.length > 0)).toBe(true);
+      const hidden = new Set(privateReplies.map(m => m.id));
+      const history = await api(linux, entryPath + "?replyParts=1");
+      const index = await api(linux,"conversations?previews=1&replies=1");
+      const id = destination.conversation.id;
+      expect.soft(history.messages.some((m:Message) => hidden.has(m.id))).toBe(false);
+      expect.soft(Object.keys(history.replyPositions).some(key => hidden.has(key))).toBe(false);
+      expect.soft(Object.keys(history.replyParts).some(key => hidden.has(key))).toBe(false);
+      expect.soft(privateReplies.some(m => m.seq === index.previews[id]?.seq)).toBe(false);
+      expect.soft(privateReplies.some(m => m.seq === index.replySeqs[id])).toBe(false);
+      expect(history.messages.some((m:Message) => m.id === received.id)).toBe(true);
+    } finally { evidence.close(); }
     await vi.waitFor(async()=>expect(await tool("task_status",{taskId:direct.taskId},resumed)).toMatchObject({task:{status:"COMPLETED"}}),{timeout:6000});
     expect((await api(mac,path)).messages.filter((m:Message)=>m.assistantInteraction?.requestId===direct.requestId && m.assistantInteraction.kind==="reply")).toHaveLength(1);
     // Hold one mail envelope without breaking heartbeats. The sending run can query its
