@@ -1,3 +1,4 @@
+import { firstReceipt } from "./first-receipt.js";
 import { sendArtifact } from "./execution-files.js";
 import { readMessageFile } from "./message-files.js";
 import { delimiter } from "node:path";
@@ -528,6 +529,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
         summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
+        checkNativeAction: run => firstReceipt(database!,run).check(),
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant
@@ -1089,6 +1091,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get("/api/runtime/capabilities", () => ({
       schemaVersion: 41, privateSubmission: true, messageUnits: 8000,
+      nativeActionGate: "permission-callback", unattendedNativeActions: "not-intercepted",
+      unmountedMcp: "no-managed-tools",
     }));
     routes.get("/health", () => ({ ok: true, status: "ok", version: serverPackage.version }));
     routes.post(authSessionPath, (request, reply) => {

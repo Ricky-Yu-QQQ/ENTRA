@@ -503,6 +503,11 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       return;
     }
     const mcpServer = session.config.mcpServers?.find(({ name }) => name === mcpServerName);
+    if ((command || file || permissions || (mcpTool && mcpServerName !== "entra")) &&
+        session.config.beforeNativeAction?.() === false) {
+      session.rpc.reply(id, response("rejected"));
+      return;
+    }
     if (session.config.disableRuntimeConnectors && mcpServerName === "codex_apps") {
       session.rpc.reply(id, response("rejected"));
       return;

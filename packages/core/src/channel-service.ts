@@ -22,7 +22,7 @@ import type { TaskEngine } from "./task-engine.js";
 
 export interface ChannelToolset {
   history(limit: number, before?: number): { messages: ChannelMessage[]; nextBefore: number | null };
-  post(content: string): ChannelMessage;
+  post(content: string, final?: boolean): ChannelMessage;
   assign(agentIds: string[], message: string): { messageId: string; assignedAgentIds: string[] };
 }
 
@@ -746,7 +746,7 @@ export class ChannelService {
           .map(({ content, runId: _runId, ...row }) => ({ ...row, content: content.slice(0, 8000) }));
         return { messages, nextBefore: page.length > limit ? messages[0].seq : null };
       },
-      post: (content) => this.post(run, content),
+      post: (content, final = true) => this.post(run, content, undefined, final),
       assign: (ids, content) => {
         const message = this.post(run, content, ids);
         return { messageId: message.id, assignedAgentIds: message.audience!.targets.map((m) => m.id) };
@@ -802,7 +802,7 @@ export class ChannelService {
     });
   }
 
-  private post(run: TaskRun, content: string, ids?: string[]) {
+  private post(run: TaskRun, content: string, ids?: string[], final = true) {
     return this.journal.commit((append) => {
       const { delivery, channel } = this.authorize(run);
       const message = this.contribute(
@@ -814,7 +814,7 @@ export class ChannelService {
         ids,
         run.id,
       );
-      this.database.markChannelPosted(run.taskId, message.id);
+      if (final) this.database.markChannelPosted(run.taskId, message.id);
       return message;
     });
   }

@@ -90,6 +90,7 @@ export interface ExecutionCoordinatorOptions {
   assistantMessaging?: AssistantMessaging;
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
+  checkNativeAction?: (run: TaskRun) => void;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
   permissionMode?: (id: string) => SessionConfig["permissionMode"];
   runtimeConnectorsAsk?: (providerId: string) => boolean;
@@ -1350,6 +1351,13 @@ export class ExecutionCoordinator {
         ));
       const config: SessionConfig = {
         deferSteer,
+        beforeNativeAction: () => {
+          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+          try {
+            this.options.checkNativeAction?.(run);
+            return true;
+          } catch { return false; }
+        },
         agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
         worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
         permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
@@ -1564,7 +1572,7 @@ export class ExecutionCoordinator {
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
-      const message = tools.post(content);
+      const message = tools.post(content, kind === "final");
       if (kind === "final" && execution.handle && execution.provider.prepareNextTurn &&
           this.database.sqlite.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state='queued' LIMIT 1")
             .get(run.conversationId)) {
@@ -1644,8 +1652,7 @@ export class ExecutionCoordinator {
       }
       case "message_delta": {
         if (!event.delta) return;
-        if (event.phase === "commentary" || execution.explicitChannel || execution.formal?.final ||
-            (execution.formal && event.phase !== "final_answer")) {
+        if (event.phase === "commentary" || execution.explicitChannel || execution.formal?.final) {
           execution.hasCommentary=true;
           const id="commentary:"+ (event.itemId ?? execution.formal?.id ?? "text");
           const buffer = execution.commentary ??= new Map();
@@ -1834,7 +1841,9 @@ export class ExecutionCoordinator {
     const execution = this.active.get(runId);
     if (!execution || execution.completion || execution.cancellation) return;
     execution.mcp?.revoke();
+    const session = execution.handle?.id;
     this.complete(execution, {type:"run_finished",stopReason:"handed_off"});
+    if (session) void execution.provider.cancel(session).catch(() => undefined);
   }
 
   private complete(execution: Execution, outcome: TerminalOutcome): void {

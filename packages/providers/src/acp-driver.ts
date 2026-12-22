@@ -151,7 +151,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       if ("type" in server && record(caps.mcpCapabilities)[server.type] !== true) {
         // ACP always supports stdio. Keep the run credential out of argv and use
         // the same revocable loopback endpoint and approval gates as HTTP clients.
-        if (this.id === "antigravity-acp" && server.name === "entra" && server.type === "http" &&
+        if ((this.grokCompatibility || this.id === "antigravity-acp") && server.name === "entra" && server.type === "http" &&
             /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(server.url)) {
           mcpServers.push({ name: server.name, command: process.execPath, args: ["-e", localMcpRelay],
             env: [{ name: "ENTRA_RUN_MCP", value: JSON.stringify({ url: server.url, headers: server.headers }) }] });
@@ -469,6 +469,13 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     // ENTRA server can delegate approval to its own per-call permission checks.
     const input = record(tool.rawInput);
     const name = asString(input.tool_name);
+    const managed = input.variant === "UseTool" && name?.startsWith("entra__") &&
+      tool.title === name && session.handle.mcpServerNames?.includes("entra");
+    if (!managed && !["read", "search", "think"].includes(String(tool.kind)) &&
+        session.config.beforeNativeAction?.() === false) {
+      session.rpc.reply(id, cancelled);
+      return;
+    }
     // Ordinary MCP server names cannot contain a colon. Do not infer managed
     // status from a user-configured server called github or gmail.
     if (this.grokCompatibility && input.variant === "UseTool" && name?.startsWith("managed_gateway:") && tool.title === name) {
