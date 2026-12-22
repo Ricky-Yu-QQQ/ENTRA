@@ -66,6 +66,8 @@ it.each([false, true])(
         if (!existing) seed(storage);
         const db = storage.sqlite;
         expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(41);
+        expect(() => db.exec("UPDATE tasks SET status='FAILED' WHERE id='missing'")).toThrow(/view/);
+        expect(() => db.exec("UPDATE task_runs SET status='FAILED' WHERE id='missing'")).toThrow(/view/);
         expect(() => runMigrations(db)).toThrow(/Unsupported/);
         expect(
           db

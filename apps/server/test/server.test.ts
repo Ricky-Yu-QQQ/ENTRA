@@ -756,6 +756,11 @@ describe("M4 API", () => {
         result: { runId: expect.any(String), messageId: expect.any(String), summary: expect.any(String) },
       }]);
     });
+    const index = await http(200, { url: "/api/conversations?threads=1" });
+    const [{result}] = (await http(200, { url: `${routineUrl}/runs` })).runs;
+    expect(result.conversationId).toBeTruthy();
+    for (const list of [index.conversations,index.threads])
+      expect(list).not.toContainEqual(expect.objectContaining({id:result.conversationId}));
     await app.close();
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     try {
