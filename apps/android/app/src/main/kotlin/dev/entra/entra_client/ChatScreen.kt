@@ -1235,18 +1235,12 @@ private fun MessageBubble(
     val taskId = interaction?.string("taskId")
     if (own && taskId != null && openPlanning != null && kind != "received") {
         val activity = interaction.string("workspaceActivity")
-        val label = when {
-            interaction.optBoolean("taskUpdateByUser") -> "已补充任务信息"
-            else -> when (activity) {
-                "started" -> "派发任务"
-                "updated" -> "补充任务要求"
-                "progress" -> "收到任务进度"
-                "completed" -> "完成任务"
-                "failed" -> "任务失败"
-                "cancelled" -> "任务已取消"
-                else -> "查看任务"
-            }
-        }
+        val label = taskActivityLabel(
+            activity,
+            taskUpdateByUser = interaction.optBoolean("taskUpdateByUser"),
+            delivery = interaction.string("workspaceDelivery")?.takeIf { interaction.string("workspaceDelegationId") == null },
+            reportId = interaction.string("reportMessageId"),
+        )
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             ChatActivity({
                 if (activity == "started" && linkedThread != null) openLinked() else openPlanning("tasks", taskId)

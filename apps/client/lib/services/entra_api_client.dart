@@ -1163,8 +1163,9 @@ class HttpEntraApiClient
         receipt is Map &&
         receipt['requestId'] == id &&
         receipt['message'] is Map &&
-        receipt['message']['id'] == id)
+        receipt['message']['id'] == id) {
       return; // External Dot message, no local run.
+    }
     final key = protocol == 41 ? 'runId' : 'requestId';
     final task = protocol == 41 ? 'taskId' : 'turnId';
     if (response.statusCode != 202 ||

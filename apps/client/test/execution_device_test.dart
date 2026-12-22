@@ -15,13 +15,15 @@ void main() {
       bearerToken: 'fixture',
       httpClient: MockClient((req) async {
         if (req.method == 'GET') probes.add(req.url.path);
-        if (req.url.path == '/api/execution/capabilities')
+        if (req.url.path == '/api/execution/capabilities') {
           return http.Response('', 404);
-        if (req.url.path == '/api/runtime/capabilities')
+        }
+        if (req.url.path == '/api/runtime/capabilities') {
           return http.Response(
             '{"schemaVersion":41,"privateSubmission":true,"messageUnits":8000}',
             200,
           );
+        }
         final run = jsonDecode(req.body)['runId'];
         expect(run, isNotNull);
         if (req.url.path.endsWith('/cancel')) {

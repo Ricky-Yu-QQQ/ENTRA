@@ -2602,6 +2602,18 @@ class _ConversationPaneState extends State<_ConversationPane> {
       ])
         if (chat.agentId == agent?.id) chat.id: chat,
     };
+    UiText completionLabel(AssistantInteractionModel interaction) {
+      if (interaction.taskId == null || interaction.workspaceDelegationId != null) {
+        return UiText.workspaceTaskCompleted;
+      }
+      return switch (interaction.workspaceDelivery) {
+        'reported' when interaction.reportMessageId?.trim().isNotEmpty == true =>
+          UiText.workspaceResultDelivered,
+        'queued' || 'context' => UiText.workspaceResultReceived,
+        _ => UiText.workspaceTaskCompleted,
+      };
+    }
+
     bool isOwnInteraction(AssistantInteractionModel? interaction) =>
         interaction != null && interaction.peerAgentId == agent?.id;
     ConversationModel? linkedChat(MessageModel message) =>
@@ -2734,7 +2746,9 @@ class _ConversationPaneState extends State<_ConversationPane> {
                       switch (message.assistantInteraction?.workspaceActivity) {
                         'updated' => UiText.workspaceTaskUpdated,
                         'progress' => UiText.workspaceTaskProgress,
-                        'completed' => UiText.workspaceTaskCompleted,
+                        'completed' => completionLabel(
+                          message.assistantInteraction!,
+                        ),
                         'failed' => UiText.workspaceTaskFailed,
                         'cancelled' => UiText.workspaceTaskCancelled,
                         _ =>
