@@ -372,6 +372,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const pairingFailures = createPairingLimiter(10, 100, "Too many invalid pairing codes");
   const deviceSockets = new Map<string, Set<websocket.WebSocket>>();
   let database: EntraDatabase | undefined;
+  const privacy = privateWork(() => database!);
   let execution: ExecutionCoordinator | undefined;
   let journal: A2uiActionJournal;
   let agents: AgentService;
@@ -516,7 +517,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         listAgents: listBots,
         handle: (call, origin) => call.action === "mail" ? receiveMail(origin,call.data) :
           call.action === "channel_sync" ? peers.sync(origin, call.data) :
-          call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin),
+          call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin, privacy.visible),
         changed: () => publishResource("workspace_updated", {}),
         deviceChanged,
         diagnostic: (entry) => app.log.info(entry, "Workspace connection"),
@@ -777,8 +778,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
-    const privacy = privateWork(() => database!);
     routes.addHook("preHandler", async request => {
+      if (request.routeOptions.url?.startsWith("/api/approvals/:id/") &&
+          privacy.hidden(database!.getApproval((request.params as {id:string}).id)?.runId))
+        throw new ServiceError(404,"Approval not found");
       if (/^\/api\/(tasks|conversations|runs|artifacts)\/:id(?:\/|$)/.test(request.routeOptions.url ?? "") &&
           privacy.hidden((request.params as {id?:string}).id))
         throw new ServiceError(404, "Resource not found");
@@ -1473,7 +1476,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/tasks/:id/events", (request) => {
       const { id } = parseBody(idParams, request.params);
       const { runId, compact } = parseBody(z.object({ runId: z.string().optional(), compact: z.literal("1").optional() }), request.query);
-      const events = tasks.getTaskEvents(id);
+      const events = tasks.getTaskEvents(id).filter(privacy.visible);
       const selected = runId ? events.filter(event => event.runId === runId) : events;
       return { events: compact ? selected.map(processEvent) : selected };
     });
@@ -1703,8 +1706,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             WHERE t.conversation_id=turns.conversation_id)`).all().map(row=>row.conversation_id));
         return {
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
-          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
-          ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
+          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
+          ...(query.replies === "1" ? { replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies()).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews()).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
         };
@@ -1818,11 +1821,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
     routes.get<{ Params: { id: string }; Querystring: { compact?: string; replyParts?: string; historyVersion?: string; limit?: string; before?: string } }>(
       "/api/conversations/:id/messages", async ({ params, query }) => {
-        const messages = conversations.listMessages(params.id);
+        const messages = conversations.listMessages(params.id).filter(m =>
+          !privacy.hidden(m.assistantInteraction?.peerConversationId) && !privacy.hidden(m.assistantInteraction?.traceRunId));
         const ids = new Set(messages.flatMap(({ assistantInteraction }) => assistantInteraction?.approvalId ?? []));
         const approvals = Array.from(ids).flatMap((id) => {
           const approval = database!.getApproval(id);
-          if (!approval) return [];
+          if (!approval || privacy.hidden(approval.runId)) return [];
           return [ConversationApprovalSchema.parse(approval.status === "pending" ? approval : {
             ...approval, commandOrArgs: "", interaction: undefined,
           })];
@@ -1942,6 +1946,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const channel = database!.getChannelMessage(messageId);
       const runId = message?.runId ?? channel?.runId;
       const run = runId && database!.getTaskRun(runId);
+      if (privacy.hidden(runId) || privacy.hidden(message?.conversationId)) throw new ServiceError(404,"File not found");
       if (!run || (message ? message.role !== "assistant" || message.conversationId !== run.conversationId
           : !channel?.authorAgentId || channel.authorAgentId !== run.agentId))
         throw new ServiceError(403,"Unverified file source");

@@ -22,10 +22,9 @@ export function privateWork(database: () => EntraDatabase) {
       UNION SELECT p.task_id FROM task_plans p JOIN run_metadata r ON r.id=p.origin_run_id JOIN origin o ON r.task_id=o.id
       UNION SELECT m.task_id FROM assistant_messages m JOIN origin o ON o.id=m.target_task_id
     )
-    SELECT m.id,m.conversation_id,r.id AS run FROM origin o JOIN turn_metadata m ON m.id=o.id
+    SELECT m.id,CASE WHEN c.kind IN ('side','task') THEN m.conversation_id END conversation_id,r.id AS run FROM origin o JOIN turn_metadata m ON m.id=o.id
     LEFT JOIN run_metadata r ON r.task_id=m.id
-    WHERE EXISTS(SELECT 1 FROM task_plans WHERE task_id=m.id)
-       OR EXISTS(SELECT 1 FROM conversation_threads c WHERE c.id=m.conversation_id AND c.kind='side')`,
+    LEFT JOIN conversation_threads c ON c.id=m.conversation_id`,
       )
       .all();
     tasks.clear();
@@ -46,15 +45,21 @@ export function privateWork(database: () => EntraDatabase) {
       for (const item of artifacts.all(thread, thread))
         files.add(String(item.id));
     }
+    // A private intake and its review can run in a public main thread.
+    if (runs.size) {
+      for (const file of db.prepare(`SELECT run_key run_id, json_extract(a.value,'$.id') file FROM
+        (SELECT id AS run_key,artifacts FROM run_metadata WHERE artifacts!='[]') r, json_each(r.artifacts) a`).all())
+        if (runs.has(String(file.run_id))) files.add(String(file.file));
+    }
     // Preserve files explicitly delivered in a visible conversation.
     if (files.size) {
       for (const row of db
         .prepare(
-          `SELECT m.conversation_id,json_extract(a.value,'$.id') id
+          `SELECT m.conversation_id,m.run_id,json_extract(m.assistant_interaction,'$.traceRunId') trace,json_extract(m.assistant_interaction,'$.peerConversationId') peer,json_extract(a.value,'$.id') id
           FROM messages m,json_each(m.artifacts) a WHERE m.artifacts!='[]'`,
         )
         .all())
-        if (!threads.has(String(row.conversation_id)))
+        if (!threads.has(String(row.conversation_id)) && !threads.has(String(row.peer)) && !runs.has(String(row.run_id)) && !runs.has(String(row.trace)))
           files.delete(String(row.id));
     }
     changes = next;
@@ -67,6 +72,9 @@ export function privateWork(database: () => EntraDatabase) {
     },
     visible(event: TaskEvent) {
       current();
+      const msg = event.payload.message as {runId?:string; assistantInteraction?:{traceRunId?:string;peerConversationId?:string}} | undefined;
+      if (runs.has(msg?.runId ?? "") || runs.has(msg?.assistantInteraction?.traceRunId ?? "") ||
+          threads.has(msg?.assistantInteraction?.peerConversationId ?? "")) return false;
       const thread = event.payload.thread as { id?: string } | undefined;
       return (
         !tasks.has(event.taskId ?? "") &&

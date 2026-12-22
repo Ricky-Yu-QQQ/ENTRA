@@ -729,7 +729,8 @@ export class AssistantMessaging {
       conversationId: target.id, source: "chat", autoStart: true });
     const crossConversation = origin.id !== target.id;
     const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id, undefined, artifacts.map(a => a.id));
-    if (append) this.publishMessage(append, origin, {
+    const privateDispatch = crossConversation && this.peerOrigin(run.taskId, tracked?.id ?? task.id);
+    if (append && !privateDispatch) this.publishMessage(append, origin, {
       requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
       peerMessageId: crossConversation ? interactionMessageId(target.id, requestId, "received") : undefined,
       workspaceDelivery: task.status === "QUEUED" ? "queued" : "recorded", workspaceTitle: target.title, taskUpdateByUser,
