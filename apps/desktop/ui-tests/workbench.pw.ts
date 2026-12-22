@@ -2677,7 +2677,11 @@ test("branches a conversation and manages a channel with directed messages from 
   const handoff = feed.locator("article").filter({ hasText: "复核已分给另一位群成员，我继续检查安装包签名。" });
   const verdict = feed.locator("article").filter({ hasText: "签名检查通过。验收结果已记入发布清单。" });
   await expect(handoff).toHaveClass(/\bchannel-followed\b/u);
-  await expect(handoff.locator(".channel-author")).toHaveText("群聊验收");
+  const acceptance = feed.locator("article").filter({ hasText:"我先核对安装包签名，再请另一位成员复核。" });
+  await expect(acceptance.locator(".channel-author")).toHaveText("群聊验收");
+  await expect(acceptance).toHaveClass(/\bchannel-followed\b/u);
+  await expect(handoff).toHaveClass(/\bchannel-continuation\b/u);
+  await expect(handoff.locator(".channel-author")).toHaveCount(0);
   await expect(handoff.locator(".channel-tag")).toHaveText("分支策划");
   await expect(handoff.locator(".channel-bubble")).toHaveCSS("border-bottom-left-radius", "6px");
   await expect(verdict).toHaveClass(/\bchannel-continuation\b/u);

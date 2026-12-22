@@ -1045,7 +1045,8 @@ if (agyUsage) {
           }
           const reviewer = channel.members.find(({ id }) => id !== channel.agentId);
           if (reviewer && readinessCheck) {
-            void call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff })
+            void call("send_to_user",{kind:"ack",content:"我先核对安装包签名，再请另一位成员复核。"})
+              .then(() => call("send_to_agent", {target:{type:"channel",id:channel.id}, priority:true, recipients:[reviewer.id], message: handoff }))
               .then(() => call("send_to_user",{content:"签名检查通过。验收结果已记入发布清单。"}))
               .then(() => complete("internal only"))
               .catch(() => complete("群聊分工失败。"));
