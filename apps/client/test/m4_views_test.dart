@@ -520,7 +520,7 @@ void main() {
     };
     responses[('GET', '/api/tasks')] = {
       'tasks': [
-        {..._taskJson, 'status': 'COMPLETED'},
+        {..._taskJson, 'status': 'COMPLETED', 'reviewPending': true},
       ],
     };
     socket.send(1, 'skill_updated');
@@ -534,6 +534,8 @@ void main() {
     expect(controller.routines.single.intervalMinutes, 45);
     expect(controller.routines.single.outcomeId, isNull);
     expect(controller.tasks.single.status, 'COMPLETED');
+    expect(matchesTaskStatus('COMPLETED', controller.tasks.single), isFalse);
+    expect(matchesTaskStatus('PAUSED', controller.tasks.single), isTrue);
     expect(controller.lastSeq, 4);
   });
 

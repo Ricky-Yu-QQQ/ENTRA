@@ -144,7 +144,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
           WHERE id='ack:'||(SELECT task_id FROM task_runs WHERE id=?)`).get(origin);
         expect(receipt).toMatchObject({state:"accepted",attempts:1});
         expect(Number(receipt!.first_action_at)).toBeGreaterThanOrEqual(Number(receipt!.accepted_at));
+        const pendingTasks = (await api("GET","/api/tasks?status=FOR_REVIEW")).tasks;
+        const completedTasks = (await api("GET","/api/tasks?status=COMPLETED")).tasks;
         for (const item of parallel) {
+          expect(pendingTasks).toContainEqual(expect.objectContaining({id:item.taskId, reviewPending:true}));
+          expect(completedTasks).not.toContainEqual(expect.objectContaining({id:item.taskId}));
           expect((await api("GET","/api/tasks/"+item.taskId)).task.reviewPending).toBe(true);
           expect(pendingReview.getThread(item.threadId)?.archivedAt).toBeFalsy();
           expect(pendingReview.sqlite.prepare(`SELECT b.status,i.handled FROM business_tasks b

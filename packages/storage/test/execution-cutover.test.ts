@@ -68,6 +68,8 @@ it.each([false, true])(
         expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(41);
         expect(() => db.exec("UPDATE tasks SET status='FAILED' WHERE id='missing'")).toThrow(/view/);
         expect(() => db.exec("UPDATE task_runs SET status='FAILED' WHERE id='missing'")).toThrow(/view/);
+        expect(db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
+          ('peer_tasks','peer_in','peer_out','work_origins','internal_receipts','execution_events','result_attachments')`).all()).toEqual([]);
         expect(() => runMigrations(db)).toThrow(/Unsupported/);
         expect(
           db
