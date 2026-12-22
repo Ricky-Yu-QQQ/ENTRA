@@ -100,6 +100,20 @@ export class BotReceipts {
       sql = this.db.sqlite;
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND notify=-2 AND deadline<=?").run(this.kind, now);
     sql.prepare("UPDATE bot_receipts SET status='timeout' WHERE kind=? AND status='pending' AND deadline<=?").run(this.kind, now);
+    // A restart loses the waiting Promise, but the authenticated outbox
+    // retains the assignment. Never complete a receipt for another scope.
+    if (this.kind === "internal") {
+      sql.prepare(`UPDATE bot_receipts AS r SET status=CASE
+          WHEN json_extract(w.state,'$.status')='CANCELLED' THEN 'cancelled'
+          WHEN json_extract(w.state,'$.targetTaskId') IS NOT NULL THEN 'delivered'
+          WHEN json_extract(w.state,'$.errorMessage') IN ('offline','timeout') THEN json_extract(w.state,'$.errorMessage')
+          ELSE 'rejected' END
+        FROM workspace_outgoing w
+        WHERE r.kind='internal' AND r.status='pending' AND r.notify!=-2 AND r.request=w.id
+          AND r.thread=w.conversation_id AND r.owner=w.agent_id
+          AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
+          AND (json_extract(w.state,'$.targetTaskId') IS NOT NULL OR json_extract(w.state,'$.status') IN ('CANCELLED','FAILED'))`).run();
+    }
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND deadline<?").run(this.kind, now - 86400000);
     const rows = sql
       .prepare(
