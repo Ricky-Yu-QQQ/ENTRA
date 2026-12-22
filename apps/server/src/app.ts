@@ -1,3 +1,4 @@
+import { privateWork } from "./private-work.js";
 import { firstReceipt } from "./first-receipt.js";
 import { sendArtifact } from "./execution-files.js";
 import { readMessageFile } from "./message-files.js";
@@ -776,6 +777,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   }
 
   app.register(async (routes) => {
+    const privacy = privateWork(() => database!);
+    routes.addHook("preHandler", async request => {
+      if (/^\/api\/(tasks|conversations|runs|artifacts)\/:id(?:\/|$)/.test(request.routeOptions.url ?? "") &&
+          privacy.hidden((request.params as {id?:string}).id))
+        throw new ServiceError(404, "Resource not found");
+    });
     const previewLink = createLinkPreview();
     routes.post("/api/link-preview", { bodyLimit: 8192 }, async (request, reply) => {
       requireAdmin(request);
@@ -1389,9 +1396,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { view, ...filter } = parseBody(taskQuery, request.query);
       if (filter.status === "FOR_REVIEW") {
         const {agentId,conversationId}=filter;
-        return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending) : [] };
+        return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending && !privacy.hidden(t.id)) : [] };
       }
-      return { tasks: tasks.listTasks({...filter,status:filter.status}, view) };
+      return { tasks: tasks.listTasks({...filter,status:filter.status}, view).filter(t=>!privacy.hidden(t.id)) };
     });
     routes.get("/api/tasks/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
@@ -1662,7 +1669,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get("/api/agents/:agentId/artifacts", (request) => {
       const { agentId } = parseBody(agentIdObject, request.params);
       if (!database!.getAgent(agentId)) throw new ServiceError(404, "Agent was not found");
-      const artifacts = database!.listAgentArtifacts(agentId);
+      const artifacts = database!.listAgentArtifacts(agentId).filter(file=>!privacy.hidden(file.id));
       // Keep the original filename for downloads. Number duplicates from oldest to newest.
       const names = new Set(artifacts.map(file => file.name));
       const counts = new Map<string, number>();
@@ -1695,10 +1702,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             SELECT 1 FROM approvals a JOIN runs r ON r.id=a.run_id JOIN turns t ON t.id=r.turn_id
             WHERE t.conversation_id=turns.conversation_id)`).all().map(row=>row.conversation_id));
         return {
-          conversations: conversations.listConversations().filter(c=>!internal.has(c.id)),
-          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
+          conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
+          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
           ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
-          ...(query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
+          ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews()).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
         };
       },
@@ -1975,7 +1982,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           sockets.delete(socket);
           if (sockets.size === 0) deviceSockets.delete(principal.deviceId);
         }
-      });
+      }, undefined, privacy.visible);
     });
   });
 
