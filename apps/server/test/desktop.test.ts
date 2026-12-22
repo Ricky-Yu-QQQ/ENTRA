@@ -511,6 +511,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       mainTurn.resolve();
       await waitForIdle(main.id);
+      expect((await history(main.id)).filter(m => m.runId === origin && m.role === "assistant")
+        .map(m => m.content)).toContain(providerId === "grok-acp" ? "Grok fixture reply." : "Codex fixture reply.");
 
       await send(main.id, "What changed in this release?");
       await waitForIdle(main.id);
@@ -1431,6 +1433,12 @@ it.each([
     expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
     expect((await api("GET",room)).messages.map((m:Message)=>m.content)).toEqual([
       "Hold a private check in the room"]);
+    const channelAck = await tool(heldRun,"send_to_user",{content:"I will check the public release.",kind:"ack"});
+    expect(channelAck.messageId).toBeTruthy();
+    const probe = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try {
+      expect(probe.getChannelDelivery(probe.getTaskRun(heldRun)!.taskId)?.publicMessageId).toBeNull();
+    } finally { probe.close(); }
     const privateTask = legacyAssignment(heldRun,{ ...toRecipient, message: "Internal signing detail" });
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
@@ -1443,7 +1451,7 @@ it.each([
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
-      "Hold a private check in the room", "The private check is complete.",
+      "Hold a private check in the room", "I will check the public release.", "The private check is complete.",
     ]);
     await api("POST", `${room}/messages`, { content: "Continue the public discussion",targetAgentIds:[sender.id] }, 202);
     await vi.waitFor(() => {
