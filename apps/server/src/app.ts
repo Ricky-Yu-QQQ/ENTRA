@@ -224,7 +224,7 @@ const runnerExecutableBody = z.union([
   z.object({ command: z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/u).nullable() }).strict(),
   z.object({ install: z.literal(true) }).strict(),
 ]);
-const taskQuery = TaskSchema.pick({ status: true }).partial()
+const taskQuery = z.object({ status:z.union([TaskSchema.shape.status,z.literal("FOR_REVIEW")]).optional() })
   .extend({ agentId: requiredText.optional(), conversationId: requiredText.optional(),
     view: z.enum(["tracked", "executions"]).default("tracked") }).strict();
 const createTaskBody = z.object({
@@ -1387,7 +1387,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
     routes.get("/api/tasks", (request) => {
       const { view, ...filter } = parseBody(taskQuery, request.query);
-      return { tasks: tasks.listTasks(filter, view) };
+      if (filter.status === "FOR_REVIEW") {
+        const {agentId,conversationId}=filter;
+        return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending) : [] };
+      }
+      return { tasks: tasks.listTasks({...filter,status:filter.status}, view) };
     });
     routes.get("/api/tasks/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
