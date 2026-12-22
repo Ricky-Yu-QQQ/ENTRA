@@ -1274,7 +1274,7 @@ export class ExecutionCoordinator {
       const sameAccess = baseline?.access_key === accessKey;
       const thread = this.database.getThread(conversation.id);
       const initialBranch = !baseline && !!thread?.branchMessageId;
-      const historyAfterSeq = sameAccess ? baseline.history_after_seq : initialBranch ? 0 : this.latestPriorMessageSeq(run);
+      const historyAfterSeq = sameAccess ? baseline.history_after_seq : !baseline ? 0 : this.latestPriorMessageSeq(run);
       execution.privateReview = !!this.database.sqlite.prepare(
         "SELECT 1 FROM workspace_inbox WHERE wake_id=? AND json_extract(result,'$.peerTask') IS NOT NULL"
       ).get(run.taskId);
@@ -1483,7 +1483,7 @@ export class ExecutionCoordinator {
       execution.recall = memories;
       execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
       const text = resumed || forked || (baseline && !sameAccess) ? prompt.userInput
-        : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || initialBranch, inbox?.deliveredReplyIds,
+        : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || !baseline, inbox?.deliveredReplyIds,
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });

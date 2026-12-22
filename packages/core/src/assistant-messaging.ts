@@ -54,6 +54,7 @@ function taskProgress({ id, agentId, title, status, attemptCount, maxAttempts, c
 type WorkspaceConversations = Pick<ConversationService, "createConversation" | "createSideThread" | "setThreadArchive">;
 
 type TaskStart = {
+  artifactIds?: string[];
   taskId?: string; title?: string; description?: string; dependsOn?: string[]; outcomeId?: string;
   threadId?: string; newWorkspace?: string; key?: string; sourceTaskId?: string;
 };
@@ -376,6 +377,11 @@ export class AssistantMessaging {
           const { title, description, outcomeId, sourceTaskId, newWorkspace } = input;
           if (channelRequest && (input.threadId || input.outcomeId || !newWorkspace))
             throw new ServiceError(400, "Channel tasks require a new workspace owned by this member.");
+          const ids = [...new Set(input.artifactIds)].sort();
+          if (ids.length && (channelRequest || (!input.threadId && !newWorkspace) ||
+            this.database.conversationArtifactIds(origin.id, historyAfterSeq, ids).size !== ids.length))
+            throw new ServiceError(400, "Attach only accessible files when dispatching to a private workspace.");
+          const artifacts = ids.map(id => this.artifacts.read(id).artifact);
           const dependencies = [...new Set(input.dependsOn)];
           const sourceId = input.taskId ? this.database.taskSource(input.taskId) : sourceTaskId;
           const source = canManageWorkspaces && sourceId ? requested(sourceId) : undefined;
@@ -400,7 +406,12 @@ export class AssistantMessaging {
           if (!input.threadId && !newWorkspace) return { taskId };
           const threadId = input.threadId ?? reuse?.id ?? "workspace-" + keyFor("dispatch", taskId, newWorkspace);
           if (task.conversationId) {
-            if (task.conversationId === threadId) return { taskId, threadId };
+            if (task.conversationId === threadId) {
+              const prior = this.database.findAssistantMessage({ taskId });
+              if (JSON.stringify(prior?.artifactIds ?? []) !== JSON.stringify(ids))
+                throw new ServiceError(409, "Dispatch already has different attachments");
+              return { taskId, threadId };
+            }
             throw new ServiceError(409, "This task already has a workspace. Hand off a summary in a new task with sourceTaskId.");
           }
           if (task.status !== "CREATED") throw new ServiceError(409, "Only a draft can be dispatched.");
@@ -411,7 +422,7 @@ export class AssistantMessaging {
             : this.requireWorkspace(origin, threadId));
           const assigned = tasks.dispatchTask(taskId, threadId);
           return this.queueOwnTask(run, sender, origin, target, task.description, keyFor("dispatch", taskId), tasks,
-            { assigned, append });
+            { assigned, append, artifacts });
         })),
         updateTask: async (taskId: string, message: string) => this.journal.commit(append => {
           const { sender, origin } = this.requireOrigin(run);
@@ -660,11 +671,11 @@ export class AssistantMessaging {
   }
 
   private recordTaskUpdate(run: TaskRun, recipient: Pick<Agent, "id" | "projectId" | "workspacePath">,
-    task: Task, dedupeKey: string, expectsReply: boolean, trackedTaskId?: string, promptMessageId?: string) {
+    task: Task, dedupeKey: string, expectsReply: boolean, trackedTaskId?: string, promptMessageId?: string, artifactIds: string[] = []) {
     return this.database.createAssistantMessage({
       id: randomUUID(), dedupeKey, senderRunId: run.id, recipientAgentId: recipient.id,
       recipientProjectId: recipient.projectId ?? null, recipientWorkspacePath: recipient.workspacePath,
-      body: task.description, taskId: task.id, targetTaskId: trackedTaskId, route: "task",
+      body: task.description, artifactIds, taskId: task.id, targetTaskId: trackedTaskId, route: "task",
       expectsReply, createdAt: task.createdAt, promptMessageId,
     });
   }
@@ -703,25 +714,26 @@ export class AssistantMessaging {
   private queueOwnTask(
     run: TaskRun, sender: Agent, origin: Conversation, target: Conversation, description: string, dedupeKey: string,
     tasks: Pick<TaskEngine, "createTask">,
-    { assigned, tracked, append, taskUpdateByUser }: {
+    { assigned, tracked, append, taskUpdateByUser, artifacts = [] }: {
+      artifacts?: ArtifactRef[];
       assigned?: Task; tracked?: Task; append?: AppendEvent; taskUpdateByUser?: boolean;
     },
   ) {
     const task = assigned ?? tasks.createTask({ agentId: sender.id, title: tracked?.title ?? target.title, description,
       conversationId: target.id, source: "chat", autoStart: true });
     const crossConversation = origin.id !== target.id;
-    const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id);
+    const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id, undefined, artifacts.map(a => a.id));
     if (append) this.publishMessage(append, origin, {
       requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
       peerMessageId: crossConversation ? interactionMessageId(target.id, requestId, "received") : undefined,
       workspaceDelivery: task.status === "QUEUED" ? "queued" : "recorded", workspaceTitle: target.title, taskUpdateByUser,
       workspaceActivity: assigned ? "started" : "updated", ...this.workspaceTaskReference(tracked?.id ?? task.id),
-    }, description, task.createdAt, { createdConversation: target });
+    }, description, task.createdAt, { createdConversation: target, artifacts });
     if (append && crossConversation) this.publishMessage(append, target, {
       requestId, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
       peerMessageId: interactionMessageId(origin.id, requestId, "sent"), taskUpdateByUser,
       workspaceDelivery: task.status === "QUEUED" ? "queued" : "recorded",
-    }, description, task.createdAt);
+    }, description, task.createdAt, { artifacts });
     return { taskId: task.id, threadId: target.id, ...(tracked && { trackedTaskId: tracked.id }) };
   }
 

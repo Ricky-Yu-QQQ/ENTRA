@@ -1,3 +1,4 @@
+import { historicalText } from "./run-history.js";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { encodePromptData } from "@entra/cognition";
@@ -78,7 +79,7 @@ export class ThreadCompactions {
 
   private async compact(threadId: string, scopeKey: string, floor: number, underPressure: boolean): Promise<void> {
     const boundary = this.database.sqlite.prepare(`
-      SELECT seq FROM messages WHERE conversation_id = ? AND seq > ? AND ${threadHistoryRoles} AND content <> ''
+      SELECT seq FROM messages WHERE conversation_id = ? AND seq > ? AND ${threadHistoryRoles} AND (content <> '' OR json_array_length(artifacts)>0)
       ORDER BY seq DESC LIMIT 1 OFFSET ?
     `).get(threadId, floor, recentCount);
     if (typeof boundary?.seq !== "number") return;
@@ -93,8 +94,8 @@ export class ThreadCompactions {
     const allowed: SourceMessage[] = [];
     let remaining = sourceBytes;
     const rows = this.database.sqlite.prepare(`
-      SELECT id, seq, role, substr(content, 1, 3000) AS content FROM messages
-      WHERE conversation_id = ? AND seq > ? AND seq <= ? AND ${threadHistoryRoles} AND content <> ''
+      SELECT id, seq, role, substr(${historicalText}, 1, 3000) AS content FROM messages
+      WHERE conversation_id = ? AND seq > ? AND seq <= ? AND ${threadHistoryRoles} AND (content <> '' OR json_array_length(artifacts)>0)
       ORDER BY seq
     `).iterate(threadId, from, boundary.seq) as Iterable<SourceMessage>;
     for (const row of rows) {
@@ -165,7 +166,7 @@ export class ThreadCompactions {
   private hash(threadId: string, floor: number, through: number): string {
     const digest = createHash("sha256");
     const rows = this.database.sqlite.prepare(`
-      SELECT id, seq, role, content FROM messages WHERE conversation_id = ? AND seq > ? AND seq <= ?
+      SELECT id, seq, role, ${historicalText} AS content FROM messages WHERE conversation_id = ? AND seq > ? AND seq <= ?
       AND ${threadHistoryRoles} ORDER BY seq
     `).iterate(threadId, floor, through);
     for (const row of rows) digest.update(JSON.stringify(row)).update("\n");

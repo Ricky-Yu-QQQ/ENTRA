@@ -30,6 +30,7 @@ export const runSchemas = {
       before: z.number().int().min(0).max(4).default(0), after: z.number().int().min(0).max(4).default(0) }).strict(),
   history_threads: z.object({ offset: position.default(0), limit }).strict(),
   start_task: z.object({
+        artifactIds: z.array(z.string().uuid()).max(4).optional(),
         title: title.optional(), description: fieldSchema("description").trim().optional(), taskId: id.optional(), outcomeId: id.optional(),
         threadId: id.optional(), newWorkspace: fieldSchema("newWorkspace").trim().optional(), sourceTaskId: id.optional(),
         key: id.optional(), dependsOn: z.array(id).max(32).optional(),

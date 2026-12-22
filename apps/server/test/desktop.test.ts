@@ -1342,7 +1342,7 @@ it.each([
       tasks: [{ id: selfTask.taskId, agentId: sender.id, status: "COMPLETED" }], nextOffset: 1,
     });
     expect(await tool(routingRun, "list_tasks", { status: "COMPLETED", offset: 1 })).toMatchObject({
-      tasks: [{ id: queued.taskId }, { id: request.taskId }], nextOffset: null,
+      tasks: [{ id: queued.taskId }, { id: request.taskId }, { id: fileWork.taskId }], nextOffset: null,
     });
     expect(await tool(routingRun, "task_status", { taskId: normal.taskId })).toMatchObject({ isError: true });
 
