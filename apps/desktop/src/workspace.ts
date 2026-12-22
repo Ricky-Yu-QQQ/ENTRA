@@ -1213,17 +1213,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         content: text, ...reference, runId: initial.runId, allowFollowUp: true, followUpMode, ...(encoded.length ? { attachments: encoded } : {}),
       });
       const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
+      if (encoded.length && acceptedId !== initial.runId) {
+        // An older daemon can accept the text while ignoring the attachment fields.
+        await Promise.all([refresh(), history()]);
+        throw Error(t("主机未确认附件，草稿已保留。", "The host did not confirm the attachments. Your draft was kept."));
+      }
       const dot = author.providerId === "external-dot-mcp";
       const binding = dot ? accepted?.message?.id : protocol === 2 ? accepted?.turnId : accepted?.taskId;
       if (protocol && (acceptedId !== initial.runId || !binding ||
           (dot && (parseWorkspaceItemId(binding)?.id ?? binding) !== initial.runId))) {
         await Promise.all([refresh(), history()]).catch(report);
         throw Error(t("主机回执与请求不匹配，请核对聊天记录后再发送。", "The host receipt does not match. Check the conversation before resending."));
-      }
-      if (encoded.length && acceptedId !== initial.runId) {
-        // An older daemon can accept the text while ignoring the attachment fields.
-        await Promise.all([refresh(), history()]);
-        throw Error(t("主机未确认附件，草稿已保留。", "The host did not confirm the attachments. Your draft was kept."));
       }
       if (parseWorkspaceItemId(target) && acceptedId === initial.runId && !disposed) {
         const ack = performance.now();
