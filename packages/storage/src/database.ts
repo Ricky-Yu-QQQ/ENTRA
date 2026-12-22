@@ -148,6 +148,15 @@ export class EntraDatabase {
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
       }
       if (this.unified) ensureExecutionRules(this.sqlite);
+      if (version === 41 && this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='peer_in'").get()) {
+        this.transaction(() => {
+          const legacy = ["peer_tasks","peer_in","peer_out","work_origins","internal_receipts","execution_events","result_attachments"];
+          // Retain the complete group if a nonstandard installation ever populated it.
+          if (legacy.every(table => this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)
+            && !this.sqlite.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()))
+            for (const table of legacy) this.sqlite.exec(`DROP TABLE ${table}`);
+        });
+      }
     } catch (error) {
       this.sqlite.close();
       throw error;

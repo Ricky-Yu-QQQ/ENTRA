@@ -1,5 +1,5 @@
 import { migrateInTransaction } from "./migrations.js";
-import {reviewSchema} from "./review-schema.js";
+import {historicalReviewSchema,reviewSchema} from "./review-schema.js";
 import { ExecutionSnapshotSchema } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -96,8 +96,6 @@ CREATE TABLE turn_inputs(
 CREATE TABLE turn_payloads(
  turn_id TEXT NOT NULL,ordinal INTEGER NOT NULL,body TEXT NOT NULL,
  PRIMARY KEY(turn_id,ordinal), FOREIGN KEY(turn_id,ordinal) REFERENCES turn_inputs(turn_id,ordinal));
-CREATE TABLE execution_events(
- seq INTEGER PRIMARY KEY,turn_id TEXT NOT NULL REFERENCES turns(id),run_id TEXT REFERENCES runs(id),payload TEXT NOT NULL);
 CREATE TABLE automation_runs(rule_id TEXT NOT NULL REFERENCES routines(id),trigger_id TEXT NOT NULL,
  turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id),PRIMARY KEY(rule_id,trigger_id));
 CREATE TABLE business_tasks(
@@ -240,6 +238,7 @@ export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: 
     if (version === 39) {
       db.exec(expand);
       db.exec(reviewSchema);
+      if (!finalize) db.exec(historicalReviewSchema);
       db.exec(
         db
           .prepare(
