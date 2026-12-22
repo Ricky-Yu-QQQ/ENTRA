@@ -113,6 +113,16 @@ export class BotReceipts {
           AND r.thread=w.conversation_id AND r.owner=w.agent_id
           AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
           AND (json_extract(w.state,'$.targetTaskId') IS NOT NULL OR json_extract(w.state,'$.status') IN ('CANCELLED','FAILED'))`).run();
+      sql.prepare(`UPDATE bot_receipts AS r SET status=CASE
+          WHEN json_extract(f.value,'$.delivered')=1 THEN 'delivered'
+          WHEN json_extract(f.value,'$.failure') IN ('offline','timeout','rejected') THEN json_extract(f.value,'$.failure')
+          ELSE 'cancelled' END
+        FROM workspace_outgoing w, json_each(w.state,'$.followUps') f
+        WHERE r.kind='internal' AND r.status='pending' AND r.notify!=-2
+          AND r.request=json_extract(f.value,'$.actionId') AND r.thread=w.conversation_id AND r.owner=w.agent_id
+          AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
+          AND (json_extract(f.value,'$.delivered')=1 OR json_extract(f.value,'$.failure') IN ('offline','timeout','rejected')
+            OR json_extract(w.state,'$.status')='CANCELLED')`).run();
     }
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND deadline<?").run(this.kind, now - 86400000);
     const rows = sql

@@ -400,12 +400,12 @@ export class WorkspaceDelegations {
       }
       const sent = await this.send(run, input, floor, authorize);
       const current = this.requireOutgoing(sent.requestId);
-      if(offline)return {...sent,...this.receipts.pending({owner:run.agentId,thread:run.conversationId},sent.requestId,target,Date.now()+botDeliveryTimeoutMs),accepted:true,botId:target};
       const actionId = input.taskId ? stableFollowUpId(run.id, input) : undefined;
       const requestId = actionId ?? sent.requestId;
       const deadline =
         (actionId ? current.followUps.find((f) => f.actionId === actionId)?.deliveryDeadline : current.deliveryDeadline) ??
         Date.now() + botDeliveryTimeoutMs;
+      if (offline) return { ...sent, ...this.receipts.pending({owner:run.agentId,thread:run.conversationId},requestId,target,deadline), accepted:true };
       const result = await this.receipts.wait(
         { owner: run.agentId, thread: run.conversationId },
         requestId,
