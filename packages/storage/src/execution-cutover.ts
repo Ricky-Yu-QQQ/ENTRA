@@ -334,3 +334,11 @@ export function ensureExecutionRules(db: DatabaseSync) {
         WHERE task_id=NEW.target_task_id AND resumed='turn:'||NEW.task_id;
     END;`);
 }
+
+export function verifyExecutionSchema(db: DatabaseSync) {
+  const count=db.prepare(`SELECT count(*) n FROM sqlite_schema
+    WHERE (type='view' AND name IN ('tasks','task_runs'))
+       OR (type='table' AND name IN ('turns','runs','turn_metadata','run_metadata','task_turns',
+          'business_tasks','task_dependencies','turn_inputs','work_results','review_inbox','delivery_items','deliveries'))`).get()?.n;
+  if (count !== 14) throw Error("Incomplete execution schema");
+}
