@@ -1,3 +1,4 @@
+import { seedObligation } from "./fixtures/legacy-obligation.js";
 import { nativeRunnerFixture } from "./native-runner-fixture.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -2529,8 +2530,13 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
     const original = mounts.mock.calls.find(([ctx])=>ctx.run.id===runId)![0];
-    const legacyRemote = () => original.workspace!.send(original.run,
-      {...args,priority:true,route:"task",expectsReply:true},original.historyAfterSeq,()=>original.authorize(true));
+    const macId=(await api(mac,"workspace")).hostId;
+    const commitmentId = randomUUID();
+    const legacyRemote = (requestId = commitmentId) => original.workspace!.send(original.run,
+      {...args,requestId,priority:true,route:"task",expectsReply:true},original.historyAfterSeq,()=>original.authorize(true));
+    await expect(legacyRemote(randomUUID())).rejects.toMatchObject({statusCode:410});
+    seedObligation(fixture.dataDir,macId,{requestId:commitmentId,conversationId:source.conversation.id,
+      target:args.targetAgentId,message:args.message},destination.agent.name,{originRunId:runId,sourceTaskId:sourcePlan.taskId});
     const receipt = await legacyRemote();
     expect(await tool("task_status", { taskId: receipt.taskId })).toMatchObject({ task: { sourceTaskId: sourcePlan.taskId } });
     expect(await legacyRemote()).toMatchObject({ taskId: receipt.taskId });
@@ -2624,7 +2630,6 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(direct.status).toBe("delivered");
     expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
-    const macId=(await api(mac,"workspace")).hostId;
     const handoffKey = '"body":"Investigate handoff"';
     const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
     expect(privateWork.taskId).toBeTruthy();
