@@ -7,6 +7,7 @@ import {
   EntraDatabase,
   LocalFileStore,
   backupExecutionSource,
+  reconcileExecution,
 } from "../src/index.js";
 
 it("restores the last WAL commit and verifies attachment bytes before activation", () => {
@@ -61,6 +62,45 @@ it("restores the last WAL commit and verifies attachment bytes before activation
     }
   } finally {
     source.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("freezes new writes and unknown receipts without replacing or replaying either database", () => {
+  const dir = mkdtempSync(join(tmpdir(), "entra-recovery-"));
+  try {
+    const files = new LocalFileStore(dir);
+    const path = join(dir, "entra.sqlite");
+    const old = new EntraDatabase(path);
+    old.sqlite.exec(
+      "INSERT INTO mail_outbox(workspace,peer,id,action,payload,state) VALUES('w','p','old','result_ack','{}','delivered')",
+    );
+    old.close();
+    const upgraded = new EntraDatabase(path, { files });
+    upgraded.sqlite
+      .exec(`INSERT INTO first_receipts(id,body,state,attempts,called_at) VALUES('r','private','unknown',1,1);
+      INSERT INTO mail_outbox(workspace,peer,id,action,payload,state) VALUES('w','p','new','result_ack','{}','unknown')`);
+    upgraded.close();
+    const baseline = readdirSync(dir).find((n) => n.endsWith(".verified"))!;
+    const report = reconcileExecution(files, baseline);
+    expect(report.changes).toEqual({
+      mail_outbox: { current: 1, previous: 0 },
+    });
+    expect(report.pending).toMatchObject({ outbox: 1, confirmations: 1 });
+    expect(JSON.stringify(report)).not.toContain("private");
+    for (const root of [dir, join(dir, report.snapshot), join(dir, baseline)]) {
+      const db = new DatabaseSync(join(root, "entra.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        expect(db.prepare("SELECT count(*) n FROM mail_outbox").get()?.n).toBe(
+          root === join(dir, baseline) ? 1 : 2,
+        );
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

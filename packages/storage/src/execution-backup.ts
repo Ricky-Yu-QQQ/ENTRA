@@ -18,15 +18,26 @@ function digest(bytes: Buffer) {
 // The caller holds the daemon lock. Never back up just the main file: recent
 // commits can still be in the WAL. Publish only a checked, self-contained copy.
 export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
+  return snapshotExecution(db, files, false);
+}
+
+function snapshotExecution(
+  db: DatabaseSync,
+  files: LocalFileStore,
+  recovery: boolean,
+) {
   const root = files.dataDir;
   const source = db.prepare("PRAGMA database_list").get()?.file;
   if (typeof source !== "string" || source !== join(root, basename(source)))
     throw Error("Unexpected migration source directory");
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if (typeof version !== "number" || version < 1 || version > 39)
-    throw Error("Expected legacy migration source");
+  if (
+    typeof version !== "number" ||
+    (recovery ? version !== 41 : version < 1 || version > 39)
+  )
+    throw Error("Unexpected snapshot source version");
   function counts(connection: DatabaseSync) {
-    if (version === 39) return inventory(connection);
+    if (version === 39 || recovery) return inventory(connection);
     return connection
       .prepare(
         "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
@@ -40,7 +51,9 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
         ];
       });
   }
-  const staging = mkdtempSync(join(root, ".pre-upgrade-"));
+  const staging = mkdtempSync(
+    join(root, recovery ? ".recovery-" : ".pre-upgrade-"),
+  );
   const backup = staging + ".verified";
   try {
     const path = join(staging, basename(source));
@@ -67,8 +80,14 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
             )
             .get(table),
       );
-      const queries = tables.map(table => "SELECT artifacts FROM " + table);
-      if (snapshot.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='checkpoint_json'").get())
+      const queries = tables.map((table) => "SELECT artifacts FROM " + table);
+      if (
+        snapshot
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('tasks') WHERE name='checkpoint_json'",
+          )
+          .get()
+      )
         queries.push(`SELECT json_extract(checkpoint_json,'$.artifacts') AS artifacts FROM tasks
           WHERE CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json,'$.type')='chat-prompt' END`);
       const refs = queries.length
@@ -122,5 +141,96 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
   } catch (error) {
     rmSync(staging, { recursive: true, force: true });
     throw error;
+  }
+}
+
+// Capture the new writer before any recovery decision. Never downgrade a live
+// database or replay outbox rows. Compare projections in both directions so
+// edits and deletions remain visible even if total row counts are unchanged.
+export function reconcileExecution(files: LocalFileStore, baseline: string) {
+  if (!/^\.pre-upgrade-[a-zA-Z0-9_-]+\.verified$/.test(baseline))
+    throw Error("Select a verified snapshot name in this data directory");
+  files.acquireDaemonLock();
+  try {
+    const source = new DatabaseSync(join(files.dataDir, "entra.sqlite"), {
+      readOnly: true,
+    });
+    let saved: string;
+    try {
+      saved = snapshotExecution(source, files, true);
+    } finally {
+      source.close();
+    }
+    const db = new DatabaseSync(join(saved, "entra.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      db.prepare("ATTACH DATABASE ? AS prior").run(
+        join(files.dataDir, baseline, "entra.sqlite"),
+      );
+      db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF");
+      if (
+        db.prepare("PRAGMA prior.user_version").get()?.user_version !== 39 ||
+        db.prepare("PRAGMA prior.integrity_check").get()?.integrity_check !==
+          "ok" ||
+        db.prepare("PRAGMA prior.foreign_key_check").get()
+      )
+        throw Error("Expected an intact v39 comparison snapshot");
+      const changes: Record<string, { current: number; previous: number }> = {};
+      for (const name of [
+        "messages",
+        "channel_messages",
+        "tasks",
+        "task_runs",
+        "approvals",
+        "external_actions",
+        "workspace_reply_log",
+        "mail_outbox",
+        "workspace_inbox",
+        "assistant_messages",
+        "publication_receipts",
+        "channel_deliveries",
+        "agent_sessions",
+      ]) {
+        const columns = db
+          .prepare(
+            "SELECT name FROM pragma_table_info(?, 'prior') ORDER BY cid",
+          )
+          .all(name)
+          .map(({ name }) => '"' + String(name).replaceAll('"', '""') + '"')
+          .join(",");
+        const difference = (left: string, right: string) =>
+          Number(
+            db
+              .prepare(
+                `SELECT count(*) n FROM (SELECT ${columns} FROM ${left}.${name} EXCEPT SELECT ${columns} FROM ${right}.${name})`,
+              )
+              .get()?.n,
+          );
+        const current = difference("main", "prior"),
+          previous = difference("prior", "main");
+        if (current || previous) changes[name] = { current, previous };
+      }
+      const pending = db
+        .prepare(
+          `SELECT
+        (SELECT count(*) FROM deliveries WHERE state IN ('ready','unknown','accepted')) deliveries,
+        (SELECT count(*) FROM first_receipts WHERE state='unknown') confirmations,
+        (SELECT count(*) FROM review_inbox WHERE handled=0) reviews,
+        (SELECT count(*) FROM mail_outbox WHERE state IN ('unknown','queued')) outbox`,
+        )
+        .get();
+      const report = { snapshot: basename(saved), baseline, changes, pending };
+      writeFileSync(
+        join(saved, "reconciliation.json"),
+        JSON.stringify(report, null, 2),
+        { flag: "wx", mode: 0o600 },
+      );
+      return report;
+    } finally {
+      db.close();
+    }
+  } finally {
+    files.releaseDaemonLock();
   }
 }
