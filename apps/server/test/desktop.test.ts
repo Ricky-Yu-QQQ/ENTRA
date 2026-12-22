@@ -2683,8 +2683,17 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       const lookup = () => tool("get_delivery", { deliveryId: pending.deliveryId }, resumed);
       expect(await lookup()).toMatchObject({status:"pending",requestId});
       expect(release).toBeDefined();
+      // Simulate a client whose pending receipt survived the originating poller.
+      const recorded = new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      const restoredId = randomUUID();
+      try {
+        recorded.sqlite.prepare(`INSERT INTO bot_receipts SELECT ?,'internal',owner,thread,request,target,deadline,status,-1
+          FROM bot_receipts WHERE id=?`).run(restoredId,pending.deliveryId);
+      } finally { recorded.close(); }
       release!();
       await vi.waitFor(async () => expect(await lookup()).toMatchObject({ status:"delivered", requestId }), {timeout:5000});
+      await vi.waitFor(async () => expect(await tool("get_delivery",{deliveryId:restoredId},resumed))
+        .toMatchObject({status:"delivered",requestId}),{timeout:4000});
     } finally {
       gate.mockRestore();
     }
