@@ -68,6 +68,44 @@ export function installExecutionStorage(db: DatabaseSync) {
       UPDATE runs SET state=NEW.status,finished_at=NEW.finished_at WHERE id=OLD.id;
     END;
 
+    CREATE TRIGGER verify_message_scope BEFORE INSERT ON execution_messages
+    WHEN NOT EXISTS (
+      SELECT 1 FROM messages m JOIN runs r ON r.id=NEW.run_id
+      JOIN turns t ON t.id=r.turn_id AND t.conversation_id=m.conversation_id WHERE m.id=NEW.message_id
+    ) BEGIN SELECT RAISE(ABORT,'Message owner mismatch'); END;
+
+    CREATE TRIGGER bind_prompt AFTER INSERT ON execution_messages
+    WHEN EXISTS (SELECT 1 FROM messages WHERE id=NEW.message_id AND role='user')
+    BEGIN
+      UPDATE turn_inputs SET source_id=NEW.message_id
+      WHERE ordinal=0 AND source_kind='chat' AND turn_id='turn:'||source_id
+        AND turn_id=(SELECT turn_id FROM runs WHERE id=NEW.run_id);
+    END;
+
+    -- A confirmed in-flight addition belongs to the active attempt. It must
+    -- never appear as another runnable turn or lose its assignment link.
+    CREATE TRIGGER confirm_input AFTER INSERT ON messages WHEN NEW.role='user' AND EXISTS (
+      SELECT 1 FROM turns q JOIN turn_metadata m ON q.id='turn:'||m.id
+      JOIN runs r ON r.id=NEW.run_id AND r.turn_id!=q.id
+      JOIN turns active ON active.id=r.turn_id AND active.agent_id=q.agent_id
+      WHERE m.id=NEW.id AND m.source='chat' AND q.conversation_id=NEW.conversation_id
+        AND q.state='COMPLETED' AND q.attempt_count=0
+    ) BEGIN
+      INSERT INTO confirmed_steers VALUES(NEW.id,NEW.run_id,NEW.id);
+      INSERT INTO turn_inputs(turn_id,conversation_id,agent_id,generation,event_id,source_kind,source_id,ordinal,scope_id)
+        SELECT i.turn_id,i.conversation_id,i.agent_id,i.generation,'chat:'||NEW.id,'chat',NEW.id,
+          max(i.ordinal)+1,i.scope_id FROM turn_inputs i JOIN runs r ON i.turn_id=r.turn_id
+        WHERE r.id=NEW.run_id GROUP BY i.turn_id;
+      INSERT INTO turn_payloads SELECT turn_id,ordinal,NEW.content FROM turn_inputs
+        WHERE turn_id=(SELECT turn_id FROM runs WHERE id=NEW.run_id) AND event_id='chat:'||NEW.id;
+      INSERT OR IGNORE INTO task_turns SELECT task_id,r.turn_id,role,revision FROM task_turns a
+        JOIN runs r ON r.id=NEW.run_id WHERE a.turn_id='turn:'||NEW.id;
+      DELETE FROM task_turns WHERE turn_id='turn:'||NEW.id;
+      DELETE FROM turn_payloads WHERE turn_id='turn:'||NEW.id;
+      DELETE FROM turn_inputs WHERE turn_id='turn:'||NEW.id;
+      DELETE FROM turns WHERE id='turn:'||NEW.id;
+      UPDATE turn_metadata SET pending_state='COMPLETED' WHERE id=NEW.id;
+    END;
     CREATE TRIGGER link_message AFTER INSERT ON messages WHEN NEW.run_id IS NOT NULL BEGIN
       INSERT INTO execution_messages(message_id,run_id) VALUES(NEW.id,NEW.run_id);
     END;

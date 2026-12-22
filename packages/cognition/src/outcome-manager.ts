@@ -160,6 +160,13 @@ export class RoutineScheduler {
       );
       CREATE INDEX IF NOT EXISTS cognition_routine_tasks_routine ON cognition_routine_tasks(routine_id);
     `);
+    // A routine claim is persisted before its conversation is allocated.
+    if (database.unified) database.sqlite.exec(`
+      CREATE TRIGGER IF NOT EXISTS bind_automation AFTER INSERT ON turns WHEN NEW.source='automation' BEGIN
+        INSERT INTO automation_runs SELECT routine_id,task_id,NEW.id
+        FROM cognition_routine_tasks WHERE NEW.id='turn:'||task_id;
+      END;
+    `);
   }
 
   listRoutines(agentId?: string): Routine[] {

@@ -760,6 +760,9 @@ describe("M4 API", () => {
     const db = new EntraDatabase(join(dataDir, "entra.sqlite"));
     try {
       expect(db.getTask(task.id)).toMatchObject({ id: task.id, outcomeId: outcome.id, attemptCount: 1 });
+      expect(db.sqlite.prepare("SELECT rule_id,trigger_id,turn_id FROM automation_runs").all())
+        .toEqual([{rule_id:routine.id,trigger_id:task.id,turn_id:"turn:"+task.id}]);
+      expect(db.sqlite.prepare("SELECT id FROM business_tasks").all()).toEqual([{id:direct.id}]);
       expect(db.getOutcome(outcome.id)?.taskIds).toEqual([task.id, direct.id]);
       expect(db.sqlite.prepare("SELECT actor FROM cognition_outcome_audit ORDER BY rowid").all())
         .toEqual([{ actor: device.id }, { actor: "user" }, { actor: "scheduler" }, { actor: "scheduler" }, { actor: device.id }]);

@@ -118,6 +118,32 @@ it.each([false, true])(
           next.sqlite.prepare("SELECT * FROM execution_messages").all(),
         ).toEqual([{ message_id: "choice", run_id: "run" }]);
         expect(next.getTaskRun("run")?.taskId).toBe("chat");
+        next.upsertTask({
+          ...next.getTask("chat")!,
+          id: "additional",
+          attemptCount: 0,
+        });
+        next.upsertMessage({
+          id: "additional",
+          role: "user",
+          runId: "run",
+          conversationId: "c",
+          content: "keep the old ID",
+          createdAt: "later",
+        });
+        expect(
+          next.sqlite
+            .prepare(
+              "SELECT source_id FROM turn_inputs WHERE turn_id='turn:chat' ORDER BY ordinal",
+            )
+            .all(),
+        ).toEqual([{ source_id: "choice" }, { source_id: "additional" }]);
+        expect(
+          next.sqlite
+            .prepare("SELECT id FROM turns WHERE id='turn:additional'")
+            .get(),
+        ).toBeUndefined();
+        expect(next.getTask("additional")?.status).toBe("COMPLETED");
         expect(
           readdirSync(root).filter((n) => n.endsWith(".verified")),
         ).toHaveLength(Number(existing));
