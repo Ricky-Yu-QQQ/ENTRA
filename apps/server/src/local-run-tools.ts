@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
-import { fieldSchema, TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
+import { executionInputs, fieldSchema, TaskStatusSchema, parseWorkspaceItemId, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
 import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -33,19 +33,17 @@ export const runSchemas = {
         threadId: id.optional(), newWorkspace: fieldSchema("newWorkspace").trim().optional(), sourceTaskId: id.optional(),
         key: id.optional(), dependsOn: z.array(id).max(32).optional(),
       }).strict(),
-  report_workspace_progress: z.object({ message: z.string().trim().min(1).max(2000), channelSummary: z.string().trim().min(1).max(160).optional(), needsUserInput: z.boolean().optional(), needsCoordination: z.boolean().optional() }).strict(),
+  wake_parent: executionInputs.wake_parent,
   list_tasks: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
 };
 export const taskExample = 'Example: {"title":"Review","description":"Check boundaries","newWorkspace":"QA"}. No channelSummary.';
-export const progressExample = 'Report progress while work remains. After verification send only the final reply. Example: {"message":"Review done, testing next","channelSummary":"Testing started"}.';
+export const wakeExample = 'Only for blockers requiring parent action. This ends the turn. Example: {"reason":"needs_decision","message":"Which signing identity should I use?"}';
 export const conditionalInputs = {
   start_task: runSchemas.start_task.refine(input => !(input.threadId && input.newWorkspace),
     "Choose threadId or newWorkspace, not both.").refine(input => input.taskId
       ? !!(input.threadId || input.newWorkspace) && !input.title && !input.description && !input.outcomeId &&
         !input.sourceTaskId && !input.key && !input.dependsOn
       : !!input.title && !!input.description, "Supply title and description, or taskId and one destination without new task fields."),
-  report_workspace_progress: runSchemas.report_workspace_progress.refine(input =>
-    !(input.needsUserInput && input.needsCoordination), "Only one of needsUserInput and needsCoordination may be true."),
 };
 const messagePageSize = 4000;
 const skillPageSize = 6000;
@@ -461,16 +459,12 @@ export function createRunToolServer(
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, ({ threadId }) => reply(() => archiveWorkspace(threadId)));
 
-    const reportWorkspaceProgress = assistantTools.reportWorkspaceProgress;
-    if (reportWorkspaceProgress) mcp.registerTool("report_workspace_progress", {
-      description: progressExample + " For group work include channelSummary, a short public update without logs, paths or private details. Report a distinct milestone while work remains or a blocker in one sentence, followed by Markdown evidence and labeled file links. If the main Bot needs to coordinate other work, set needsCoordination and summarize evidence, blockers and remaining work. When only the user can provide information, set needsUserInput and describe exactly what is missing. The main Bot asks the user in its chat. End this turn if blocked and wait for the answer on the same task. Use the runtime approval controls for permission decisions.",
-      inputSchema: runSchemas.report_workspace_progress,
+    const wakeParent = assistantTools.wakeParent;
+    if (wakeParent) mcp.registerTool("wake_parent", {
+      description: wakeExample,
+      inputSchema: runSchemas.wake_parent,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, input => {
-      const result = conditionalInputs.report_workspace_progress.safeParse(input);
-      if (!result.success) return toolFailure(result.error.issues[0].message + " " + progressExample);
-      return reply(() => reportWorkspaceProgress(input.message, input.needsUserInput, input.needsCoordination, input.channelSummary));
-    });
+    }, input => reply(() => wakeParent(input.message, input.reason)));
 
     mcp.registerTool("list_tasks", {
       description: worker ? "List the assignment for this workspace. Limit: integer 1–12, default 5." : "List tasks planned, dispatched or delegated from this thread, newest first. Optionally filter by current status and pass nextOffset as offset for more results. Limit: integer 1–12, default 5.",

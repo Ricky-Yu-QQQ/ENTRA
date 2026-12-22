@@ -1813,6 +1813,13 @@ export class ExecutionCoordinator {
     });
   }
 
+  endHandoff(runId: string) {
+    const execution = this.active.get(runId);
+    if (!execution || execution.completion || execution.cancellation) return;
+    execution.mcp?.revoke();
+    this.complete(execution, {type:"run_finished",stopReason:"handed_off"});
+  }
+
   private complete(execution: Execution, outcome: TerminalOutcome): void {
     execution.mcp?.revoke();
     if ((!execution.worktree || !execution.submitted) && !outcome.artifacts?.length) {
@@ -1899,7 +1906,7 @@ export class ExecutionCoordinator {
       }
       archiveCompletedThread(this.database, savedTask, append);
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
-      const keepSession = !!session && session.supportsResume && !compact &&
+      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
         (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
           (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
       if (session) {

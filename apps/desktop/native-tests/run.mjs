@@ -781,7 +781,7 @@ test("macOS queues workspace Enter and promotes the pending message into the act
   await win.click("停止生成", { selector: ".composer button" });
 });
 
-test("macOS shows a workspace progress link without a duplicate reply", async (t) => {
+test("macOS shows workspace approval without a progress report", async (t) => {
   const host = await workspace(fixture, root + "/progress", "Mac progress fixture", { codex: true });
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
@@ -793,7 +793,8 @@ test("macOS shows a workspace progress link without a duplicate reply", async (t
   await win.click(agent.name, { root: ".chat-list" });
   await win.click("会话列表");
   await win.click("安装包验收", { root: ".workspace-popover-panel" });
-  await win.text(".transcript", "上报任务进度");
+  await win.text(".chat-approval", "批准");
+  assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("上报任务进度")), false);
   assert.equal(await win.evaluate(() => document.querySelectorAll(".transcript .workspace-delivery").length), 0);
   assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("已核对安装包清单。")), false);
   await win.screenshot("native-workspace-progress");

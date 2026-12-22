@@ -33,6 +33,9 @@ export function installExecutionStorage(db: DatabaseSync) {
     ) BEGIN
       UPDATE turns SET source='workspace' WHERE id='turn:'||NEW.task_id;
       UPDATE turn_inputs SET source_kind='workspace' WHERE turn_id='turn:'||NEW.task_id;
+      UPDATE parent_requests SET resumed='turn:'||NEW.task_id
+      WHERE task_id=NEW.target_task_id AND resumed IS NULL AND revision=(
+        SELECT revision FROM business_tasks WHERE id=NEW.target_task_id);
       UPDATE business_tasks SET revision=revision+1,status='IN_PROGRESS' WHERE id=NEW.target_task_id;
       INSERT INTO requirements SELECT id,revision,NEW.body FROM business_tasks WHERE id=NEW.target_task_id;
       INSERT INTO task_turns SELECT id,'turn:'||NEW.task_id,'supplement',revision FROM business_tasks WHERE id=NEW.target_task_id;
@@ -65,6 +68,10 @@ export function installExecutionStorage(db: DatabaseSync) {
         r.session_id,m.worktree_path,m.trace_metrics,m.trace_steps,m.artifacts,r.started_at,r.finished_at
       FROM run_metadata m JOIN runs r ON r.id=m.id;
 
+    CREATE TRIGGER record_handoff AFTER UPDATE OF state ON runs WHEN NEW.state='COMPLETED'
+      AND EXISTS(SELECT 1 FROM parent_requests WHERE run_id=NEW.id) BEGIN
+      UPDATE runs SET end_reason='handed_off' WHERE id=NEW.id;
+    END;
     CREATE TRIGGER recover_turn INSTEAD OF UPDATE OF status ON tasks BEGIN
       UPDATE turns SET state=NEW.status,finished_at=NEW.updated_at WHERE id='turn:'||OLD.id;
       UPDATE turn_metadata SET error_message=NEW.error_message,updated_at=NEW.updated_at WHERE id=OLD.id;
@@ -105,6 +112,7 @@ export function installExecutionStorage(db: DatabaseSync) {
         WHERE turn_id=(SELECT turn_id FROM runs WHERE id=NEW.run_id) AND event_id='chat:'||NEW.id;
       INSERT OR IGNORE INTO task_turns SELECT task_id,r.turn_id,role,revision FROM task_turns a
         JOIN runs r ON r.id=NEW.run_id WHERE a.turn_id='turn:'||NEW.id;
+      UPDATE parent_requests SET resumed=(SELECT turn_id FROM runs WHERE id=NEW.run_id) WHERE resumed='turn:'||NEW.id;
       DELETE FROM task_turns WHERE turn_id='turn:'||NEW.id;
       DELETE FROM turn_payloads WHERE turn_id='turn:'||NEW.id;
       DELETE FROM turn_inputs WHERE turn_id='turn:'||NEW.id;
@@ -173,7 +181,8 @@ export function writeTurn(db: DatabaseSync, t: Task, origin: Turn["source"]) {
       VALUES(?,?,?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET workspace_id=excluded.workspace_id,
       title=excluded.title,description=excluded.description,
       revision=revision+(excluded.description!=description),
-      status=CASE WHEN business_tasks.status='FOR_REVIEW' AND excluded.status='COMPLETED'
+      status=CASE WHEN excluded.status='COMPLETED' AND (business_tasks.status='FOR_REVIEW' OR
+        EXISTS(SELECT 1 FROM parent_requests p WHERE p.task_id=business_tasks.id AND p.revision=business_tasks.revision))
         THEN business_tasks.status ELSE excluded.status END`,
     ).run(
       t.id,

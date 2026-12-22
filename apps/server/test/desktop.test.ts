@@ -472,7 +472,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(worker[1].session).not.toBe(inputs.get(origin)?.session);
       const names = await callTool(worker[0], "", {});
-      expect(names).toEqual(expect.arrayContaining(["report_workspace_progress", "history_search", "list_tasks", "task_status"]));
+      expect(names).not.toContain("report_workspace_progress");
+      expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
         expect(names).not.toContain(name);
       }
@@ -492,15 +493,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect((await history(work.threadId)).find(({ id }) => id === started.assistantInteraction?.peerMessageId)).toMatchObject({
         assistantInteraction: { kind: "received", peerMessageId: started.id },
       });
-      expect(await callTool(worker[0], "report_workspace_progress", { message: "The package inventory is ready." })).toEqual({ reported: true });
-      const update = (await history(main.id)).find(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")!;
-      expect(update.assistantInteraction).toMatchObject({ workspaceDelivery: "recorded" });
-      expect((await history(work.threadId)).find(({ id }) => id === update.assistantInteraction?.peerMessageId)?.content).toContain("The package inventory is ready.");
+      expect((await history(main.id)).some(m=>m.assistantInteraction?.workspaceActivity==="progress")).toBe(false);
       expect(await api("GET", `/api/tasks/${work.taskId}`)).toMatchObject({
         input: { conversationId: main.id, messageId: started.id },
         dispatch: { conversationId: work.threadId, messageId: started.assistantInteraction?.peerMessageId },
-        reports: [{ conversationId: work.threadId, messageId: update.assistantInteraction?.peerMessageId,
-          description: "The package inventory is ready." }],
       });
       mainTurn.resolve();
       await waitForIdle(main.id);
@@ -564,7 +560,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await state(queued.taskId)).toBe("RUNNING");
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
-        expect(activities).toHaveLength(providerId === "codex-app-server" ? 4 : 3);
+        expect(activities).toHaveLength(providerId === "codex-app-server" ? 3 : 2);
         expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
@@ -746,10 +742,13 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(worker).toBeDefined();
         return worker![0];
       });
-      const blocker = { message: "Linux needed for the final checksum", needsCoordination: true };
-      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
-      expect(await callTool(checksum, "report_workspace_progress", blocker)).toEqual({ reported: true });
+      const blocker = { message: "Linux needed for the final checksum", reason: "blocked" };
+      expect(await callTool(checksum, "wake_parent", blocker)).toEqual({ handedOff: true });
+      await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
+      expect((await history(main.id)).filter(m=>m.assistantInteraction?.taskId===kept.taskId &&
+        m.assistantInteraction?.workspaceActivity==="completed")).toHaveLength(0);
       expect((await history(main.id)).filter(message => message.content.includes(blocker.message))).toHaveLength(1);
+      expect(await callTool(maintenance,"task_status",{taskId:kept.taskId})).toMatchObject({task:{status:"WAITING_EXTERNAL"}});
       keptTurn.resolve();
       await vi.waitFor(async () => expect(await state(kept.taskId)).toBe("COMPLETED"));
       expect(await thread(kept.threadId)).toMatchObject({ archivedAt: null, autoArchive: false });

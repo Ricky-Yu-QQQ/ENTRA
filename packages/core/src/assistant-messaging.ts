@@ -68,7 +68,7 @@ export interface AssistantMessageTools {
   messageWorkspace?(threadId: string, message: string, taskId?: string): { taskId: string; threadId: string; trackedTaskId?: string };
   reopenWorkspace?(threadId: string): ConversationThread;
   archiveWorkspace?(threadId: string): ConversationThread;
-  reportWorkspaceProgress?(message: string, needsUserInput?: boolean, needsCoordination?: boolean, channelSummary?: string): { reported: true };
+  wakeParent?(message: string, reason: "needs_decision" | "blocked" | "contact_agent"): { handedOff: true };
   listTasks(limit: number, offset: number, status?: Task["status"]): {
     tasks: ReturnType<typeof taskProgress>[]; nextOffset: number | null;
   };
@@ -328,6 +328,7 @@ export class AssistantMessaging {
     run: TaskRun, historyAfterSeq: number, conversations: WorkspaceConversations,
     tasks: Pick<TaskEngine, "createTask" | "dispatchTask" | "drainQueued" | "taskSummary" | "taskActionTarget">, steer?: SteerTask,
     beforeDispatch?: () => void,
+    endHandoff?: () => void,
   ): AssistantMessageTools | undefined {
     const incoming = this.database.findAssistantMessage({ taskId: run.taskId });
     if (incoming?.route === "legacy" || (incoming?.route === "message" && !this.manual(incoming.id))) return;
@@ -497,49 +498,39 @@ export class AssistantMessaging {
           return conversations.setThreadArchive(this.requireWorkspace(origin, threadId, true).id, { archived: true });
         },
       }),
-      ...(background && {
-        reportWorkspaceProgress: (message: string, needsUserInput = false, needsCoordination = false, channelSummary?: string) => this.journal.commit((append) => {
+      ...(background && endHandoff && {
+        wakeParent: (message: string, reason: "needs_decision" | "blocked" | "contact_agent") => this.journal.commit((append) => {
           const { sender, origin } = this.requireOrigin(run);
           const parent = this.database.getTaskRun(background.senderRunId);
           const main = background.promptMessageId ? this.workspacePromptOrigin(origin)
-            : needsUserInput || needsCoordination ? this.database.defaultConversation(sender.id)
-            : parent && this.database.getConversation(parent.conversationId);
+            : parent && this.database.getThread(parent.conversationId)?.kind === "main"
+              ? this.database.getConversation(parent.conversationId) : this.database.defaultConversation(sender.id);
           if (!main || main.agentId !== sender.id || main.id === origin.id || main.workspacePath !== origin.workspacePath ||
               (main.projectId ?? null) !== (origin.projectId ?? null) || this.database.getThread(main.id)?.spaceId !== this.database.getThread(origin.id)?.spaceId) {
             throw new ServiceError(404, "The originating chat is unavailable.");
           }
           const task = this.workspaceTaskReference(background.targetTaskId ?? background.taskId);
-          if ((needsUserInput || needsCoordination) && !task) throw new ServiceError(409, "Only a tracked task can request input from the main Bot.");
-          const progressId = needsUserInput ? workspaceInputMessageId(run.id) : undefined;
-          if (progressId && this.database.getMessage(progressId)) return { reported: true };
+          const db = this.database.sqlite;
+          if (!task || !this.database.unified || !db.prepare(`SELECT 1 FROM business_tasks b
+            JOIN task_turns l ON l.task_id=b.id AND l.revision=b.revision JOIN runs r ON r.turn_id=l.turn_id
+            WHERE b.id=? AND b.owner_agent_id=? AND b.workspace_id=? AND r.id=? AND r.state='RUNNING'
+            AND b.status='IN_PROGRESS' AND NOT EXISTS(SELECT 1 FROM approvals WHERE run_id=r.id AND status='pending')`)
+            .get(task.taskId,sender.id,origin.id,run.id)) throw new ServiceError(409,"Only an active assignment can hand off.");
+          const needsUserInput = reason === "needs_decision";
+          const progressId = workspaceInputMessageId(run.id);
+          const mainMessageId = coordinationId(run.id);
           const now = new Date().toISOString();
-          const mainMessageId = needsCoordination ? coordinationId(run.id) : randomUUID();
-          if (needsCoordination && this.database.getMessage(mainMessageId)) return { reported: true };
-          const progress = this.publishMessage(append, origin, {
-            requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
-            workspaceActivity: "progress", peerConversationId: main.id, peerMessageId: mainMessageId,
-            traceRunId: needsCoordination ? run.id : undefined,
-            taskNeedsUserInput: needsUserInput || undefined,
-          }, message, now, { id: progressId });
-          // Escalations stay in the private main chat. Only an explicit public summary belongs in the group.
-          const channel = channelSummary && parent && this.database.getThread(parent.conversationId)?.kind === "channel"
-            ? this.database.getConversation(parent.conversationId) : undefined;
-          if (channelSummary && channel && channel.id !== main.id && channel.agentId === sender.id &&
-              channel.workspacePath === origin.workspacePath && (channel.projectId ?? null) === (origin.projectId ?? null)) {
-            this.publishMessage(append, channel, {
-              requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
-              workspaceActivity: "progress", peerConversationId: origin.id, ...task, channelSummary,
-            }, channelSummary, now);
-          }
-          const notice = this.publishMessage(append, main, {
-            ...(channel?.id === main.id && { channelSummary }),
-            requestId: background.id, kind: "reply", peerAgentId: sender.id, peerName: sender.name,
-            workspaceActivity: "progress", workspaceTitle: origin.title, peerConversationId: origin.id, peerMessageId: progress.id,
-            traceRunId: needsCoordination ? run.id : undefined,
-            ...task, taskNeedsUserInput: needsUserInput || undefined,
-          }, message, now, { id: mainMessageId });
-          if (needsUserInput || needsCoordination) this.scheduleNotice(notice, append);
-          return { reported: true };
+          const common = {requestId: background.id, kind:"reply" as const, peerAgentId:sender.id,peerName:sender.name,
+            workspaceActivity:"progress" as const,traceRunId:needsUserInput ? undefined : run.id,taskNeedsUserInput:needsUserInput || undefined};
+          this.publishMessage(append,origin,{...common,peerConversationId:main.id,peerMessageId:mainMessageId},message,now,{id:progressId});
+          const notice = this.publishMessage(append,main,{...common,...task,workspaceTitle:origin.title,peerConversationId:origin.id,
+            peerMessageId:progressId},message,now,{id:mainMessageId});
+          this.scheduleNotice(notice,append);
+          db.prepare(`INSERT INTO parent_requests(run_id,task_id,revision,parent_turn,reason)
+            SELECT ?,id,revision,?,? FROM business_tasks WHERE id=?`).run(run.id,"turn:"+notice.id,reason,task.taskId);
+          db.prepare("UPDATE business_tasks SET status=? WHERE id=?").run(needsUserInput ? "WAITING_USER":"WAITING_EXTERNAL",task.taskId);
+          this.database.afterCommit(endHandoff);
+          return {handedOff:true as const};
         }),
       }),
       listTasks: (limit, offset, status) => {

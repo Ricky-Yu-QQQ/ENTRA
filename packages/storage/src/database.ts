@@ -203,6 +203,15 @@ export class EntraDatabase {
     const reconcileTasks = options.reconcileTasks ?? true;
     const statuses = interruptedStatuses.map(() => "?").join(", ");
     this.transaction(() => {
+      // A handoff and the parent wake are already durable, even if the
+      // provider was interrupted before its local session finished closing.
+      if (this.unified) {
+        this.sqlite.prepare(`UPDATE runs SET state='COMPLETED',finished_at=?,end_reason='handed_off'
+          WHERE state='RUNNING' AND id IN (SELECT run_id FROM parent_requests)`).run(now);
+        this.sqlite.prepare(`UPDATE turns SET state='COMPLETED',finished_at=?,lease_owner=NULL,lease_expires_at=NULL
+          WHERE state='RUNNING' AND EXISTS (SELECT 1 FROM runs r WHERE r.turn_id=turns.id
+            AND r.attempt=turns.attempt_count AND r.end_reason='handed_off')`).run(now);
+      }
       this.sqlite.prepare(`
         UPDATE approvals SET status = 'rejected', resolution_note = ?, resolved_at = ?
         WHERE status = 'pending' AND run_id IN (SELECT id FROM task_runs WHERE status IN (${statuses}))

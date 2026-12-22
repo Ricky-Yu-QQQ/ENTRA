@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import serverPackage from "../package.json" with { type: "json" };
-import { conditionalInputs, runSchemas, taskExample, progressExample } from "./local-run-tools.js";
+import { conditionalInputs, runSchemas, taskExample, wakeExample } from "./local-run-tools.js";
 
 type Tool = keyof typeof runSchemas;
 type Counts = { first: number; invalid: number; repeated: number; corrected: number; empty: number; hash?: string };
@@ -35,7 +35,7 @@ export class RunToolMetrics {
     if (!params || typeof params !== "object" || !("name" in params) ||
         typeof params.name !== "string" || !Object.hasOwn(runSchemas, params.name)) return;
     const tool = params.name as Tool;
-    const schema = tool === "start_task" || tool === "report_workspace_progress" ? conditionalInputs[tool] : runSchemas[tool];
+    const schema = tool === "start_task" ? conditionalInputs[tool] : runSchemas[tool];
     const valid = schema.safeParse("arguments" in params ? params.arguments : {}).success;
     const now = performance.now();
     const previous = this.failures.get(tool);
@@ -52,7 +52,7 @@ export class RunToolMetrics {
         this.failures.delete(tool);
       }
       if (!valid && "result" in out && out.result.isError && Array.isArray(out.result.content)) {
-        const example = tool === "start_task" ? taskExample : tool === "report_workspace_progress" ? progressExample : "";
+        const example = tool === "start_task" ? taskExample : tool === "wake_parent" ? wakeExample : "";
         if (example && !out.result.content.some(part => part.text?.includes(example)))
           out.result.content.push({ type: "text", text: example });
       }

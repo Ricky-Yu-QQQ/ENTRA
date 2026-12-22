@@ -102,11 +102,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });
       if (mode === "automatic") {
         const tools = await callTool(sideRun()!, "", {}, true);
-        expect(tools.report_workspace_progress).toMatchObject({ required: ["message"], additionalProperties: false,
-          properties: { message: { minLength: 1, maxLength: 2000 }, channelSummary: { maxLength: 160 },
-            needsCoordination: { type: "boolean" }, needsUserInput: { type: "boolean" } } });
-        for (const args of [{ summary: "x", evidence: "y" }, { message: "x", needsCoordination: true, needsUserInput: true }])
-          expect(await callTool(sideRun()!, "report_workspace_progress", args)).toMatchObject({ isError: true });
+        expect(tools.report_workspace_progress).toBeUndefined();
+        expect(tools.wake_parent).toMatchObject({ additionalProperties:false,properties:{
+          message:{minLength:1,maxLength:2000},reason:{enum:["needs_decision","blocked","contact_agent"]}}});
+        for (const args of [{message:"ordinary update"},{reason:"progress",message:"x"}])
+          expect(await callTool(sideRun()!, "wake_parent", args)).toMatchObject({isError:true});
       }
       const stage = await callTool(sideRun()!, "wait_for", { condition: "timer", timeout: 1, instruction: "Resume inventory" });
       expect(stage.waitId).toBeTruthy();

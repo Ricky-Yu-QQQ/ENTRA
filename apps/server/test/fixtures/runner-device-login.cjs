@@ -840,9 +840,7 @@ if (agyUsage) {
               result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
             ));
           };
-          if (workspaceApproval && codexMcp) void call("report_workspace_progress", { message: "已核对安装包清单。" })
-            .then(ask).catch(() => complete("无法回报工作区进度。"));
-          else ask();
+          ask();
           break;
         }
         const quote = lines.lastIndexOf("<reply_context>");
@@ -864,7 +862,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.some((line) => line.includes('"body":"核对发行签名证书名称。"'))) {
-          void call("report_workspace_progress", { message: "工作台内部记录：当前缺少签名证书名称。", needsUserInput: true })
+          void call("wake_parent", { message: "工作台内部记录：当前缺少签名证书名称。", reason:"needs_decision" })
             .then(() => complete("等待证书名称。"))
             .catch(() => complete("无法上报缺少的信息。"));
           break;
@@ -920,8 +918,7 @@ if (agyUsage) {
         }
         const channelIndex = lines.lastIndexOf("<channel_context>");
         if (channelIndex < 0 && lines.some(line => line.includes("Review handoff files"))) {
-          void call("report_workspace_progress", { message: "Private audit details", channelSummary: "Checked two files" })
-            .then(() => complete("Private workspace result.")).catch(error => complete(error.message));
+          complete("Private workspace result.");
           break;
         }
         if (channelIndex < 0 && lines.some(line => line.includes("Group task private brief"))) {

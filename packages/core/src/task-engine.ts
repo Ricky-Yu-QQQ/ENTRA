@@ -214,7 +214,10 @@ export class TaskEngine {
   private trackedTask(task: Task, preview = false): Task & { preview?: string } {
     const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
     const focus = this.taskFocus(work);
-    const status = taskWaitingForWorkspaceInput(this.database, focus) ? "WAITING_USER" : focus.status;
+    const external = this.database.unified && this.database.sqlite.prepare(
+      "SELECT 1 FROM business_tasks WHERE id=? AND status='WAITING_EXTERNAL'").get(task.id);
+    const status = taskWaitingForWorkspaceInput(this.database, focus)
+      ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
     if (!preview && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
     const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);

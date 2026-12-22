@@ -2,17 +2,18 @@ import { expect, it } from "vitest";
 import { conditionalInputs, runSchemas } from "../src/local-run-tools.js";
 
 it("keeps conditional checks separate from the MCP object definitions", () => {
-  const { start_task: task, report_workspace_progress: report } = conditionalInputs;
+  const { start_task: task } = conditionalInputs;
+  const report = runSchemas.wake_parent;
   expect(runSchemas.start_task.safeParse({}).success).toBe(true);
   for (const input of [{}, { taskId: "1" }, { taskId: "1", newWorkspace: "x", title: "x" },
     { title: "x", description: "y", threadId: "1", newWorkspace: "z" }, { title: "x", description: "y", channelSummary: "x" }])
     expect(task.safeParse(input).success).toBe(false);
   for (const input of [{ title: "x", description: "y" }, { taskId: "1", newWorkspace: "x" }, { taskId: "1", threadId: "t" }])
     expect(task.safeParse(input).success).toBe(true);
-  expect(report.parse({ message: " done ", channelSummary: "ok" }).message).toBe("done");
+  expect(report.parse({ message: " done ", reason: "blocked" }).message).toBe(" done ");
   for (const input of [{ summary: "x" }, { message: " " }, { message: "x".repeat(2001) },
     { message: "x", channelSummary: "x".repeat(161) }, { message: "x", needsCoordination: true, needsUserInput: true }])
-    expect(report.safeParse(input).success).toBe(false);
+    expect(report.safeParse({reason:"blocked",...input}).success).toBe(false);
 });
 
 it("checks query, pagination, scope and task status before execution", () => {
@@ -40,34 +41,34 @@ it("counts schema errors and successful corrections without logging request cont
     metrics.observe(transport, body);
     await transport.send({ jsonrpc: "2.0", id: 1, result });
   };
-  const name = "report_workspace_progress";
+  const name = "wake_parent";
   await respond({ method: "tools/list" }, { tools: [{ name, inputSchema: { properties: {} } }] });
   const call = (args: object, isError: boolean) => respond({
     method: "tools/call", params: { name, arguments: args },
   }, { isError, content: [] });
   await call({ summary: "private" }, true);
   await call({}, true);
-  await call({ message: "private" }, true);
+  await call({ reason:"blocked", message: "private" }, true);
   expect(metrics.summary("fixture")[0].corrected).toBe(0);
-  await call({ message: "private" }, false);
+  await call({ reason:"blocked", message: "private" }, false);
   const summary = metrics.summary("fixture");
   expect(summary).toMatchObject([{ tool: name, first: 1, invalid: 1, repeated: 1, corrected: 1,
     empty: 1, hash: expect.stringMatching(/^[a-f0-9]{16}$/) }]);
   expect(JSON.stringify(summary)).not.toContain("private");
 });
 
-it("reserves ordinary updates for intermediate work in both workspace kinds", async () => {
+it("limits wake_parent to explicit handoffs in both workspace kinds", async () => {
   const { sessionPromptSections } = await import("../../../packages/core/src/run-prompt.js");
-  const { progressExample } = await import("../src/local-run-tools.js");
+  const { wakeExample } = await import("../src/local-run-tools.js");
   const agent = { memoryScopes: [], skillScopes: [] } as unknown as Parameters<typeof sessionPromptSections>[0];
   for (const kind of ["side", "task"] as const) {
     const instruction = sessionPromptSections(agent, true, kind)[0].text;
     expect(instruction).toContain("only the final reply");
-    expect(instruction).toContain("needsCoordination");
-    expect(instruction).toContain("needsUserInput");
+    expect(instruction).toContain("blocked");
+    expect(instruction).toContain("needs_decision");
   }
-  expect(progressExample).toContain("work remains");
-  expect(progressExample).toContain("only the final reply");
+  expect(wakeExample).toContain("blockers");
+  expect(wakeExample).toContain("ends the turn");
 });
 
 it("rejects an overlong brief before trimming in MCP",()=>{

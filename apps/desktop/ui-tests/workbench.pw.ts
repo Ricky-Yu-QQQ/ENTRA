@@ -748,8 +748,16 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
     await workspace.click();
   };
   await expectCentered(started);
-  await expectCentered(progress);
-  for (const link of [started, progress]) await expect(link.locator("../../*")).toHaveCount(1);
+  await expect(progress).toHaveCount(0);
+  await expect(started.locator("../../*")).toHaveCount(1);
+  const openAssignment = async () => {
+    const details = page.locator(".context");
+    if (!await details.isVisible()) await page.getByRole("button",{name:"查看助手资料："+agentName,exact:true}).click();
+    if (await task.getByRole("heading", { name: "安装包验收", exact: true }).isVisible()) return;
+    const list = details.getByRole("button", { name: "任务", exact: true });
+    if (await list.isVisible()) await list.click();
+    await details.getByRole("button",{name:/安装包验收/}).first().click();
+  };
   await expect(started).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(feed.getByText("已核对安装包清单。", { exact: true })).toHaveCount(0);
   await expect(feed.getByRole("button", { name: "打开工作台消息", exact: true })).toHaveCount(0);
@@ -758,7 +766,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(approval.locator(".chat-approval")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const approvalId = await approval.getAttribute("data-approval-id");
   expect(approvalId).toBeTruthy();
-  await progress.click();
+  await openAssignment();
   await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
   await expect(task.getByRole("heading", { name: "安装包验收", exact: true })).toBeVisible();
   await expect(task.locator(".task-state")).toHaveText("等待审批");
@@ -770,7 +778,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
     message.assistantInteraction?.workspaceActivity === "started");
   const preview = async () => (await (await request.get("/api/tasks")).json()).tasks
     .find((task: { id: string }) => task.id === start.assistantInteraction.taskId)?.preview;
-  expect(await preview()).toBe("已核对安装包清单。");
+  expect(await preview()).not.toBe("已核对安装包清单。");
   const source = feed.getByRole("button", { name: "查看发起消息", exact: true });
   const pickerX = (await chatPicker(page).boundingBox())!.x;
   await started.click();
@@ -787,18 +795,14 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByRole("button", { name: /消息来自.*后台验收助手/ })).toHaveCount(0);
   await screenshot(page, info, "workspace-message-origin");
   const outgoingUpdate = feed.getByRole("button", { name: "上报任务进度", exact: true });
-  await expectCentered(outgoingUpdate);
-  await expect(feed).not.toContainText("已核对安装包清单。");
-  await outgoingUpdate.click();
-  await expect(progress.locator("..").locator("..")).toBeFocused();
-  await openWorkspace();
+  await expect(outgoingUpdate).toHaveCount(0);
   await source.click();
   await expect(feed.locator(`[data-message-id="${start.id}"]`)).toBeFocused();
   const observer = await page.context().newPage();
   await observer.goto(`/#chat/${conversation.id}`);
   const mirrored = observer.locator(`[data-approval-id="${approvalId}"]`);
   await expect(mirrored.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
-  await progress.click();
+  await openAssignment();
   await task.getByRole("button", { name: "处理审批", exact: true }).click();
   await page.keyboard.press("Escape");
   await feed.locator(`[data-approval-id="${approvalId}"]`).getByRole("button", { name: "批准", exact: true }).click();
@@ -821,14 +825,14 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByRole("button", { name: /查看任务结果/ })).toHaveCount(0);
   await completed.hover();
   await expect(page.getByRole("tooltip")).toHaveText("安装包验收");
-  // Completion goes directly to the original reply. Use progress for the task timeline.
-  await progress.click();
+  // Open the server task record independently of any progress notices.
+  await openAssignment();
   const section = (name: string) => task.locator("section").filter({ has: page.getByRole("heading", { name, exact: true }) });
   const jump = (name: string) => section(name).getByRole("button", {
     name: "在工作台中查看消息",
   }).first().click();
   await expect(section("任务创建")).toContainText("等待安装包验收确认。");
-  await expect(section("任务更新").filter({ hasText: "已核对安装包清单。" }).first()).toContainText("已核对安装包清单。");
+  await expect(task).not.toContainText("已核对安装包清单。");
   await expect(section("任务完成")).toContainText("测试操作已批准。");
   await expect(task.getByRole("button", { name: /执行工作台|查看结果/ })).toHaveCount(0);
   await expect(task.locator(".task-jump").first()).toHaveText("");
@@ -849,13 +853,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.locator(`[data-message-id="${start.assistantInteraction.peerMessageId}"]`)).toBeFocused();
   await openChatPicker(page);
   await main.click();
-  await progress.click();
-  await jump("任务更新");
-  await expect(feed.locator(".message-activity:focus")).toContainText("上报任务进度");
-  await expect(feed).not.toContainText("已核对安装包清单。");
-  await openChatPicker(page);
-  await main.click();
-  await progress.click();
+  await openAssignment();
   await jump("任务完成");
   await expect(feed.locator(".message-turn:focus")).toContainText("测试操作已批准。");
   await page.keyboard.press("Escape");
@@ -876,7 +874,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await screenshot(page, info, "main-chat-workspace-completed");
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const row of [started, progress, completed, updated]) {
+  for (const row of [started, completed, updated]) {
     await expectCentered(row);
     await expect(row).not.toContainText(agentName);
     await expect(row.locator(".avatar")).toHaveCount(0);
