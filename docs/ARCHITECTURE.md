@@ -60,11 +60,11 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 | `skills` | 技能元数据、作用域、`skill_versions` 版本历史、验证状态与使用观测指标 |
 | `approvals` | 人工审批与参数确认记录（关联 Task / Run / 外部动作幂等键） |
 
-### 候选执行模型与切换边界
+### 执行模型与切换边界
 
-上表描述当前守护进程。候选 v40 用 turns 和 turn_inputs 记录一次调度及输入，runs 保存各次尝试，business_tasks 只描述显式业务目标。task_turns 保存创建、执行、验收和交付关系。外部受理、模型执行结束和业务完成分别判断。工作区结果按版本进入 review_inbox，父会话确认全部结果和交付凭据后才能关闭。
+普通守护进程在原数据目录使用 v41。turns 和 turn_inputs 记录调度和输入，runs 保存每次尝试，business_tasks 表示业务目标。tasks 与 task_runs 是兼容读取视图，旧标识仍可用于查找消息和会话。TaskEngine 和 ExecutionCoordinator 仍经适配器调用这一存储。工作区结果进入 review_inbox 后，本地父会话按版本关联结果与交付消息。
 
-应用通过显式注入隔离入口进行联调，正常启动仍只使用现行调度。详见[切换矩阵与恢复演练](agent-execution-refactor.md)。
+旧库升级先检查未决工作，再验证备份和执行迁移。v40 隔离应用只用于历史测试。详见[切换矩阵与恢复演练](agent-execution-refactor.md)。
 
 ### 会话线程与协作
 
