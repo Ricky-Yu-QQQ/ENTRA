@@ -66,7 +66,7 @@ it("restores the last WAL commit and verifies attachment bytes before activation
   }
 });
 
-it("freezes new writes and unknown receipts without replacing or replaying either database", () => {
+it.each([38,39])("freezes new writes and unknown receipts without replacing or replaying either database at v%s", (version) => {
   const dir = mkdtempSync(join(tmpdir(), "entra-recovery-"));
   try {
     const files = new LocalFileStore(dir);
@@ -75,6 +75,7 @@ it("freezes new writes and unknown receipts without replacing or replaying eithe
     old.sqlite.exec(
       "INSERT INTO mail_outbox(workspace,peer,id,action,payload,state) VALUES('w','p','old','result_ack','{}','delivered')",
     );
+    old.sqlite.exec("PRAGMA user_version="+version);
     old.close();
     const upgraded = new EntraDatabase(path, { files });
     upgraded.sqlite
