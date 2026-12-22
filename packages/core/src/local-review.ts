@@ -1,0 +1,108 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Message } from "@entra/contracts";
+import { atomic } from "./turn-runtime.js";
+
+// The notice is the local receipt key. Never infer a revision from the latest
+// task status when processing a late response from an earlier review.
+export function stageLocalReview(
+  db: DatabaseSync,
+  taskId: string,
+  notice: Message,
+  answer: Message,
+) {
+  const runId = answer.runId;
+  if (!runId || answer.role !== "assistant" || !answer.content.trim()) return;
+  atomic(db, () => {
+    const row = db
+      .prepare(
+        `SELECT b.revision FROM business_tasks b
+      JOIN task_turns l ON l.task_id=b.id AND l.revision=b.revision AND l.role IN ('execute','supplement')
+      JOIN runs r ON r.turn_id=l.turn_id AND r.id=?
+      JOIN turns t ON t.id=l.turn_id AND t.agent_id=b.owner_agent_id AND t.conversation_id=b.workspace_id
+      WHERE b.id=? AND b.origin_conversation_id=? AND b.workspace_id=?
+      AND b.status NOT IN ('CANCELLED','FAILED')
+      AND NOT EXISTS (SELECT 1 FROM work_results WHERE task_id=b.id AND revision=b.revision)`,
+      )
+      .get(runId, taskId, notice.conversationId, answer.conversationId);
+    if (!row) return;
+    const revision = Number(row.revision);
+    db.prepare("INSERT INTO work_results VALUES(?,?,?,?,?)").run(
+      taskId,
+      revision,
+      runId,
+      answer.id,
+      answer.content,
+    );
+    db.prepare("INSERT INTO review_inbox(task_id,revision) VALUES(?,?)").run(
+      taskId,
+      revision,
+    );
+    db.prepare("INSERT INTO review_notices VALUES(?,?,?)").run(
+      notice.id,
+      taskId,
+      revision,
+    );
+    db.prepare("UPDATE business_tasks SET status='FOR_REVIEW' WHERE id=?").run(
+      taskId,
+    );
+  });
+}
+
+export function acceptLocalReport(
+  db: DatabaseSync,
+  message: Message,
+  notices: ReadonlySet<string>,
+) {
+  if (
+    !message.runId ||
+    !message.replyToMessageId ||
+    !notices.has(message.replyToMessageId)
+  )
+    return;
+  atomic(db, () => {
+    const eligible =
+      db.prepare(`SELECT b.id,i.revision,r.turn_id,w.message_id FROM review_notices n
+      JOIN review_inbox i ON i.task_id=n.task_id AND i.revision=n.revision AND i.handled=0
+      JOIN work_results w ON w.task_id=i.task_id AND w.revision=i.revision
+      JOIN business_tasks b ON b.id=i.task_id AND b.revision=i.revision AND b.status='FOR_REVIEW'
+      JOIN messages m ON m.id=? AND m.conversation_id=b.origin_conversation_id AND m.role='assistant'
+      JOIN runs r ON r.id=m.run_id JOIN turns t ON t.id=r.turn_id AND t.agent_id=b.owner_agent_id
+      JOIN workspace_inbox inbox ON inbox.message_id=n.notice_id AND 'turn:'||inbox.wake_id=r.turn_id
+      WHERE n.notice_id=? AND m.run_id=? AND m.reply_to_message_id=? AND m.content=?
+        AND NOT EXISTS (SELECT 1 FROM task_turns l JOIN turns a ON a.id=l.turn_id
+        WHERE l.task_id=b.id AND l.role IN ('execute','supplement') AND a.state NOT IN ('CANCELLED','FAILED','COMPLETED'))`);
+    const delivery = "local:" + message.id;
+    for (const notice of notices) {
+      const row = eligible.get(
+        message.id,
+        notice,
+        message.runId!,
+        message.replyToMessageId!,
+        message.content,
+      );
+      if (!row) continue;
+      db.prepare(
+        "INSERT OR IGNORE INTO deliveries VALUES(?,?,?,'closed',?)",
+      ).run(delivery, message.conversationId, message.content, message.id);
+      db.prepare("INSERT INTO delivery_items VALUES(?,?,?,?)").run(
+        delivery,
+        row.id,
+        row.revision,
+        row.message_id,
+      );
+      db.prepare(
+        "UPDATE review_inbox SET handled=1,review_turn=? WHERE task_id=? AND revision=?",
+      ).run(row.turn_id, row.id, row.revision);
+      db.prepare("UPDATE business_tasks SET status='COMPLETED' WHERE id=?").run(
+        row.id,
+      );
+      for (const role of ["review", "deliver"])
+        db.prepare("INSERT INTO task_turns VALUES(?,?,?,?)").run(
+          row.id,
+          row.turn_id,
+          role,
+          row.revision,
+        );
+    }
+  });
+}

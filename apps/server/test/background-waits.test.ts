@@ -136,6 +136,14 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       if (mode === "wait_for all") await vi.waitFor(async () => expect(await tool("background_waits", {}))
         .toContainEqual(expect.objectContaining({ id: fanIn.waitId, state: "finished" })), { timeout: 6000 });
       expect(reports()).toHaveLength(0);
+      const pendingReview = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+      try {
+        for (const item of parallel) {
+          expect(pendingReview.sqlite.prepare(`SELECT b.status,i.handled FROM business_tasks b
+            JOIN review_inbox i ON i.task_id=b.id AND i.revision=b.revision WHERE b.id=?`).get(item.taskId))
+            .toEqual({status:"FOR_REVIEW",handled:0});
+        }
+      } finally { pendingReview.close(); }
       expect((await receipts()).map((item: { content: string }) => item.content).join("")).not.toContain("evidence");
       const approval = async (approved: boolean, count: number) => {
         const taskId = mounts.mock.calls.find(([ctx]) => ctx.run.id === origin)![0].run.taskId;
@@ -206,6 +214,12 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       await app.close();
       const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
+        for (const item of parallel) {
+          expect(db.sqlite.prepare(`SELECT b.status,i.handled,length(w.body) units,d.state
+            FROM business_tasks b JOIN review_inbox i ON i.task_id=b.id JOIN work_results w ON w.task_id=b.id
+            JOIN delivery_items l ON l.message_id=w.message_id JOIN deliveries d ON d.id=l.delivery_id WHERE b.id=?`).get(item.taskId))
+            .toMatchObject({status:"COMPLETED",handled:1,units:32000,state:"closed"});
+        }
         expect(db.getTask(cancelled.waitId)).toBeUndefined();
         expect(db.getTask(group.waitId)).toBeUndefined();
         db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);

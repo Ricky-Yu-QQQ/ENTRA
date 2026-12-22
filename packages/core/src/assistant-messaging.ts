@@ -1,3 +1,4 @@
+import { acceptLocalReport, stageLocalReview } from "./local-review.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { posix, relative, sep } from "node:path";
@@ -1238,6 +1239,7 @@ export class AssistantMessaging {
   recordReport(id: string, message: Message, append: AppendEvent, inboxReplyIds?: ReadonlySet<string>) {
     if (message.role !== "assistant" || message.replyToMessageId !== id || !message.content.trim() ||
         this.database.getMessage(id)?.conversationId !== message.conversationId) return;
+    if (this.database.unified) acceptLocalReport(this.database.sqlite,message,new Set([id,...(inboxReplyIds ?? [])]));
     const evidence = { workspaceDelivery: "reported" as const, contextRunId: message.runId ?? undefined, reportMessageId: message.id };
     this.updateDelivery(id, evidence, append);
     // A provider can finish before prompt() acknowledges input. Use the actual prompt
@@ -1357,6 +1359,8 @@ export class AssistantMessaging {
         status === "COMPLETED" && group.length === 1
         ? { request: request.body, ...CompleteResultSchema.parse({ messageId, runId: run.id, body: original.content, artifacts: files }) }
         : { report, artifacts: files };
+      if (this.database.unified && !pending && original && status==="COMPLETED")
+        stageLocalReview(this.database.sqlite, groupId, reply, original);
       this.database.sqlite.prepare("INSERT INTO workspace_inbox(message_id,wake_id,result) VALUES (?,?,?)")
         .run(reply.id, reply.id, JSON.stringify(result));
     }

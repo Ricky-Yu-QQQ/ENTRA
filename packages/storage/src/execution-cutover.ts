@@ -16,6 +16,9 @@ export function installExecutionStorage(db: DatabaseSync) {
     UPDATE turn_metadata SET origin_kind=coalesce(
       (SELECT source FROM turns WHERE legacy_id=turn_metadata.id),source);
     INSERT INTO requirements SELECT id,revision,description FROM business_tasks;
+    CREATE TABLE review_notices(notice_id TEXT PRIMARY KEY REFERENCES messages(id),
+      task_id TEXT NOT NULL,revision INTEGER NOT NULL,
+      FOREIGN KEY(task_id,revision) REFERENCES review_inbox(task_id,revision));
     CREATE TRIGGER link_plan AFTER INSERT ON task_plans
       WHEN EXISTS(SELECT 1 FROM business_tasks WHERE id=NEW.task_id) BEGIN
       UPDATE business_tasks SET origin_conversation_id=(SELECT conversation_id FROM run_metadata WHERE id=NEW.origin_run_id)
@@ -24,12 +27,14 @@ export function installExecutionStorage(db: DatabaseSync) {
       INSERT OR IGNORE INTO task_dependencies SELECT NEW.task_id,value FROM json_each(NEW.depends_on);
     END;
     CREATE TRIGGER link_supplement AFTER INSERT ON assistant_messages
-    WHEN NEW.route='task' AND NEW.target_task_id IS NOT NULL AND EXISTS(
+    WHEN NEW.route='task' AND NEW.target_task_id IS NOT NULL AND NEW.task_id!=NEW.target_task_id AND EXISTS(
       SELECT 1 FROM business_tasks b JOIN turns t ON t.id='turn:'||NEW.task_id
       WHERE b.id=NEW.target_task_id AND t.agent_id=b.owner_agent_id AND b.workspace_id=t.conversation_id
     ) BEGIN
       UPDATE turns SET source='workspace' WHERE id='turn:'||NEW.task_id;
       UPDATE turn_inputs SET source_kind='workspace' WHERE turn_id='turn:'||NEW.task_id;
+      UPDATE business_tasks SET revision=revision+1,status='IN_PROGRESS' WHERE id=NEW.target_task_id;
+      INSERT INTO requirements SELECT id,revision,NEW.body FROM business_tasks WHERE id=NEW.target_task_id;
       INSERT INTO task_turns SELECT id,'turn:'||NEW.task_id,'supplement',revision FROM business_tasks WHERE id=NEW.target_task_id;
     END;
     ALTER TABLE turn_metadata ADD COLUMN wait_kind TEXT;
