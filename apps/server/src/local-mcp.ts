@@ -21,7 +21,7 @@ export class LocalRunMcp {
   private origin?: string;
 
   constructor(database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
-    private readonly report?: (rows: ReturnType<RunToolMetrics["summary"]>) => void) {
+    private readonly report?: (rows: ReturnType<RunToolMetrics["summary"]>) => void, artifacts?: import("@entra/core").RunArtifacts) {
     this.listener.route({
       method: ["GET", "POST", "DELETE"], url: "/mcp",
       onRequest: async (request, reply) => {
@@ -37,7 +37,7 @@ export class LocalRunMcp {
         if (!context) return reply.code(401).header("WWW-Authenticate", "Bearer").send();
         if (request.method !== "POST") return reply.code(405).header("Allow", "POST").send();
 
-        const server = createRunToolServer(context, database, memories, skills, connectors);
+        const server = createRunToolServer(context, database, memories, skills, connectors, artifacts);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         reply.hijack();
         try {

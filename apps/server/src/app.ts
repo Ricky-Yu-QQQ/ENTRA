@@ -501,7 +501,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         ...configuredConnectorOAuth(), ...options.connectors,
       }));
       const mcp = localMcp = new LocalRunMcp(database, memories, skills, integrations,
-        rows => app.log.info({ tools: rows }, "ENTRA MCP input metrics"));
+        rows => app.log.info({ tools: rows }, "ENTRA MCP input metrics"), artifacts);
       outcomes = new OutcomeManager(database, (outcome) => publishResource("outcome_updated", { outcome }));
       assistantMessaging = new AssistantMessaging(database, journal, files, (reply) => tasks.respondToAssistantReply(reply));
       workspaceHosts = new WorkspaceHosts(database, pairing, {
@@ -783,8 +783,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           privacy.hidden(database!.getApproval((request.params as {id:string}).id)?.runId))
         throw new ServiceError(404,"Approval not found");
       if (/^\/api\/(tasks|conversations|runs|artifacts)\/:id(?:\/|$)/.test(request.routeOptions.url ?? "") &&
-          privacy.hidden((request.params as {id?:string}).id))
+          privacy.hidden((request.params as {id?:string}).id)) {
+        // The sender can withdraw its own queued local request without reading peer work.
+        const id=(request.params as {id:string}).id;
+        if(request.routeOptions.url==="/api/tasks/:id/cancel" && database!.sqlite.prepare(
+          `SELECT 1 FROM assistant_messages m JOIN manual_messages x ON x.id=m.id
+           JOIN tasks t ON t.id=m.task_id WHERE t.status='QUEUED' AND m.task_id=?`).get(id)) return;
         throw new ServiceError(404, "Resource not found");
+      }
     });
     const previewLink = createLinkPreview();
     routes.post("/api/link-preview", { bodyLimit: 8192 }, async (request, reply) => {
@@ -1465,7 +1471,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post("/api/tasks/:id/cancel", async (request) => {
       const { id } = parseBody(idParams, request.params);
       parseBody(emptyBody, request.body);
-      return { task: await tasks.cancelTrackedTask(id) };
+      const task=await tasks.cancelTrackedTask(id);
+      return { task: privacy.hidden(id) ? { id, status:task.status } : task };
     });
     routes.post("/api/tasks/:id/resume", (request) => {
       const { id } = parseBody(idParams, request.params);

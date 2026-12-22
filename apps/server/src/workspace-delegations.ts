@@ -1,3 +1,4 @@
+import {workspacePayloadLimit} from "./workspace-wire.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -88,6 +89,8 @@ export class WorkspaceDelegations {
     private readonly hosts: WorkspaceHosts,
     private readonly mail:PeerMail,
   ) {
+    this.database.sqlite.exec(`CREATE TABLE IF NOT EXISTS workspace_reply_files(
+      task TEXT PRIMARY KEY, ids TEXT NOT NULL, floor INTEGER NOT NULL)`);
     this.receipts = new BotReceipts(database, "internal", async ({ owner, thread }, data) => {
       if(data.delivered || this.get(data.requestId))return true;
       if (database.getConversation(thread)?.agentId !== owner || database.getThread(thread)?.archivedAt) return true;
@@ -217,7 +220,14 @@ export class WorkspaceDelegations {
     if (this.database.getConversation(run.conversationId)?.activeRunId!==run.id) return delivery("cancelled");
     if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
     const files = this.selectArtifacts(run.conversationId, ids, floor).map(file => file.id);
-    if (!this.assistants.claimReply(taskId, requestId, text, run.id, files)) return delivery("rejected");
+    if(files.length) this.exportArtifacts(files);
+    const claimed=this.database.transaction(()=>{
+      if(!this.assistants.claimReply(taskId,requestId,text,run.id,files)) return false;
+      if(files.length) this.database.sqlite.prepare("INSERT OR IGNORE INTO workspace_reply_files VALUES(?,?,?)")
+        .run(taskId,JSON.stringify(files),floor);
+      return true;
+    });
+    if(!claimed) return delivery("rejected");
     return this.sendClaimedReply(run, taskId, incoming, text, files);
   }
 
@@ -233,9 +243,12 @@ export class WorkspaceDelegations {
     const taskId = String(row[0].task);
     const text = String(row[0].body);
     const incoming = this.incomingForRun({ agentId, taskId });
-    if (!incoming?.expectsReply || incoming.id !== requestId || !this.assistants.claimReply(taskId, requestId, text))
+    const stored=this.database.sqlite.prepare("SELECT ids,floor FROM workspace_reply_files WHERE task=?").get(taskId);
+    const current=this.database.unified ? this.database.sqlite.prepare("SELECT history_after_seq FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversationId) : undefined;
+    const files=stored ? this.selectArtifacts(conversationId,JSON.parse(String(stored.ids)),Math.max(Number(stored.floor),Number(current?.history_after_seq??0))).map(file=>file.id) : [];
+    if (!incoming?.expectsReply || incoming.id !== requestId || !this.assistants.claimReply(taskId, requestId, text,undefined,files))
       throw new ServiceError(409, "Reply unavailable for retry");
-    return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text);
+    return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text,files);
   }
 
   private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string, files: string[] = []) {
@@ -779,12 +792,12 @@ export class WorkspaceDelegations {
     const recipient = this.database.getAgent(run.agentId);
     if (recipient && !incoming && this.database.defaultConversation(run.agentId)?.id === run.conversationId) {
       const sql=this.database.sqlite;
-      const notes=sql.prepare(`SELECT * FROM workspace_notes WHERE recipient=? AND workspace_path=? AND project_id IS ?
+      const peers=this.hosts.connectorDirectory().peers.map(p=>p.id);
+      const notes=sql.prepare(`SELECT * FROM workspace_notes WHERE host IN (SELECT value FROM json_each(?)) AND recipient=? AND workspace_path=? AND project_id IS ?
         AND (delivered IS NULL OR delivered=? OR
         EXISTS(SELECT 1 FROM task_runs WHERE id=delivered AND status IN ('FAILED','CANCELLED'))) ORDER BY rowid LIMIT 8`)
-        .all(run.agentId, recipient.workspacePath, recipient.projectId ?? null, run.id);
+        .all(JSON.stringify(peers),run.agentId, recipient.workspacePath, recipient.projectId ?? null, run.id);
       for(const n of notes) {
-        if (!this.hosts.connectorDirectory().peers.some(p => p.id === n.host)) continue;
         replies.push({kind:"note",requestId:String(n.id),botId:workspaceItemId(String(n.host),String(n.sender)),from:String(n.name),
           body:String(n.body),artifactIds:JSON.parse(String(n.artifacts))});
         sql.prepare("UPDATE workspace_notes SET delivered=? WHERE host=? AND id=?").run(run.id,n.host,n.id);
@@ -1260,10 +1273,14 @@ export class WorkspaceDelegations {
   }
 
   private exportArtifacts(ids: string[]): z.infer<typeof attachment>[] {
-    return ids.map((id) => {
+    const encoded=ids.map((id) => {
       const { artifact, content } = this.artifacts.read(id);
       return { name: artifact.name, mimeType: artifact.mimeType, kind: artifact.kind, bytes: content.toString("base64") };
     });
+    // Reserve space for the bounded UTF-8 message, route and RPC envelope.
+    if(Buffer.byteLength(JSON.stringify(encoded))+65536>workspacePayloadLimit)
+      throw new ServiceError(413,"Attachments exceed the workspace payload limit");
+    return encoded;
   }
 
   private importArtifacts(attachments: z.infer<typeof attachment>[]): string[] {
