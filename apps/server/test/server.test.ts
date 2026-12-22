@@ -1346,7 +1346,7 @@ describe("Entra server", () => {
     await http(409, (await makeRelease(3, original)).request);
     await http(422, (await makeRelease(5, next, digest(next), "c".repeat(64))).request);
   });
-  it("continues the selected output format after migration without importing the sibling decision", async () => {
+  it.each([false, true])("continues a migrated choice once in the same thread, already queued: %s", async (wasQueued) => {
     const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-history-"));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
     const options = { dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
@@ -1362,7 +1362,7 @@ describe("Entra server", () => {
     const path = join(dataDir, "entra.sqlite");
     legacyFixture(path);
     const old = new EntraDatabase(path);
-    const choice = randomUUID();
+    const choice = randomUUID(), queued = randomUUID();
     try {
       for (const [conversationId, id, content] of [
         [target.id, choice, "Use the second option, a diff."],
@@ -1370,18 +1370,28 @@ describe("Entra server", () => {
       ]) {
         old.upsertMessage({ id, conversationId, role:"user",content,createdAt:new Date().toISOString() });
       }
-    } finally {old.close();}
+      const now = new Date().toISOString();
+      if (wasQueued) old.upsertTask({id:queued,source:"chat",title:"Continue",description:"Continue with my selection.",
+        conversationId:target.id,agentId:agent.id,status:"QUEUED",attemptCount:0,createdAt:now,updatedAt:now,
+        checkpointJson:JSON.stringify({type:"chat-prompt",artifacts:[]})});
+    } finally { old.close(); }
     const upgraded = createApp(options);
     const http = await cognitionHttp(upgraded);
     const url = "/api/conversations/" + target.id;
-    const { runId } = await http(202, { method:"POST", url:url+"/prompt",payload:{content:"Continue with my selection."} });
-    await waitFor(async () => expect((await http(200, {url:"/api/runs/"+runId+"/trace"})).run.status)
+    let status = async () => (await http(200, {url:"/api/tasks/"+queued})).task.status;
+    if (!wasQueued) {
+      const { runId } = await http(202, {method:"POST",url:url+"/prompt",payload:{content:"Continue with my selection."}});
+      status = async () => (await http(200, {url:"/api/runs/"+runId+"/trace"})).run.status;
+    }
+    await waitFor(async () => expect(await status())
       .toBe("COMPLETED"), {timeout:6000});
     await upgraded.close();
     const reopened = await cognitionHttp(createApp(options));
     const { messages } = await reopened(200, {url:url+"/messages"});
     expect(messages[0].id).toBe(choice);
-    expect(messages.at(-1)).toMatchObject({role:"assistant",runId,artifacts:[{kind:"diff"}]});
+    if (wasQueued) expect(messages.filter((m:{id:string})=>m.id===queued)).toHaveLength(1);
+    expect(messages).toHaveLength(3);
+    expect(messages.at(-1)).toMatchObject({role:"assistant",runId:messages[1].runId,artifacts:[{kind:"diff"}]});
     expect(messages.at(-1).a2uiSurfaces ?? []).toEqual([]);
   });
 

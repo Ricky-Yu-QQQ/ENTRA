@@ -67,12 +67,16 @@ export function backupExecutionSource(db: DatabaseSync, files: LocalFileStore) {
             )
             .get(table),
       );
-      const refs = tables.length
+      const queries = tables.map(table => "SELECT artifacts FROM " + table);
+      if (snapshot.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='checkpoint_json'").get())
+        queries.push(`SELECT json_extract(checkpoint_json,'$.artifacts') AS artifacts FROM tasks
+          WHERE CASE WHEN json_valid(checkpoint_json) THEN json_extract(checkpoint_json,'$.type')='chat-prompt' END`);
+      const refs = queries.length
         ? snapshot
             .prepare(
               `
         SELECT DISTINCT json_extract(f.value,'$.id') id, json_extract(f.value,'$.sizeBytes') bytes
-        FROM (${tables.map((table) => "SELECT artifacts FROM " + table).join(" UNION ALL ")}) rows, json_each(rows.artifacts) f
+        FROM (${queries.join(" UNION ALL ")}) rows, json_each(rows.artifacts) f
       `,
             )
             .iterate()

@@ -273,11 +273,22 @@ export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: 
     if (activate) {
       // The existing daemon owns the outbox. Never invent a receipt or
       // consume its retry key during schema conversion.
+      // Only the normal daemon has the durable input queue and its original
+      // request IDs. A sandbox must still start with no outstanding work.
+      const transferable = finalize ? `(status='QUEUED' AND source='chat' AND attempt_count=0
+        AND lease_owner IS NULL AND lease_expires_at IS NULL
+        AND CASE WHEN json_valid(checkpoint_json) THEN
+          json_extract(checkpoint_json,'$.type')='chat-prompt'
+          AND json_type(checkpoint_json,'$.artifacts')='array'
+          AND json_type(checkpoint_json,'$.pendingSteer') IS NULL ELSE 0 END
+        AND EXISTS(SELECT 1 FROM conversations c WHERE c.id=tasks.conversation_id AND c.agent_id=tasks.agent_id)
+        AND NOT EXISTS(SELECT 1 FROM assistant_messages m WHERE m.task_id=tasks.id))` : "0";
       reject(db, `SELECT 1 FROM legacy_results
         UNION ALL SELECT 1 FROM mail_stream WHERE received!=bound OR reviewed!=bound
         UNION ALL SELECT 1 FROM mail_entry WHERE intent IS NOT NULL AND activated=0
         UNION ALL SELECT 1 FROM mail_outbox WHERE state IN ('unknown','queued')
-        UNION ALL SELECT 1 FROM tasks WHERE status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL
+        UNION ALL SELECT 1 FROM tasks WHERE (status NOT IN ('COMPLETED','FAILED','CANCELLED','CREATED') OR lease_owner IS NOT NULL)
+          AND NOT coalesce(${transferable},0)
         UNION ALL SELECT 1 FROM background_waits WHERE state='waiting'
         UNION ALL SELECT 1 FROM approvals WHERE status='pending'
         UNION ALL SELECT 1 FROM external_actions WHERE status='pending'
