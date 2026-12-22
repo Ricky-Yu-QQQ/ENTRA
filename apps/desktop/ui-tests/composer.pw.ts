@@ -1199,3 +1199,25 @@ test("keeps historical workspace bodies and folds stage markers into progress", 
   for (const body of ["旧工作区请求", "旧工作区答复"]) await expect(feed.getByText(body)).toBeVisible();
   await page.screenshot({ path: info.outputPath("workspace-history.png") });
 });
+
+test("keeps the draft on an unmatched receipt and checks capabilities before submitting", async ({ page }) => {
+  const editor = page.locator(".composer textarea");
+  const probes: string[] = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/capabilities")) probes.push(path);
+  });
+  let posts = 0;
+  await page.route("**/api/conversations/*/prompt", async route => {
+    posts++;
+    const actual = await route.fetch();
+    await route.fulfill({ response: actual, json: { ...await actual.json(), runId: "unrelated" } });
+  });
+  const text = "Fixture reply: 回执核对";
+  await editor.fill(text);
+  await editor.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("主机回执与请求不匹配");
+  await expect(editor).toHaveValue(text);
+  expect(probes.slice(-2)).toEqual(["/api/execution/capabilities","/api/runtime/capabilities"]);
+  expect(posts).toBe(1);
+});

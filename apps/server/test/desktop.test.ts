@@ -2501,7 +2501,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const hostId = (await api(linux, "workspace")).hostId;
     await vi.waitFor(async () => expect((await api(mac, "workspace")).hosts).toContainEqual(
       expect.objectContaining({ id: hostId, online: true })), { timeout: 5_000 });
-    const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression" }, 202);
+    const fileBytes = Buffer.alloc(4 * 1024 * 1024, 65).toString("base64");
+    const { runId } = await api(mac, `conversations/${source.conversation.id}/prompt`, { content: "Prepare cross-host regression",
+      attachments:[{name:"four.txt",mimeType:"text/plain",bytes:fileBytes}] }, 202);
+    const fileId = (await api(mac,`conversations/${source.conversation.id}/messages`)).messages.at(-1).artifacts[0].id;
     await waitTurn("Prepare cross-host regression");
     async function tool(name: string, args: object, targetRunId = runId) {
       const at = mounts.mock.calls.findIndex(([context]) => context.run.id === targetRunId);
@@ -2519,7 +2522,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
     await tool("send_to_user", { kind: "ack", content: "I will contact the Linux Bot." });
-    const note = {target:{type:"agent",id:agents[0].id},message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
+    const note = {target:{type:"agent",id:agents[0].id},artifactIds:[fileId],message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
