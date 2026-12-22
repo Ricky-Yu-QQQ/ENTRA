@@ -802,7 +802,7 @@ export class AssistantMessaging {
       const target = this.targetThread(run, recipient, route, taskId, priority, conversations, append);
       const task = target && tasks.createTask({
         agentId: recipient.id, conversationId: target.id, title, description: message, autoStart: true,
-      }, { deferStart: true, externalMessage: !!external });
+      }, { deferStart: true, externalMessage: !!external, origin: route === "task" ? "task" : "peer" });
       if (task && sourceTaskId) this.database.planTask(task.id, run.id, [], sourceTaskId);
       const record = this.database.createAssistantMessage({
         id: requestId??randomUUID(), dedupeKey, senderRunId: run.id, recipientAgentId: recipient.id,

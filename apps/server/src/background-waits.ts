@@ -286,7 +286,7 @@ export class BackgroundWaits {
         return;
       }
       this.tasks.createTask({ agentId: agent.id, conversationId: conversation.id, title: "Background wait", description,
-        source: "chat", autoStart: true }, { id: row.id });
+        source: "chat", autoStart: true }, { id: row.id, origin: "resume" });
     });
   }
 }

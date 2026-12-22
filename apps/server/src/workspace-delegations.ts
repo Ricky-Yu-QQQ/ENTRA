@@ -863,7 +863,7 @@ export class WorkspaceDelegations {
       const reviewed=this.mail.consume({peer:originHostId,scope:"chat:"+input.sourceConversationId,target:agent.id},input.id,input.bound,input.message);
       const title = input.message.replace(/\s+/gu, " ").slice(0, 120);
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
-        conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true });
+        conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true, origin: "peer" });
       this.mail.bind(reviewed.key,input.id,task.id);
       const request: Incoming = {
         review:reviewed.choice.action==="ask"?"Ask for clarification only. "+reviewed.choice.summary:
@@ -905,7 +905,7 @@ export class WorkspaceDelegations {
       const task = this.tasks.createTask({
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
         description: input.message, autoStart: !reviewed.skip,
-      }, { deferStart: true });
+      }, { deferStart: true, origin: "peer" });
       this.mail.bind(reviewed.key,input.actionId,task.id);
       const followUp: Incoming = { ...request, review:reviewed.choice.summary, id: input.actionId, parentRequestId: input.id, message: input.message, artifactIds: reviewed.refs };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")

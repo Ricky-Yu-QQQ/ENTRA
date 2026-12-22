@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
-import { TaskSchema, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
+import { TaskSchema, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
@@ -63,8 +63,8 @@ export class TaskEngine {
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
-    { deferStart = false, externalMessage = false, outcomeActor = "user", id = randomUUID(), checkpointJson, createdAt }: {
-      deferStart?: boolean; externalMessage?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
+    { deferStart = false, externalMessage = false, outcomeActor = "user", origin, id = randomUUID(), checkpointJson, createdAt }: {
+      origin?: Turn["source"]; deferStart?: boolean; externalMessage?: boolean; outcomeActor?: string; id?: string; checkpointJson?: string; createdAt?: string;
     } = {},
   ): Task {
     return this.journal.commit((append) => {
@@ -86,7 +86,7 @@ export class TaskEngine {
         attemptCount: 0, checkpointJson, createdAt: createdAt ?? now, updatedAt: now,
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
-      const task = this.saveTask(append, parsed.data);
+      const task = this.saveTask(append, parsed.data, undefined, origin);
       if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
       if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
       return task;
@@ -144,7 +144,7 @@ export class TaskEngine {
     }
     this.createTask({ agentId: agent.id, conversationId: conversation.id, autoStart: true,
       title: "Respond to a Bot reply", description: "Review the Bot's result and update the user in this conversation." },
-    { id: reply.id, deferStart: !!report });
+    { id: reply.id, deferStart: !!report, origin: "resume" });
     if (report) this.database.afterCommit(() => {
       // Make the task durable immediately, even if the daemon exits during the short batching window.
       this.reportTimers.set(reply.id, setTimeout(() => {
@@ -678,8 +678,8 @@ export class TaskEngine {
     return this.database.listTaskRuns(task.id).find(({ attempt }) => attempt === task.attemptCount);
   }
 
-  private saveTask(append: AppendEvent, task: Task, runId?: string): Task {
-    const saved = this.database.upsertTask(task);
+  private saveTask(append: AppendEvent, task: Task, runId?: string, origin?: Turn["source"]): Task {
+    const saved = this.database.upsertTask(task, origin);
     const mail=this.database.sqlite.prepare("SELECT * FROM mail_execution WHERE task=?").get(saved.id);
     if(mail){
       const done=["COMPLETED","FAILED","CANCELLED"].includes(saved.status);
