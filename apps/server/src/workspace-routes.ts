@@ -34,6 +34,7 @@ const cursor = z.object({
 }).strict();
 
 const getRoutes = [
+  /^(?:execution|runtime)\/capabilities$/u,
   /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
   /^conversations\/[\w.-]+\/usage$/u,

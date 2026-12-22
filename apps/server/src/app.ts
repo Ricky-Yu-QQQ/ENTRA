@@ -1691,7 +1691,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         // Keep dedicated routine transcripts accessible through /routines/:id/runs.
         // A mixed historical thread must remain discoverable.
         const internal = new Set(database!.sqlite.prepare(`SELECT conversation_id FROM turns
-          GROUP BY conversation_id HAVING min(source='automation')=1`).all().map(row=>row.conversation_id));
+          GROUP BY conversation_id HAVING min(source='automation')=1 AND NOT EXISTS (
+            SELECT 1 FROM approvals a JOIN runs r ON r.id=a.run_id JOIN turns t ON t.id=r.turn_id
+            WHERE t.conversation_id=turns.conversation_id)`).all().map(row=>row.conversation_id));
         return {
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id)),
           ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),

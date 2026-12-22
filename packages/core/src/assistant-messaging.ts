@@ -1375,7 +1375,7 @@ export class AssistantMessaging {
     const privateReport = ownWorkspace && !channelWorkspace && !request.promptMessageId && group.length > 0;
     const finalText = privateReport && messageId ? this.database.getMessage(messageId)?.content.trim() || text : text;
     const report = request.promptMessageId
-      ? `${status} · ${request.body.slice(0, 400)}\n${(errorMessage || text).slice(0, 2400)}`
+      ? `${status} · ${request.body.slice(0, 400)}\n${errorMessage || (messageId && this.database.getMessage(messageId)?.content) || text}`
       : pending && !channelWorkspace && status === "COMPLETED"
       ? [`${status} · ${request.body.slice(0, 400)}\n${finalText}`,
           ...outstanding.map(item => `Pending · ${item.request.body.slice(0, 400)}`)].join("\n")

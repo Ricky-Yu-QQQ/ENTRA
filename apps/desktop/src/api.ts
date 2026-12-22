@@ -1,6 +1,6 @@
 import { t } from "./preferences";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { TaskEventSchema, type TaskEvent } from "@entra/contracts";
+import { acceptExecution, TaskEventSchema, type TaskEvent } from "@entra/contracts";
 import { addressWorkspaceData, isLocalWorkspaceHost, routedRequest } from "./workspace-address";
 
 export function requestId() {
@@ -198,4 +198,24 @@ export function followJournal(handlers: JournalHandlers, initial: Cursor = { las
     clearTimeout(timer);
     close?.();
   };
+}
+
+export async function submissionProtocol(host?: string) {
+  const read = (path: string) => host ? apiAt(host, path) : api(path);
+  try {
+    acceptExecution(await read("execution/capabilities"));
+    return 2;
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) throw error;
+  }
+  try {
+    const caps = await read("runtime/capabilities") as Record<string, unknown>;
+    if (caps?.schemaVersion !== 41 || caps.privateSubmission !== true ||
+        typeof caps.messageUnits !== "number" || caps.messageUnits < 8000)
+      throw Error(t("主机执行协议不兼容。", "Incompatible host execution protocol."));
+    return 41;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return 0;
+    throw error;
+  }
 }

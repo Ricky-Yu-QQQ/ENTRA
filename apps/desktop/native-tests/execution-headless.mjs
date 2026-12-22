@@ -109,7 +109,8 @@ test("candidate desktop with isolated native fixtures", async (t) => {
     await open("Process Bot", true);
     await enter("Fixture process pages");
     await expect(feed).toContainText("检查完成。");
-    await page.locator(".run-process > .process-toggle").click();
+    const toggle = page.locator(".run-process > .process-toggle:not(.process-group)");
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     await expect(page.locator(".process-comment")).toContainText(
       "正在核对构建结果。",
     );

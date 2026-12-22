@@ -730,6 +730,7 @@ it.each([process.env.ENTRA_HISTORICAL_TESTS === "1"])(
                 .poll(() => history(ids[4]), { timeout: 5000 })
                 .toEqual([
                   "Fixture uninterrupted answer",
+                  "我会核对对话上下文。",
                   "此时 Bot B 应该知道完整的上下文。",
                   "Fixture reply: Next question",
                   "Next question",

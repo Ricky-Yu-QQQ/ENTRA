@@ -22,7 +22,8 @@ const message = fieldSchema("agentMessage");
 const name = z.string().min(1).max(256);
 const id = z.string().uuid();
 const attachment = ArtifactRefSchema.pick({ name: true, kind: true, mimeType: true }).extend({
-  bytes: z.string().max(1_398_104).regex(/^[A-Za-z0-9+/]*={0,2}$/u),
+  bytes: z.string().max(Math.ceil(maxChatAttachmentBytes/3)*4).regex(/^[A-Za-z0-9+/]*={0,2}$/u)
+    .refine(value => Buffer.byteLength(value,"base64") <= maxChatAttachmentBytes),
 });
 const noteBody = z.object({id,recipient:WorkspaceItemIdSchema,sender:WorkspaceItemIdSchema,name,message,
   attachments:z.array(attachment).max(4)}).strict();
@@ -1266,7 +1267,7 @@ export class WorkspaceDelegations {
 
   private importArtifacts(attachments: z.infer<typeof attachment>[]): string[] {
     return attachments.map(({ name, kind, mimeType, bytes }) =>
-      this.artifacts.importArtifact(name, kind, Buffer.from(bytes, "base64"), mimeType).id);
+      this.artifacts.importArtifact(name, kind, Buffer.from(bytes, "base64"), mimeType, maxChatAttachmentBytes).id);
   }
 
   private records(conversationId?: string): Outgoing[] {
