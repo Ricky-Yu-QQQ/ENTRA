@@ -166,10 +166,8 @@ it("preserves the original schema and rolls back every intermediate migration on
     old.sqlite.exec("PRAGMA user_version=38; CREATE TABLE turns(id TEXT)");
     old.close();
     expect(() => new EntraDatabase(path, { files })).toThrow(/turns/);
-    const backup = readdirSync(root).find((name) =>
-      name.endsWith(".verified"),
-    )!;
-    for (const file of [path, join(root, backup, "entra.sqlite")]) {
+    expect(readdirSync(root).filter(n => n.endsWith(".verified"))).toEqual([]);
+    for (const file of [path]) {
       const connection = new DatabaseSync(file, { readOnly: true });
       try {
         expect(

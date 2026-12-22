@@ -820,7 +820,7 @@ export class AssistantMessaging {
         }, message, task.createdAt, { artifacts });
         if (external) {
           // A remote reply completes the turn. Never let the local scheduler start the placeholder provider.
-          const waiting = this.database.upsertTask({ ...task, status: "WAITING_EXTERNAL", attemptCount: 1, maxAttempts: 1,
+          const waiting = this.database.upsertTask({ ...task, status: "WAITING_EXTERNAL", attemptCount: this.database.unified ? 0 : 1, maxAttempts: 1,
             leaseOwner: record.id, leaseExpiresAt: new Date(Date.now() + botDeliveryTimeoutMs).toISOString() });
           append(taskUpdatedEvent(waiting));
           external.enqueue(record);

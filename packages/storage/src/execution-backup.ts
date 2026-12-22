@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { runMigrations } from "./migrations.js";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -10,6 +12,19 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LocalFileStore } from "./file-store.js";
 import { inventory } from "./execution-upgrade.js";
+
+export function withDatabaseCopy<T>(source: DatabaseSync, use: (copy: DatabaseSync, path: string) => T): T {
+  const root = mkdtempSync(join(tmpdir(), "entra-check-"));
+  try {
+    const path = join(root, "check.sqlite");
+    source.prepare("VACUUM INTO ?").run(path);
+    const copy = new DatabaseSync(path);
+    try {
+      copy.exec("PRAGMA foreign_keys=ON");
+      return use(copy, path);
+    } finally { copy.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
 
 function digest(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -161,12 +176,18 @@ export function reconcileExecution(files: LocalFileStore, baseline: string) {
     } finally {
       source.close();
     }
+    const original = new DatabaseSync(join(files.dataDir, baseline, "entra.sqlite"), { readOnly: true });
+    try {
+      return withDatabaseCopy(original, (copy, path) => {
+        const version = Number(copy.prepare("PRAGMA user_version").get()?.user_version);
+        if (version < 1 || version > 39) throw Error("Unexpected baseline version");
+        if (version < 39) runMigrations(copy);
     const db = new DatabaseSync(join(saved, "entra.sqlite"), {
       readOnly: true,
     });
     try {
       db.prepare("ATTACH DATABASE ? AS prior").run(
-        join(files.dataDir, baseline, "entra.sqlite"),
+        path,
       );
       db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF");
       if (
@@ -230,6 +251,8 @@ export function reconcileExecution(files: LocalFileStore, baseline: string) {
     } finally {
       db.close();
     }
+      });
+    } finally { original.close(); }
   } finally {
     files.releaseDaemonLock();
   }

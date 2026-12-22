@@ -1,7 +1,7 @@
 import { installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
-import { backupExecutionSource } from "./execution-backup.js";
+import { backupExecutionSource, withDatabaseCopy } from "./execution-backup.js";
 import type { LocalFileStore } from "./file-store.js";
-import { assertDrained, upgradeCopy } from "./execution-upgrade.js";
+import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -139,8 +139,10 @@ export class EntraDatabase {
         if (options?.files) {
           if (version === 40) throw Error("Unexpected isolated execution database");
           // Reject outstanding work before copying files. Recheck under the migration transaction.
-          if (version === 39) assertDrained(this.sqlite, true);
-          if (version !== 0) backupExecutionSource(this.sqlite, options.files);
+          if (version !== 0) {
+            withDatabaseCopy(this.sqlite, copy => upgradeCopy(copy, true, installExecutionStorage));
+            backupExecutionSource(this.sqlite, options.files);
+          }
           upgradeCopy(this.sqlite, true, installExecutionStorage);
         } else if (options?.execution) upgradeCopy(this.sqlite, true);
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
@@ -918,7 +920,22 @@ export class EntraDatabase {
       source === undefined ? undefined : eq(tasks.source, source),
     ), [desc(tasks.updatedAt), asc(tasks.id)]);
   }
-  deleteTask = (id: string): boolean => this.tasks.deleteById(id);
+  deleteTask = (id: string): boolean => {
+    if (!this.unified) return this.tasks.deleteById(id);
+    return this.transaction(() => {
+      // Never cascade away a conversation or delivery history.
+      const task = this.getTask(id);
+      if (!task || task.attemptCount || !["CREATED","CANCELLED"].includes(task.status)) return false;
+      const turn = "turn:" + id;
+      this.sqlite.prepare("DELETE FROM task_turns WHERE task_id=?").run(id);
+      this.sqlite.prepare("DELETE FROM requirements WHERE task_id=?").run(id);
+      this.sqlite.prepare("DELETE FROM business_tasks WHERE id=?").run(id);
+      this.sqlite.prepare("DELETE FROM turn_payloads WHERE turn_id=?").run(turn);
+      this.sqlite.prepare("DELETE FROM turn_inputs WHERE turn_id=?").run(turn);
+      this.sqlite.prepare("DELETE FROM turns WHERE id=?").run(turn);
+      return !!this.sqlite.prepare("DELETE FROM turn_metadata WHERE id=?").run(id).changes;
+    });
+  };
 
   upsertTaskRun = (value: typeof schema.taskRuns.$inferInsert): TaskRun => {
     if (!this.unified) return this.taskRuns.upsert(value);
@@ -934,7 +951,7 @@ export class EntraDatabase {
   listTaskRuns = (taskId: string): TaskRun[] => this.taskRuns.list(
     eq(schema.taskRuns.taskId, taskId), [asc(schema.taskRuns.attempt)],
   );
-  deleteTaskRun = (id: string): boolean => this.taskRuns.deleteById(id);
+  deleteTaskRun = (id: string): boolean => this.unified ? false : this.taskRuns.deleteById(id);
 
   upsertAgentSession = (value: AgentSession): AgentSession => this.agentSessions.upsert(value);
   getAgentSession = (id: string): AgentSession | undefined => this.agentSessions.get(id);
