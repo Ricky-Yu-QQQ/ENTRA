@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { seedObligation } from "./fixtures/legacy-obligation.js";
 import { nativeRunnerFixture } from "./native-runner-fixture.js";
 import { randomUUID } from "node:crypto";
@@ -735,7 +736,18 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         await vi.waitFor(async () => expect(await thread(item.threadId)).toMatchObject({ archivedAt: expect.any(String) }), {timeout:8000});
         expect((await api("GET", `/api/tasks/${item.taskId}`)).task.reviewPending).toBeFalsy();
       }
-      await waitForIdle(main.id);
+      // The main chat can briefly be idle between two queued review turns.
+      // Wait for both the active run and the persisted queue in one snapshot.
+      const snapshot = new DatabaseSync(join(fixture.dataDir, "entra.sqlite"), { readOnly: true });
+      try {
+        const pending = snapshot.prepare(`SELECT 1 FROM conversations c WHERE c.id=? AND
+          (c.active_run_id IS NOT NULL OR EXISTS (
+            SELECT 1 FROM tasks t WHERE t.conversation_id=c.id AND t.status IN ('QUEUED','RUNNING')
+          ))`);
+        await vi.waitFor(() => expect(pending.get(main.id)).toBeUndefined(), { timeout: 8000 });
+      } finally {
+        snapshot.close();
+      }
       maintenance = await send(main.id, "Resume maintenance after delivery");
       expect(await callTool(maintenance, "send_to_user", { kind: "ack", content: "I will resume cleanup." })).toHaveProperty("messageId");
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
