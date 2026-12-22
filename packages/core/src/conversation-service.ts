@@ -1589,9 +1589,12 @@ export class ExecutionCoordinator {
     if (prior) return {messageId:prior};
     if (!to && execution.formal?.final) throw new ServiceError(409,"Final result already sent");
     const now = new Date().toISOString();
+    // A review may certify a complete streamed item. Preserve its stable id
+    // and position even when a steering reply has already started.
+    const streamed = notice && [...execution.replies.values()].find(reply => reply.chunks.join("") === content);
     const message = this.journal.commit(append=>{
-      const message=this.database.upsertMessage({id:randomUUID(),conversationId:target.id,runId:to?null:run.id,
-        role:"assistant",content,createdAt:now,replyToMessageId:notice?.id});
+      const message=this.database.upsertMessage({id:streamed?.messageId ?? randomUUID(),conversationId:target.id,runId:to?null:run.id,
+        role:"assistant",content,createdAt:streamed?.position.createdAt ?? now,replyToMessageId:notice?.id});
       if (notice) this.options.assistantMessaging!.recordReport(notice.id,message,append,execution.inboxReplyIds,reviews);
       append({id:randomUUID(),type:"message_added",conversationId:target.id,createdAt:now,payload:{message}});
       return message;
@@ -1875,7 +1878,8 @@ export class ExecutionCoordinator {
     const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
       ({ ...reply, content: chunks.join("") }));
     const content = replies.map((reply) => reply.content).join("\n\n");
-    const last = execution.formal?.final ? undefined : replies.pop();
+    const certified = execution.formal?.final && replies.some(r => r.messageId === execution.formal?.id);
+    const last = execution.formal?.final && !certified ? undefined : replies.pop();
     const delivered = execution.formal && !last ? this.database.getMessage(execution.formal.id) : undefined;
     const finalContent = delivered?.content ?? last?.content ?? "";
     const replyPosition = last?.position;

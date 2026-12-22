@@ -83,7 +83,7 @@ if (agyUsage) {
 } else {
   let selectedModel = "";
   let selectedEffort = agy ? "high" : "";
-  let codexMcp, appApproval, runtimeMode;
+  let workspaceExecution, codexMcp, appApproval, runtimeMode;
   let heldForSteer;
   let deferredSteer = false;
   let pendingApproval;
@@ -145,7 +145,7 @@ if (agyUsage) {
     send({ id: pendingApproval.id, method, params: { ...scope, ...interaction } });
     return true;
   }
-  createInterface({ input: process.stdin }).on("line", (line) => {
+  createInterface({ input: process.stdin }).on("line", async (line) => {
     const { id, method, params, result } = JSON.parse(line);
     if (!method && pendingApproval && id === pendingApproval.id) {
       const approval = pendingApproval;
@@ -332,6 +332,7 @@ if (agyUsage) {
         runtimeMode = params.approvalPolicy + "/" + params.sandbox;
         deferredSteer = params.config?.features?.instant_interrupt === false;
         appApproval = params.config?.apps?._default?.default_tools_approval_mode;
+        workspaceExecution = params.developerInstructions?.includes("## Workspace execution");
         codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
@@ -426,6 +427,7 @@ if (agyUsage) {
         if (lines.includes("Fixture long streamed reply")) {
           const itemId = "long-stream";
           const waitForApproval = lines.includes("Fixture wait before ending stream");
+          if (waitForApproval && !workspaceExecution) await acknowledge("我会整理长回复并请你确认。");
           const finish = () => complete("\n\nFinal local scroll marker", itemId);
           let paragraph = 0;
           const streamParagraph = () => {
@@ -442,6 +444,7 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture scroll approval")) {
+          if (!workspaceExecution) await acknowledge("我会整理检查结果。");
           const itemId = "long-approval";
           emitDelta(Array.from({ length: 21 }, (_, index) => `Before approval paragraph ${index + 1}.`).join("\n\n"), itemId);
           askForApproval("Continue long fixture", (result) => {
@@ -652,6 +655,7 @@ if (agyUsage) {
           break;
         }
         if (lines.includes("Fixture uninterrupted answer")) {
+          await acknowledge("我会核对对话上下文。");
           emitDelta("此时 Bot", "continuous");
           askForApproval("Finish the answer", () => complete(" B 应该知道完整的上下文。", "continuous"));
           break;
@@ -662,6 +666,7 @@ if (agyUsage) {
         }
         if (requestInteraction(lines, scope, complete, true)) break;
         if (lines.includes("Fixture file change approval")) {
+          await acknowledge("我会准备文件修改供你确认。");
           const itemId = "fixture-file-change";
           notify("item/started", { ...scope, item: { id: itemId, type: "fileChange", status: "inProgress",
             changes: [{ path: "fixture/notes.txt", kind: { type: "update" }, diff: "-old line\n+new line" }] } });
@@ -690,6 +695,7 @@ if (agyUsage) {
         }
         const issueRequest = lines.find((line) => Object.hasOwn(githubIssueRequests, line));
         if (issueRequest) {
+          await acknowledge("我会准备 GitHub 修改。");
           const { tool, args, result: accepted } = githubIssueRequests[issueRequest];
           if (appApproval !== (issueRequest === "Fixture edit GitHub issue" ? "writes" : "approve")) {
             complete("Incorrect native app approval mode"); break;
@@ -763,9 +769,9 @@ if (agyUsage) {
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;
-            if (!pending) return complete("，汇总完成。", "summary");
             emitDelta("，汇总完成。", "summary");
-            complete(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
+            if (pending) emitDelta(pending === "只处理新要求" ? "新要求已单独记录" : pending, "next-answer");
+            void acceptResults("正在汇总原始证据，汇总完成。",["Linux 验收"]);
           });
           break;
         }
@@ -867,6 +873,7 @@ if (agyUsage) {
               result?.decision === "accept" ? "测试操作已批准。" : "测试操作已拒绝。", split ? "result" : undefined,
             ));
           };
+          if (!workspaceExecution && !workspaceApproval && codexMcp) await acknowledge("我会准备这项操作供你确认。");
           ask();
           break;
         }
@@ -991,6 +998,7 @@ if (agyUsage) {
             break;
           }
           if (channel.request.content === "Fixture group approval") {
+            await acknowledge("我会检查群内文件。");
             askForApproval("Check group files", result => {
               if (result?.decision !== "accept") return complete("Declined");
               void call("send_to_user", { content: "Approved group result" }).then(() => complete("Done"));
