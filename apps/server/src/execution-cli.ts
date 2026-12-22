@@ -25,11 +25,11 @@ async function submit() {
     redirect: "error" as const,
     signal: AbortSignal.timeout(10000),
   };
-  const runtime = await fetch(base + "runtime/capabilities", options);
-  const native = runtime.status !== 404;
-  const caps = native
-    ? runtime
-    : await fetch(base + "execution/capabilities", options);
+  // The scoped v2 daemon forbids unknown routes. Only a missing v2
+  // endpoint permits a second, read-only probe before the single POST.
+  const v2 = await fetch(base + "execution/capabilities", options);
+  const native = v2.status === 404;
+  const caps = native ? await fetch(base + "runtime/capabilities", options) : v2;
   if (!caps.ok) throw Error();
   const capabilities = await caps.json();
   if (native)
