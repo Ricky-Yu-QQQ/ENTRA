@@ -238,6 +238,16 @@ export function upgradeCopy(db: DatabaseSync, activate = false) {
  UNION ALL SELECT 1 FROM task_runs r LEFT JOIN runs n ON n.id=r.id WHERE n.id IS NULL`,
       "attempt mapping",
     );
+    // v40 copies created before this backfill can already have new messages.
+    // Adopt only the original immutable run links, never infer a run from order.
+    reject(db, `SELECT 1 FROM messages m
+      JOIN runs r ON r.id=m.run_id JOIN turns t ON t.id=r.turn_id
+      LEFT JOIN execution_messages x ON x.message_id=m.id
+      WHERE m.conversation_id!=t.conversation_id OR x.run_id!=r.id`,
+      "message scope");
+    db.exec(`INSERT INTO execution_messages(message_id,run_id)
+      SELECT m.id,r.id FROM messages m JOIN runs r ON r.id=m.run_id
+      WHERE NOT EXISTS(SELECT 1 FROM execution_messages x WHERE x.message_id=m.id)`);
     reject(
       db,
       `WITH RECURSIVE paths(a,b) AS (SELECT * FROM task_dependencies UNION SELECT a,requires FROM paths JOIN task_dependencies ON b=task_id)
