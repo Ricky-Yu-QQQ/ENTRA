@@ -942,9 +942,14 @@ describe("ConversationService", () => {
     expect((await waitForEvent(journal, next.runId, "run_finished")).seq).toBeGreaterThan(terminal.seq);
   });
 
-  it("allows native permission prompts without a mounted MCP while fencing cancelled sessions", async () => {
+  it.each([["opencode-acp","l1-home"],["codex-app-server","l3-docker"],["grok-acp","l3-docker"]] as const)(
+    "allows native permission prompts without a mounted MCP while fencing cancelled sessions (%s, %s)", async (kind,isolationMode) => {
     const checkNativeAction = vi.fn(() => { throw Error("ack unavailable"); });
-    const { agents, driver, conversations } = await setupWithAgents({checkNativeAction});
+    const mountMcp=vi.fn(()=>{throw Error("unexpected MCP mount");});
+    const { agents, db, driver, conversations } = await setupWithAgents({checkNativeAction,mountMcp});
+    const profile=db.getProvider(driver.id)!;
+    vi.spyOn(agents,"getAgentProvider").mockReturnValue({provider:driver,home:profile.isolatedHomeDir});
+    db.upsertProvider({...profile,kind,isolationMode,capabilities:{...profile.capabilities,supportsMcp:true}});
     const create = driver.createSession.bind(driver);
     const release = Promise.withResolvers<void>();
     const open = vi.spyOn(driver, "createSession").mockImplementation(async config => {
@@ -956,10 +961,14 @@ describe("ConversationService", () => {
     try {
       await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
       const config = open.mock.calls[0][0] as SessionConfig;
+      expect(mountMcp).not.toHaveBeenCalled();
       expect(config.mcpServers?.length ?? 0).toBe(0);
       expect.soft(config.beforeNativeAction?.()).toBe(true);
       expect(checkNativeAction).not.toHaveBeenCalled();
-      await conversations.cancelRun(chat.id);
+      const cancellation=conversations.cancelRun(chat.id);
+      expect(config.beforeNativeAction?.()).toBe(false);
+      release.resolve();
+      await cancellation;
       expect(config.beforeNativeAction?.()).toBe(false);
     } finally { release.resolve(); }
   });

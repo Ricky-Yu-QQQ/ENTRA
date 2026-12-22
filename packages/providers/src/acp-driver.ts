@@ -488,10 +488,9 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
         return;
       }
     }
-    if (this.grokCompatibility && allow && input.variant === "UseTool" && name?.startsWith("entra__") &&
-        tool.title === name && session.handle.mcpServerNames?.includes("entra") &&
-        session.config.mcpServers?.some(server => server.name === "entra" &&
-          server.approvalHandledTools?.includes(name.slice("entra__".length)))) {
+    if (allow && managed && name && (name==="entra__send_to_user" ||
+        (this.grokCompatibility && session.config.mcpServers?.some(server => server.name === "entra" &&
+          server.approvalHandledTools?.includes(name.slice("entra__".length)))))) {
       session.rpc.reply(id, { outcome: { outcome: "selected", optionId: allow } });
       return;
     }
