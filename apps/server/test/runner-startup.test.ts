@@ -585,6 +585,7 @@ it("bounds public exchanges and stops without cancelling the next human request"
         expect(snapshot.messages.filter((m: { content: string }) => m.content === content))
           .toEqual([expect.objectContaining({ authorAgentId })]);
         expect(snapshot.pending).toBe(0);
+        expect(snapshot.taskActivities.some((a:{taskTitle:string;taskStatus:string})=>a.taskTitle===(authorAgentId===members[0]?"整理发布说明":"Review handoff") && a.taskStatus==="COMPLETED")).toBe(true);
       }, { timeout: 5000 });
     }
     const recall = "channels/" + (await request(app, "channels", "POST", { title: "Recall", memberIds: members })).json().channel.id;

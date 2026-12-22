@@ -927,7 +927,7 @@ if (agyUsage) {
           break;
         }
         if (codexMcp && lines.includes("Fixture forget memory")) {
-          void call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" })
+          void call("send_to_user",{kind:"ack",content:"核对排班。"}).then(()=>call("remember", { title: "排班约定", content: "周五交接。\n下一班负责核对。" }))
             .then(({ id, version }) => call("forget_memory", { memoryId: id, expectedVersion: version }))
             .then(() => complete("已遗忘排班约定。"))
             .catch(() => complete("已保留排班约定。"));
@@ -945,7 +945,7 @@ if (agyUsage) {
         const remember = lines.findLast((line) => line.startsWith(rememberPrefix));
         if (codexMcp && remember) {
           const content = remember.slice(rememberPrefix.length);
-          void call("remember", { title: content, content })
+          void call("send_to_user",{kind:"ack",content:"I will save your preference."}).then(()=>call("remember", { title: content, content }))
             .then(() => complete("The memory was saved."))
             .catch(() => complete("The memory was not saved."));
           break;
@@ -961,6 +961,10 @@ if (agyUsage) {
         }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
+          if (results) {
+            void acceptResults(results.includes("Follow-up verified.") ? "Review and update verified" : "Review verified", ["Review handoff","整理发布说明"]);
+            break;
+          }
           if (lines.includes("<assistant_inbox>") && lines.some(line => line.includes("Private workspace result."))) {
             const updated = lines.some(line => line.includes("Follow-up verified."));
             void call("send_to_user", { content: updated ? "Review and update verified" : "Review verified" }).then(() => complete(""));
@@ -1006,7 +1010,7 @@ if (agyUsage) {
             break;
           }
           if (channel.request.content === "Fixture remember") {
-            void call("remember", {title:"Fixture compass", content:"North"})
+            void call("send_to_user",{kind:"ack",content:"I will save the compass."}).then(()=>call("remember", {title:"Fixture compass", content:"North"}))
               .then(() => call("send_to_user", {content:"Remembered"}))
               .then(() => complete("")).catch(error => complete(error.message));
             break;

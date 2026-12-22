@@ -378,7 +378,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (input.text.includes("<workspace_results>")) {
         const rows = JSON.parse(input.text.split("<workspace_results>\n")[1].split("\n")[0]);
         const reviews = Array.isArray(rows) && rows.filter((r: {revision?:number;request:string;title:string}) => r.revision &&
-          (["Check the signature","Find signature evidence"].includes(r.request) || (r.title === "Audit installer" && r.revision === 3)))
+          (r.title==="Write release notes" || ["Check the signature","Find signature evidence"].includes(r.request) || (r.title === "Audit installer" && r.revision === 3)))
           .map(({taskId,revision,messageId}:{taskId:string;revision:number;messageId:string}) => ({taskId,revision,messageId}));
         if (reviews?.length) expect(await callTool(input.runId, "send_to_user",
           { kind:"final",content:"Signature evidence verified.",reviews })).toHaveProperty("messageId");
@@ -1235,7 +1235,7 @@ it.each([
     expect(await readFile(attachmentPath, "utf8")).toBe("signature");
     const listing = await (await mcp(recipientRunId, "tools/list")).json();
     expect(listing.result.tools.map(({ name }: { name: string }) => name)).toEqual([
-      "history_search", "history_read", "memory_search", "skill_search", "skill_read",
+      "history_search", "read_attachment", "history_read", "memory_search", "skill_search", "skill_read",
       "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace",
       "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
     ]);
@@ -2041,7 +2041,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }
       expect(inventory.result.tools.map(({ name }: { name: string }) => name)).toEqual([
         "list_outcomes", "outcome_status", "save_outcome", "create_automation",
-        "history_search", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
+        "history_search", "read_attachment", "history_read", "history_threads", "memory_search", "skill_search", "skill_read", "remember", "forget_memory",
         "get_presence", "watch_presence", "unwatch_presence", "get_delivery", "assistant_search", "send_to_user", "send_to_agent", "start_task", "update_task", "list_workspaces", "create_workspace", "message_workspace", "reopen_workspace", "archive_workspace", "list_tasks", "task_result", "task_status", "wait_for", "start_background", "background_waits",
       ]);
       expect((await mcp(first, "tools/list", {}, "https://example.invalid")).status).toBe(403);
@@ -2049,6 +2049,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const loaded = await tool(first, "skill_read", { skillId: skill.id, version: skill.currentVersion });
       expect(loaded.text).toContain("Verify the fixture response.");
       const note = { title: "Alder fixture note", content: "Remember the fixture label." };
+      await tool(first,"send_to_user",{kind:"ack",content:"I will record it."});
       const remembered = await tool(first, "remember", note);
       expect(remembered).toMatchObject({ id: expect.any(String), version: 1, created: true });
       expect(await tool(first, "remember", note)).toMatchObject({ id: remembered.id, created: false });
@@ -2086,6 +2087,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       });
       expect(await tool(second, "skill_read", { skillId: skill.id, version: revised.currentVersion }))
         .toMatchObject({ version: revised.currentVersion, text: revised.markdownContent });
+      await tool(second,"send_to_user",{kind:"ack",content:"I will check the saved facts."});
       expect(await tool(second, "forget_memory", { memoryId: remembered.id, expectedVersion: 2 })).toMatchObject({ isError: true });
       expect(await tool(second, "forget_memory", { memoryId: saved.memory.id, expectedVersion: 1 })).toMatchObject({ isError: true });
       let approvalCount = 0;
