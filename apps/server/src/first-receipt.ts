@@ -45,7 +45,7 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
   ) {
     if (!required()) return publish(key);
     const prior = receipt();
-    if (prior && prior.body !== body)
+    if (prior?.state === "accepted" && prior.body !== body)
       throw new ServiceError(
         409,
         "Acknowledgement already reserved for this request",
@@ -59,7 +59,7 @@ export function firstReceipt(database: EntraDatabase, run: TaskRun) {
     sql
       .prepare(
         `INSERT INTO first_receipts(id,body,state,attempts,called_at) VALUES(?,?,'unknown',1,?)
-      ON CONFLICT(id) DO UPDATE SET state='unknown',attempts=attempts+1`,
+      ON CONFLICT(id) DO UPDATE SET body=excluded.body,state='unknown',attempts=attempts+1`,
       )
       .run(key, body, Date.now());
     return database.transaction(() => {

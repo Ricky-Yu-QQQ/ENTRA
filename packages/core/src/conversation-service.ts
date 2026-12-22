@@ -1616,7 +1616,7 @@ export class ExecutionCoordinator {
     if (execution.privateReview && ["message_delta","a2ui_surface","a2ui_surface_deleted","tool_call","tool_update","plan_updated"].includes(event.type)) return;
     switch (event.type) {
       case "run_finished":
-        if (!execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
+        if (!["side","task"].includes(this.database.getThread(execution.run.conversationId)?.kind ?? "") && !execution.privateReview && !execution.channelDelivery && !execution.assistantRequest && (execution.formal || execution.hasCommentary) &&
             this.database.hasUserPrompt(run) && !this.database.sqlite.prepare(`SELECT 1 FROM task_plans WHERE origin_run_id=?
               UNION ALL SELECT 1 FROM background_waits WHERE run_id=?
               UNION ALL SELECT 1 FROM assistant_messages WHERE sender_run_id=? AND expects_reply=1`).get(run.id,run.id,run.id) &&

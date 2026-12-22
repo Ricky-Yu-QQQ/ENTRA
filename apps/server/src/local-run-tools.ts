@@ -253,7 +253,7 @@ export function createRunToolServer(
     description: "Save a durable fact explicitly requested by the current user in this assistant's private memory. Save facts, never credentials.",
     inputSchema: z.object({ title: z.string().trim().min(1).max(160), content: z.string().trim().min(1).max(4000) }).strict(),
     annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: true },
-  }, ({ title, content }) => reply(() => database.transaction(() => {
+  }, ({ title, content }) => action(() => database.transaction(() => {
     const existing = memories.listMemories(memoryContext, { ...privateMemory, type: "note" })
       .find((memory) => memory.title === title && memory.content === content);
     const saved = existing ?? memories.createMemory(memoryContext, {
@@ -266,7 +266,7 @@ export function createRunToolServer(
     description: "Request approval to delete a specific agent-created private memory. Use memory_search to find its ID and current version.",
     inputSchema: z.object({ memoryId: id, expectedVersion: version }).strict(),
     annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
-  }, ({ memoryId, expectedVersion }, { signal }) => reply(async () => {
+  }, ({ memoryId, expectedVersion }, { signal }) => action(async () => {
     const preview = () => {
       if (!context.authorize(true)) throw new ServiceError(409, "This ENTRA run no longer has tool access.");
       const memory = memories.getMemory(memoryContext, memoryId);
@@ -297,7 +297,7 @@ export function createRunToolServer(
       mcp.registerTool(name,{description: name==="get_presence"?"Check whether a known Bot is online.":name==="watch_presence"
         ?"Notify this conversation once when an offline Bot is online. Does not resend messages.":"Cancel this conversation's Bot online notification.",
         inputSchema:presenceInput,annotations:{...readOnly,readOnlyHint:name==="get_presence"}},
-        ({botId})=>reply(()=>collaboration.presence.call(run,botId,name,()=>context.authorize(true))));
+        ({botId})=>(name==="get_presence"?reply:action)(()=>collaboration.presence.call(run,botId,name,()=>context.authorize(true))));
     }
     mcp.registerTool("get_delivery", {
       description:"Look up a pending Bot delivery by deliveryId. For a local explicit reply pass the original requestId as deliveryId. Check reply separately from delivery. Never repeat work while awaiting a reply.",
@@ -354,7 +354,7 @@ export function createRunToolServer(
       const publish = (id?:string) => publishOnce(id, ["user", content, kind, to, ...(reviews ? [reviews] : [])], () => context.publishUser!(content, kind, to, reviews));
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
-    if (!assistantTools.wakeParent) mcp.registerTool("send_to_agent",{
+    if (!worker) mcp.registerTool("send_to_agent",{
       description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),

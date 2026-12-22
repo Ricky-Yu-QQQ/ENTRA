@@ -91,6 +91,7 @@ export class BackgroundWaits {
       description: "Legacy result replies already return automatically. Register a durable wait only for an explicit condition, reminder or aggregation, then end your turn. Timeout in seconds. timer wakes once. message needs a sent requestId. any/all/success take taskIds from this chat. Use all with resume to collect workspace final answers in one turn. No polling.",
       inputSchema: wait,
     }, input => reply(() => {
+      firstReceipt(this.db,run).check();
       if (input.condition === "message") {
         if (!input.requestId || input.taskIds || !this.sent(run, input.requestId, floor)) throw new ServiceError(404, "Outgoing request unavailable.");
       } else if (input.condition === "timer") {
@@ -132,6 +133,7 @@ export class BackgroundWaits {
       const rows = this.db.sqlite.prepare(`SELECT id,state,deadline,result FROM background_waits WHERE conversation_id=?
         AND json_extract(spec,'$.floor')=? ORDER BY state='waiting' DESC,rowid DESC LIMIT 32`).all(conversation.id, floor);
       if (!cancel) return rows;
+      firstReceipt(this.db,run).check();
       if (!rows.some(row => row.id === cancel)) throw new ServiceError(404, "Wait unavailable.");
       const changed = this.db.sqlite.prepare("UPDATE background_waits SET state='cancelled' WHERE id=? AND state='waiting'").run(cancel).changes;
       if (changed) this.releaseReviews(cancel,conversation.id);
