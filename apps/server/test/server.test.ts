@@ -1346,6 +1346,45 @@ describe("Entra server", () => {
     await http(409, (await makeRelease(3, original)).request);
     await http(422, (await makeRelease(5, next, digest(next), "c".repeat(64))).request);
   });
+  it("continues the selected output format after migration without importing the sibling decision", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-history-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const options = { dataDir, simulatedProviders: true, worktrees: false, acpProviders: [],
+      tailscale: unavailableTailscale(), dreamIntervalMs: 0, dreamOnRunFinished: false, routinePollIntervalMs: 0 };
+    const app = createApp(options);
+    const agent = await createTestAgent(app);
+    const before = await cognitionHttp(app);
+    const createChat = async () => (await before(201, { method: "POST", url: "/api/conversations",
+      payload: { agentId: agent.id, title: "Choose output" } })).conversation;
+    const target = await createChat();
+    const other = await createChat();
+    await app.close();
+    const path = join(dataDir, "entra.sqlite");
+    legacyFixture(path);
+    const old = new EntraDatabase(path);
+    const choice = randomUUID();
+    try {
+      for (const [conversationId, id, content] of [
+        [target.id, choice, "Use the second option, a diff."],
+        [other.id, randomUUID(), "Use a2ui instead."],
+      ]) {
+        old.upsertMessage({ id, conversationId, role:"user",content,createdAt:new Date().toISOString() });
+      }
+    } finally {old.close();}
+    const upgraded = createApp(options);
+    const http = await cognitionHttp(upgraded);
+    const url = "/api/conversations/" + target.id;
+    const { runId } = await http(202, { method:"POST", url:url+"/prompt",payload:{content:"Continue with my selection."} });
+    await waitFor(async () => expect((await http(200, {url:"/api/runs/"+runId+"/trace"})).run.status)
+      .toBe("COMPLETED"), {timeout:6000});
+    await upgraded.close();
+    const reopened = await cognitionHttp(createApp(options));
+    const { messages } = await reopened(200, {url:url+"/messages"});
+    expect(messages[0].id).toBe(choice);
+    expect(messages.at(-1)).toMatchObject({role:"assistant",runId,artifacts:[{kind:"diff"}]});
+    expect(messages.at(-1).a2uiSurfaces ?? []).toEqual([]);
+  });
+
   it("quotes the selected part of a reply stored by an older daemon", async () => {
     const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-legacy-reply-"));
     cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
