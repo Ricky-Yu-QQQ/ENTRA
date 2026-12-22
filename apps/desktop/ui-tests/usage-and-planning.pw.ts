@@ -629,3 +629,14 @@ test("distinguishes unavailable, unsupported and signed-out quotas when refreshi
   await settings.getByRole("alert").getByRole("button", { name: "重试" }).click();
   await expect(settings.locator(".usage-totals")).toBeVisible();
 });
+
+test("keeps pending review out of completed outcome totals", { tag: "@fresh-daemon" }, async ({page,request}) => {
+  const {agent}=await seedChat(request,"发布检查助手","发布检查");
+  const {outcome}=await post<{outcome:Outcome}>(request,"outcomes",{agentId:agent.id,title:"打包",aim:"校验交付结果"});
+  const {task}=await post<{task:Task}>(request,"tasks",{agentId:agent.id,title:"核对",description:"检查签名"});
+  await page.route(/\/api\/tasks(\?|$)/,route=>route.fulfill({json:{
+    tasks:[{...task,outcomeId:outcome.id,status:"COMPLETED",reviewPending:true}],
+  }}));
+  await page.goto("/#outcomes");
+  await expect(page.locator(".outcome-foot b")).toHaveText("0 / 1");
+});

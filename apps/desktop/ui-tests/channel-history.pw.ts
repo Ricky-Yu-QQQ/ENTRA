@@ -862,7 +862,7 @@ test("keeps ordered public task states across reload and keyboard navigation",as
  await expect(rows).toHaveCount(3,{timeout:15000});
  const {taskActivities}=await (await request.get("/api/"+path)).json();
  expect(JSON.stringify(taskActivities)).not.toMatch(/private brief|Private workspace result/);
- await expect(rows).toHaveText([/派发任务/,/补充任务要求/,/完成任务/]);
+ await expect(rows).toHaveText([/派发任务/,/补充任务要求/,/已交付/]);
  await expect(page.locator(".group-task-summary")).toHaveCount(0);
  await page.reload();
  await expect(rows).toHaveCount(3);
