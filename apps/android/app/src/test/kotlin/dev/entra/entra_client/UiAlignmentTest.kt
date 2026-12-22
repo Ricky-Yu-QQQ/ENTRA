@@ -138,6 +138,11 @@ class UiAlignmentTest {
         assertEquals("派发任务", taskActivityLabel("started"))
         assertEquals("已补充任务信息", taskActivityLabel("started", taskUpdateByUser = true))
         assertEquals("完成任务", taskActivityLabel("completed"))
+        assertEquals("已收到结果", taskActivityLabel("completed", delivery = "queued"))
+        assertEquals("已收到结果", taskActivityLabel("completed", delivery = "context"))
+        assertEquals("完成任务", taskActivityLabel("completed", delivery = "reported"))
+        assertEquals("已交付", taskActivityLabel("completed", delivery = "reported", reportId = "message"))
+        assertEquals("派发任务", taskActivityLabel("started", delivery = "queued"))
     }
 
     @Test fun threadParsesRuntimeOverrideAndTranscriptParsesRoundTwoFields() {

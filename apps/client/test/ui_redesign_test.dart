@@ -36,7 +36,13 @@ const _search = ValueKey('workspace-conversation-search');
 const _send = ValueKey('workspace-send');
 
 void main() {
-  testWidgets('workspace completion opens the exact reply in a long chat', (
+  for (final (delivery, label) in const [
+    (null, '任务已完成'),
+    ('queued', '已收到结果'),
+    ('context', '已收到结果'),
+    ('reported', '已交付'),
+  ]) {
+  testWidgets('workspace completion opens the exact reply in a long chat ($delivery)', (
     tester,
   ) async {
     final client = _LinkedWorkspaceClient();
@@ -57,6 +63,9 @@ void main() {
           'requestId': 'package-review',
           'kind': 'reply',
           'workspaceActivity': 'completed',
+          if (delivery != null) 'taskId': 'package',
+          if (delivery != null) 'workspaceDelivery': delivery,
+          if (delivery == 'reported') 'reportMessageId': 'report',
           'workspaceTitle': work.title,
           'peerAgentId': main.agentId,
           'peerName': '验收助手',
@@ -85,7 +94,7 @@ void main() {
     );
     await controller.selectConversation(main.id);
     await tester.pumpAndSettle();
-    final status = find.widgetWithText(TextButton, '任务已完成');
+    final status = find.widgetWithText(TextButton, label);
     expect(
       find.descendant(of: status, matching: find.byType(AgentAvatar)),
       findsNothing,
@@ -101,6 +110,7 @@ void main() {
     expect(find.text(result).hitTestable(), findsOneWidget);
     expect(find.text('Workspace exchange 59'), findsNothing);
   });
+  }
 
   testWidgets(
     'desktop chat shares one toolbar with the workspace and preserves the draft',
