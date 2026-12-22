@@ -100,14 +100,6 @@ export function installExecutionStorage(db: DatabaseSync) {
       AND EXISTS(SELECT 1 FROM parent_requests WHERE run_id=NEW.id) BEGIN
       UPDATE runs SET end_reason='handed_off' WHERE id=NEW.id;
     END;
-    CREATE TRIGGER recover_turn INSTEAD OF UPDATE OF status ON tasks BEGIN
-      UPDATE turns SET state=NEW.status,finished_at=NEW.updated_at WHERE id='turn:'||OLD.id;
-      UPDATE turn_metadata SET error_message=NEW.error_message,updated_at=NEW.updated_at WHERE id=OLD.id;
-    END;
-    CREATE TRIGGER recover_run INSTEAD OF UPDATE OF status ON task_runs BEGIN
-      UPDATE runs SET state=NEW.status,finished_at=NEW.finished_at WHERE id=OLD.id;
-    END;
-
     CREATE TRIGGER verify_message_scope BEFORE INSERT ON execution_messages
     WHEN NOT EXISTS (
       SELECT 1 FROM messages m JOIN runs r ON r.id=NEW.run_id
@@ -324,8 +316,10 @@ export function writeRun(db: DatabaseSync, r: TaskRun) {
 
 // Existing v41 databases have the chat-message trigger, but an assistant
 // addition can be acknowledged without inserting a new user message.
-export function installAssistantSteer(db: DatabaseSync) {
-  db.exec(`CREATE TRIGGER IF NOT EXISTS confirm_assistant_steer AFTER UPDATE OF steered_run_id ON assistant_messages
+export function ensureExecutionRules(db: DatabaseSync) {
+  db.exec(`DROP TRIGGER IF EXISTS recover_turn;
+    DROP TRIGGER IF EXISTS recover_run;
+    CREATE TRIGGER IF NOT EXISTS confirm_assistant_steer AFTER UPDATE OF steered_run_id ON assistant_messages
     WHEN NEW.steered_run_id IS NOT NULL AND OLD.steered_run_id IS NULL AND NEW.route='task'
     AND EXISTS (SELECT 1 FROM task_turns WHERE task_id=NEW.target_task_id AND turn_id='turn:'||NEW.task_id AND role='supplement')
     BEGIN

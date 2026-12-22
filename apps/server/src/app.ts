@@ -1673,9 +1673,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.get<{ Querystring: { cursor?: string; replies?: string; previews?: string; threads?: string; attachmentLimits?: string } }>(
       "/api/conversations", ({ query }) => {
         if (query.attachmentLimits === "1") return { maxChatAttachments };
+        // Keep dedicated routine transcripts accessible through /routines/:id/runs.
+        // A mixed historical thread must remain discoverable.
+        const internal = new Set(database!.sqlite.prepare(`SELECT conversation_id FROM turns
+          GROUP BY conversation_id HAVING min(source='automation')=1`).all().map(row=>row.conversation_id));
         return {
-          conversations: conversations.listConversations(),
-          ...(query.threads === "1" ? { threads: database!.listThreads(), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
+          conversations: conversations.listConversations().filter(c=>!internal.has(c.id)),
+          ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput() } : {}),
           ...(query.replies === "1" ? { replySeqs: database!.latestAssistantReplies() } : {}),
           ...(query.previews === "1" ? { previews: database!.latestConversationPreviews() } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),

@@ -434,7 +434,7 @@ export class TaskEngine {
   drainQueued(conversationId?: string): void {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
-    const queued = this.database.listTasks({ status: "QUEUED", ...(agentId ? { agentId } : { conversationId }) })
+    const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
@@ -521,7 +521,7 @@ export class TaskEngine {
       // Both direct auto-start and queue draining come through here. A bot receipt can
       // also have source "chat", so only an actual queued user prompt gets priority.
       if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
-          this.database.listTasks({ conversationId: task.conversationId, status: "QUEUED" })
+          this.database.queuedTurns({conversationId:task.conversationId})
             .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {

@@ -1,4 +1,4 @@
-import { installAssistantSteer, installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
+import { ensureExecutionRules, installExecutionStorage, writeRun, writeTurn } from "./execution-cutover.js";
 import { backupExecutionSource, withDatabaseCopy } from "./execution-backup.js";
 import type { LocalFileStore } from "./file-store.js";
 import { upgradeCopy } from "./execution-upgrade.js";
@@ -147,7 +147,7 @@ export class EntraDatabase {
         } else if (options?.execution) upgradeCopy(this.sqlite, true);
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
       }
-      if (this.unified) installAssistantSteer(this.sqlite);
+      if (this.unified) ensureExecutionRules(this.sqlite);
     } catch (error) {
       this.sqlite.close();
       throw error;
@@ -221,13 +221,27 @@ export class EntraDatabase {
         UPDATE approvals SET status = 'rejected', resolution_note = ?, resolved_at = ?
         WHERE status = 'pending' AND run_id IN (SELECT id FROM task_runs WHERE status IN (${statuses}))
       `).run(reason, now, ...interruptedStatuses);
-      this.sqlite.prepare(`
-        UPDATE task_runs SET status = 'FAILED', finished_at = ? WHERE status IN (${statuses})
-      `).run(now, ...interruptedStatuses);
-      if (reconcileTasks) {
+      if (this.unified) {
+        this.sqlite.prepare(`UPDATE runs SET state='FAILED', finished_at=?
+          WHERE state IN ('RUNNING','WAITING','WAITING_APPROVAL')`).run(now);
+        if (reconcileTasks) {
+          this.sqlite.prepare(`UPDATE turn_metadata SET error_message=?, updated_at=?
+            WHERE 'turn:'||id IN (SELECT id FROM turns WHERE state IN ('RUNNING','WAITING','RETRYING'))`).run(reason,now);
+          this.sqlite.exec(`UPDATE business_tasks SET status='FAILED' WHERE status='IN_PROGRESS'
+            AND id IN (SELECT l.task_id FROM task_turns l JOIN turns t ON t.id=l.turn_id
+            WHERE t.state IN ('RUNNING','WAITING','RETRYING') AND l.revision=business_tasks.revision AND l.role IN ('execute','supplement'))`);
+          this.sqlite.prepare(`UPDATE turns SET state='FAILED',finished_at=?,lease_owner=NULL,lease_expires_at=NULL
+            WHERE state IN ('RUNNING','WAITING','RETRYING')`).run(now);
+        }
+      } else {
         this.sqlite.prepare(`
-          UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
-        `).run(reason, now, ...interruptedStatuses);
+          UPDATE task_runs SET status = 'FAILED', finished_at = ? WHERE status IN (${statuses})
+        `).run(now, ...interruptedStatuses);
+        if (reconcileTasks) {
+          this.sqlite.prepare(`
+            UPDATE tasks SET status = 'FAILED', error_message = ?, updated_at = ? WHERE status IN (${statuses})
+          `).run(reason, now, ...interruptedStatuses);
+        }
       }
       this.sqlite.prepare(`
         UPDATE agent_sessions SET status = 'invalid', updated_at = ? WHERE status = 'active'
@@ -914,6 +928,18 @@ export class EntraDatabase {
       ORDER BY ${tasks.createdAt}, ${tasks.id}
     `);
   }
+  queuedTurns({agentId, conversationId}: Pick<TaskFilter, "agentId" | "conversationId">): Task[] {
+    if (!this.unified) return this.listTasks({agentId,conversationId,status:"QUEUED"});
+    // Unassigned work acquires a thread when claimed. Once bound only turns can admit it.
+    const rows = this.sqlite.prepare(`SELECT m.id FROM turns t JOIN turn_metadata m ON t.id='turn:'||m.id
+        WHERE t.state='QUEUED' AND (:filterAgent IS NULL OR t.agent_id=:filterAgent) AND (:filterConversation IS NULL OR t.conversation_id=:filterConversation)
+      UNION ALL SELECT m.id FROM turn_metadata m WHERE pending_state='QUEUED'
+        AND (:filterAgent IS NULL OR m.agent_id=:filterAgent) AND (:filterConversation IS NULL OR m.conversation_id=:filterConversation)
+        AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||m.id)`)
+      .all({":filterAgent":agentId ?? null,":filterConversation":conversationId ?? null});
+    return rows.map(({id})=>this.getTask(String(id))!);
+  }
+
   listTasks({ agentId, conversationId, status, source }: TaskFilter = {}): Task[] {
     const { tasks } = schema;
     return this.tasks.list(and(
