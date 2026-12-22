@@ -2662,6 +2662,9 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       const state = new EntraDatabase(join(linuxData, "entra.sqlite"));
       try {
         expect(state.getTaskRun(reviewer)?.status).toBe("COMPLETED");
+        expect(state.getThread(delegated.threadId)?.archivedAt).toBeTruthy();
+        const last=state.sqlite.prepare("SELECT payload FROM task_events WHERE task_id=? AND type='task_updated' ORDER BY seq DESC LIMIT 1").get(delegated.taskId);
+        expect(JSON.parse(String(last?.payload)).task.reviewPending).toBe(false);
         expect(state.sqlite.prepare(`SELECT d.state,w.body FROM deliveries d JOIN delivery_items l ON l.delivery_id=d.id
           JOIN work_results w ON w.message_id=l.message_id WHERE l.task_id=?`).all(delegated.taskId))
           .toEqual([{state:"closed",body:"Private workspace evidence"}]);

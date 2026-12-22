@@ -326,7 +326,12 @@ lines.on("line", report(({ id, method, params, result, error: clientError }) => 
       update("usage_update",{used:157705,size:1048576,usage});
       return reply(id,{stopReason:"end_turn", ...(data.meta ? {_meta:{usage}} : {usage})});
     }
-    if (method === "initialize") return reply(id, { protocolVersion: 1, agentInfo: { version: process.env.AGY_FIXTURE } });
+    if (method === "initialize") return reply(id, { protocolVersion: 1, agentCapabilities: {mcpCapabilities:{http:true}}, agentInfo: { version: process.env.AGY_FIXTURE } });
+    if(method==="session/prompt" && params.prompt[0].text==="entra__send_to_user"){
+      promptId=id;
+      return command("session/request_permission",700,{sessionId,toolCall:{title:"entra__send_to_user",toolCallId:"review",
+        rawInput:{variant:"UseTool",tool_name:"entra__send_to_user",tool_input:{kind:"ack"}}},options:[{optionId:"once",kind:"allow_once"}]});
+    }
     if (method === "session/list") return reply(id, { sessions: [] });
     if (method === "session/new") { sessionId = "test-acp"; return reply(id, { sessionId }); }
     assert.equal(params.sessionId, sessionId);
@@ -1321,6 +1326,18 @@ describe("Grok ACP", () => {
     const failure = await stream.next("run_failed");
     expect(failure.error).toContain("402 Payment Required");
     expect(failure.error).not.toContain("private");
+  });
+
+  it("lets mounted Antigravity request its first ENTRA acknowledgement",async()=>{
+    vi.stubEnv("PATH",root);
+    const driver=keep(new AntigravityAcpDriver(await fakeOptions("acp",{providerEnv:{AGY_FIXTURE:"1.5.32"}})));
+    const session=await driver.createSession({workspacePath:workspace,beforeNativeAction:()=>false,mcpServers:[
+      {name:"entra",type:"http",url:"http://127.0.0.1/mcp",headers:[],approvalHandledTools:["send_to_user"]},
+    ]});
+    const stream=await track(driver,session.id);
+    await driver.prompt(session.id,{text:"entra__send_to_user"});
+    await stream.next("run_finished");
+    expect(stream.events.some(e=>e.type==="approval_requested")).toBe(false);
   });
 
   it("defers only registered Grok MCP operations to ENTRA, including after resume", async () => {
