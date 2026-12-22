@@ -34,6 +34,17 @@ expect(states()).toEqual(['FOR_REVIEW','FOR_REVIEW']);
 const final=db.upsertMessage({...msg,id:"receipt",content:"Accepted first."});
 acceptLocalReport(d,final,new Set(['nfirst','nsecond']),[{taskId:'first',revision:1,messageId:'resfirst'}]);
 expect(states()).toEqual(['COMPLETED','FOR_REVIEW']);
+d.exec(`INSERT INTO task_plans(task_id,origin_run_id,depends_on) VALUES ('second','rwake','["first"]');
+UPDATE task_plans SET depends_on='[]' WHERE task_id='second';`);
+expect.soft(db.taskDependencies('second')).toEqual(['first']);
+const next = db.upsertTask({...db.getTask('second')!,id:'more',source:'chat',status:'QUEUED',attemptCount:0},'workspace');
+d.exec(`INSERT INTO assistant_messages(id,dedupe_key,sender_run_id,recipient_agent_id,recipient_workspace_path,body,task_id,created_at,route,target_task_id)
+VALUES ('extra','extra','rwake','a','/tmp','new requirement','more','now','task','second');
+UPDATE assistant_messages SET steered_run_id='rsecond' WHERE id='extra';`);
+db.upsertTask({...next,status:'COMPLETED'});
+expect.soft(d.prepare("SELECT turn_id FROM task_turns WHERE task_id='second' AND revision=2 AND role='supplement'").all()).toEqual([{turn_id:'turn:second'}]);
+db.upsertTask({...db.getTask('second')!,status:'COMPLETED'});
+expect.soft(d.prepare("SELECT status FROM business_tasks WHERE id='second'").get()?.status).toBe('IN_PROGRESS');
 expect(d.prepare('pragma foreign_key_check').all()).toEqual([]);
 }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 });

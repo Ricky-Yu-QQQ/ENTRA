@@ -171,6 +171,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       const background = await accepted;
       expect(background).toMatchObject({ state: "waiting" });
       const group = await tool("wait_for", { condition: "all", taskIds: [taskId], onComplete: "notify" });
+      const success = await tool("wait_for", { condition:"success", taskIds:parallel.map(item=>item.taskId), onComplete:"silent" });
+      expect(success.waitId).toBeTruthy();
       const timer = { condition: "timer", timeout: 1, instruction: "Wake exactly once" };
       const first = await tool("wait_for", timer);
       expect(await tool("wait_for", timer)).toMatchObject({ waitId: first.waitId, duplicate: true });
@@ -181,6 +183,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(rows).toContainEqual(expect.objectContaining({ id: first.waitId, state: "finished" }));
         expect(rows).toContainEqual(expect.objectContaining({ id: background.waitId, state: "finished", result: "COMPLETED · 1234" }));
         expect(rows).toContainEqual(expect.objectContaining({ id: group.waitId, state: "finished" }));
+        expect(rows).toContainEqual(expect.objectContaining({ id: success.waitId, state:"waiting" }));
       }, { timeout: 5000 });
       const wakes = () => [...inputs.values()].filter(text => text.includes("Wake exactly once"));
       expect(wakes()).toHaveLength(0);
