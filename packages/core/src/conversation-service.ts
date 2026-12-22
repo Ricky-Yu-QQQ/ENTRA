@@ -1354,7 +1354,7 @@ export class ExecutionCoordinator {
         beforeNativeAction: () => {
           if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
           try {
-            this.options.checkNativeAction?.(run);
+            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
             return true;
           } catch { return false; }
         },

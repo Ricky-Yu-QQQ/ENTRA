@@ -220,7 +220,12 @@ export function upgradeCopy(db: DatabaseSync, activate = false, finalize?: (db: 
       // infer acceptance of a tool call from an expired lease.
       db.exec(`CREATE TEMP TABLE expired_chat AS SELECT t.id,r.id run FROM tasks t JOIN task_runs r
         ON r.task_id=t.id AND r.attempt=t.attempt_count AND r.status='RUNNING' AND r.finished_at IS NULL
-        WHERE t.source='chat' AND t.status='RUNNING' AND julianday(t.lease_expires_at)<julianday('now')
+        WHERE t.source='chat' AND t.status='RUNNING' AND (
+          julianday(t.lease_expires_at)<julianday('now') OR
+          (t.lease_owner IS NULL AND t.lease_expires_at IS NULL AND julianday(r.started_at)<julianday('now','-5 minutes')
+            AND EXISTS(SELECT 1 FROM conversations c WHERE c.id=t.conversation_id AND c.active_run_id=r.id AND c.agent_id=r.agent_id)
+            AND NOT EXISTS(SELECT 1 FROM messages WHERE run_id=r.id AND role!='user')
+            AND NOT EXISTS(SELECT 1 FROM mail_execution WHERE task=t.id)))
         AND NOT EXISTS(SELECT 1 FROM external_actions WHERE task_id=t.id)
         AND NOT EXISTS(SELECT 1 FROM assistant_messages WHERE task_id=t.id OR sender_run_id=r.id)
         AND NOT EXISTS(SELECT 1 FROM channel_deliveries WHERE task_id=t.id)
