@@ -303,6 +303,7 @@ it.each([false, true])(
                 .toBe(id);
             if (phase === "provisioned") {
               const db = new DatabaseSync(join(data, "execution.sqlite"));
+              db.exec("PRAGMA busy_timeout=5000");
               db.exec(
                 "CREATE TRIGGER block_dispatch BEFORE DELETE ON execution_before_dispatch BEGIN SELECT RAISE(ABORT,'interrupted before dispatch'); END",
               );
@@ -338,6 +339,7 @@ it.each([false, true])(
             }
             if (phase === "receipt") {
               const db = new DatabaseSync(join(data, "execution.sqlite"));
+              db.exec("PRAGMA busy_timeout=5000");
               db.exec(
                 "CREATE TRIGGER block_result BEFORE INSERT ON messages WHEN NEW.content='durable answer' BEGIN SELECT RAISE(ABORT,'interrupt publication'); END",
               );
