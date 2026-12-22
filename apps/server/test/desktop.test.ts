@@ -443,6 +443,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const { conversation: foreign } = await api("POST", "/api/conversations", { agentId: other.id, title: "Other main" }, 201);
       const { conversation: foreignSide } = await api("POST", `/api/conversations/${foreign.id}/side-threads`, { title: "Other workspace" }, 201);
       const origin = await send(main.id, "Start the release verification");
+      expect(await callTool(origin, "send_to_user", { kind: "ack", content: "I will prepare the release checks." })).toHaveProperty("messageId");
       const empty = await callTool(origin, "create_workspace", { title: "Future work" });
       expect(empty).toMatchObject({ threadId: expect.any(String), title: "Future work" });
       expect(await callTool(origin, "create_workspace", { title: "Future work" })).toEqual(empty);
@@ -509,6 +510,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await state(work.taskId)).toBe("RUNNING");
 
       const followUp = await send(main.id, "Send a note and archive when ready");
+      expect(await callTool(followUp, "send_to_user", { kind: "ack", content: "I will pass along your note." })).toHaveProperty("messageId");
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
       if (providerId === "codex-app-server") {
@@ -698,6 +700,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       await waitForIdle(unassigned.id);
       expect((await history(main.id)).some(({ assistantInteraction }) => assistantInteraction?.peerConversationId === unassigned.id)).toBe(false);
       let maintenance = await send(main.id, "Manage the finished workspaces");
+      expect(await callTool(maintenance, "send_to_user", { kind: "ack", content: "I will check completed workspaces." })).toHaveProperty("messageId");
       const report = await callTool(maintenance, "message_workspace", { threadId: manual.id, message: "Review the notes" });
       await vi.waitFor(async () => expect(await state(report.taskId)).toBe("COMPLETED"));
       expect(await callTool(maintenance, "archive_workspace", { threadId: work.threadId })).toMatchObject({ archivedAt: expect.any(String) });
@@ -722,6 +725,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }
       await waitForIdle(main.id);
       maintenance = await send(main.id, "Resume maintenance after delivery");
+      expect(await callTool(maintenance, "send_to_user", { kind: "ack", content: "I will resume cleanup." })).toHaveProperty("messageId");
       const delivered = (await history(main.id)).find(({ assistantInteraction }) =>
         assistantInteraction?.peerConversationId === complete.threadId && assistantInteraction?.workspaceActivity === "completed");
       expect(delivered?.assistantInteraction?.peerMessageId).toBeTruthy();
@@ -1120,8 +1124,10 @@ it.each([
     });
     const sourceRunId = await start(origin.id, "Ask for signature verification. Sender-only detail.");
     const ack = { kind: "ack", content: "收到，我来核对签名。", requestId: randomUUID() };
-    await tool(sourceRunId, "send_to_user", ack);
-    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(await tool(sourceRunId, "send_to_user", ack)).toMatchObject({ isError: true });
+    expect(attempts).toBe(1);
+    expect((await tool(sourceRunId, "send_to_user", ack)).messageId).toBeTruthy();
+    expect(attempts).toBe(2);
     expect((await tool(sourceRunId, "send_to_user", ack)).messageId).toBeTruthy();
     expect((await messages(origin.id)).filter((m: Message) => m.content === ack.content)).toHaveLength(1);
 
@@ -1279,6 +1285,7 @@ it.each([
     await waitForIdle(origin.id);
 
     const routingRun = await start(origin.id, "Route explicit collaboration");
+    expect(await tool(routingRun, "send_to_user", { kind: "ack", content: "I will ask for a second review." })).toHaveProperty("messageId");
     expect(await tool(routingRun, "task_status", { taskId: queued.taskId })).toMatchObject({
       task: { id: queued.taskId, status: "COMPLETED", attemptCount: 1 },
     });
@@ -1408,7 +1415,7 @@ it.each([
     expect(await tool(heldRun,"send_to_user",statusPost)).toEqual(dm);
     expect(await tool(heldRun,"send_to_user",{...statusPost,content:"Conflicting private status"})).toMatchObject({isError:true});
     expect((await api("GET",room)).messages.map((m:Message)=>m.content)).toEqual([
-      "Hold a private check in the room","I’ll check the request and verify the result."]);
+      "Hold a private check in the room"]);
     const privateTask = legacyAssignment(heldRun,{ ...toRecipient, message: "Internal signing detail" });
     expect(privateTask).toMatchObject({ accepted: true });
     await vi.waitFor(async () => expect(await messages(threadId)).toContainEqual(expect.objectContaining({
@@ -1421,7 +1428,7 @@ it.each([
     hold.get("Hold a private check in the room")!.resolve();
     await waitForIdle(threadId);
     expect((await api("GET", room)).messages.map(({ content }: { content: string }) => content)).toEqual([
-      "Hold a private check in the room", "I’ll check the request and verify the result.", "The private check is complete.",
+      "Hold a private check in the room", "The private check is complete.",
     ]);
     await api("POST", `${room}/messages`, { content: "Continue the public discussion",targetAgentIds:[sender.id] }, 202);
     await vi.waitFor(() => {
@@ -1443,6 +1450,7 @@ it.each([
       changed.close();
     }
     const scopedRun = await start(origin.id, "Check task scope after access changes");
+    expect(await tool(scopedRun, "send_to_user", { kind: "ack", content: "I will verify the new permissions." })).toHaveProperty("messageId");
     expect(await tool(scopedRun, "list_tasks", {})).toEqual({ tasks: [], nextOffset: null });
     expect(await tool(scopedRun, "task_status", { taskId: request.taskId })).toMatchObject({ isError: true });
     const newTask = await assign(scopedRun, { title: "New task", description: "Run a check under current access." });
@@ -2467,6 +2475,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     }
     const { agents } = await tool("assistant_search", { query: "Linux regression" });
     expect(agents).toEqual([expect.objectContaining({ id: `${hostId}~${destination.agent.id}`, host: "Linux fixture", online: true })]);
+    await tool("send_to_user", { kind: "ack", content: "I will contact the Linux Bot." });
     const note = {target:{type:"agent",id:agents[0].id},message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});

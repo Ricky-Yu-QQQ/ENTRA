@@ -97,6 +97,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
           { taskId: "draft", threadId: "thread", newWorkspace: "other" }])
           expect(await tool("start_task", args)).toMatchObject({ isError: true });
       }
+      expect(await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" })).toMatchObject({ isError: true });
+      expect(await tool("send_to_user", { kind: "ack", content: "I will verify inventory." })).toHaveProperty("messageId");
       const { taskId, threadId } = await tool("start_task", { title: "Inventory", description: "Verify inventory", newWorkspace: "Inventory" });
       const sideRun = () => [...inputs].find(([, text]) => text.includes('"body":"Verify inventory"'))?.[0];
       await vi.waitFor(() => expect(sideRun()).toBeTruthy(), { timeout: 5000 });

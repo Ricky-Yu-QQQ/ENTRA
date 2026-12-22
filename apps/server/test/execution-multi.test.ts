@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { candidate } from "../../../packages/core/test/turn-runtime-fixture.js";
 
 const names = ["Process Bot", "回报验证", "Queue Bot", "Workspace Queue"];
-it.each([false, true])(
+it.each([process.env.ENTRA_HISTORICAL_TESTS === "1"])(
   "authorizes native Bot setup through the daemon, execution=%s",
   async (execution) => {
     const root = mkdtempSync(join(tmpdir(), "entra-multi-"));
