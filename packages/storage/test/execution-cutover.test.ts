@@ -227,7 +227,7 @@ it("rejects repeated starts before backup while a legacy result is unacknowledge
   }
 });
 
-it.each(["draft", "cancel", "dot", "ambiguous", "delete", "interrupted"])(
+it.each(["draft", "cancel", "dot", "ambiguous", "delete", "interrupted", "direct"])(
   "preserves legacy %s without inventing work",
   (mode) => {
     const root = mkdtempSync(join(tmpdir(), "entra-review-"));
@@ -241,7 +241,11 @@ it.each(["draft", "cancel", "dot", "ambiguous", "delete", "interrupted"])(
         db.exec(`INSERT INTO providers(id,name,kind,command,args,isolated_home_dir,isolation_mode,capabilities,status,updated_at)
     VALUES ('external-dot-mcp','dot','simulated','cmd','[]','/tmp','isolated','{}','ok','now');
     UPDATE agents SET provider_id='external-dot-mcp'`);
-      if (mode === "interrupted")
+      if (mode === "direct")
+        db.exec(`UPDATE tasks SET status='RUNNING',lease_owner=NULL,lease_expires_at=NULL;
+          UPDATE task_runs SET status='RUNNING',started_at='2000-01-01T00:00:00Z',finished_at=NULL;
+          UPDATE conversations SET active_run_id='run'`);
+      else if (mode === "interrupted")
         db.exec(
           "UPDATE tasks SET status='RUNNING',lease_owner='dead',lease_expires_at='2000-01-01T00:00:00Z'; UPDATE task_runs SET status='RUNNING',finished_at=NULL",
         );
@@ -269,7 +273,7 @@ it.each(["draft", "cancel", "dot", "ambiguous", "delete", "interrupted"])(
       }
       const current = open();
       try {
-        if (mode === "interrupted")
+        if (mode === "interrupted" || mode === "direct")
           expect(current.getTask("chat")?.status).toBe("FAILED");
         else if (mode === "delete")
           expect(current.deleteTask("legacy")).toBe(true);

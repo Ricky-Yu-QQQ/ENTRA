@@ -2633,6 +2633,9 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const handoffKey = '"body":"Investigate handoff"';
     const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
     expect(privateWork.taskId).toBeTruthy();
+    expect.soft(JSON.stringify(await api(linux,entryPath))).not.toContain("Investigate handoff");
+    expect.soft((await api(linux,"tasks?view=executions")).tasks.map((item:{id:string})=>item.id)).not.toContain(direct.taskId);
+    await api(linux,"runs/"+receiver+"/trace",undefined,404);
     const workerId = await waitTurn(handoffKey);
     const secret = "Secret decision for the requesting peer";
     expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});

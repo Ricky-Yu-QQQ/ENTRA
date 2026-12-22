@@ -942,6 +942,28 @@ describe("ConversationService", () => {
     expect((await waitForEvent(journal, next.runId, "run_finished")).seq).toBeGreaterThan(terminal.seq);
   });
 
+  it("allows native permission prompts without a mounted MCP while fencing cancelled sessions", async () => {
+    const checkNativeAction = vi.fn(() => { throw Error("ack unavailable"); });
+    const { agents, driver, conversations } = await setupWithAgents({checkNativeAction});
+    const create = driver.createSession.bind(driver);
+    const release = Promise.withResolvers<void>();
+    const open = vi.spyOn(driver, "createSession").mockImplementation(async config => {
+      await release.promise;
+      return create(config);
+    });
+    const chat = conversations.createConversation(agents.listAgents()[0].id, "No MCP");
+    conversations.startPromptRun(chat.id, "Review");
+    try {
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+      const config = open.mock.calls[0][0] as SessionConfig;
+      expect(config.mcpServers?.length ?? 0).toBe(0);
+      expect.soft(config.beforeNativeAction?.()).toBe(true);
+      expect(checkNativeAction).not.toHaveBeenCalled();
+      await conversations.cancelRun(chat.id);
+      expect(config.beforeNativeAction?.()).toBe(false);
+    } finally { release.resolve(); }
+  });
+
   it("closes a session opened after cancellation without submitting the prompt", async () => {
     const { agents, driver, journal, conversations } = await setupWithAgents();
     const create = driver.createSession.bind(driver);
