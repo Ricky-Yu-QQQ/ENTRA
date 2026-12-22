@@ -2680,7 +2680,7 @@ class _ConversationPaneState extends State<_ConversationPane> {
           (task) =>
               task.conversationId == conversation?.id &&
               conversation != null &&
-              task.status == 'COMPLETED',
+              !task.reviewPending && task.status == 'COMPLETED',
         )
         .firstOrNull;
     final entries = <({Key key, Widget child})>[

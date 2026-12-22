@@ -138,7 +138,7 @@ internal data class ChannelTaskActivity(
     val taskId: String,
     val taskTitle: String,
     val workspaceActivity: String? = null,
-    val channelSummary: String? = null,
+    val taskStatus: String? = null,
     val workspaceId: String? = null,
 ) {
     companion object {
@@ -152,7 +152,7 @@ internal data class ChannelTaskActivity(
                 taskId = taskId,
                 taskTitle = row.text("taskTitle"),
                 workspaceActivity = row.string("workspaceActivity"),
-                channelSummary = row.string("channelSummary"),
+                taskStatus = row.string("taskStatus"),
                 workspaceId = row.string("workspaceId"),
             )
         }

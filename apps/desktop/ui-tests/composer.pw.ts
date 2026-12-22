@@ -1222,5 +1222,6 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
   await editor.fill("Fixture reply: 二次核对");
   await editor.press("Enter");
   await expect.poll(()=>posts).toBe(2);
+  await page.unrouteAll({behavior:"wait"});
   expect(probes).toEqual(["/api/runtime/capabilities"]);
 });

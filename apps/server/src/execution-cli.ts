@@ -44,6 +44,11 @@ async function submit() {
   );
   if (response.status !== 202) throw Error();
   const body = await response.json();
+  if (native && body.requestId === runId && body.message?.id === runId &&
+      body.message.conversationId === conversationId && body.message.role === "user") {
+    process.stdout.write(JSON.stringify({requestId:runId,messageId:runId})+"\n");
+    return;
+  }
   const receipt = native
     ? z
         .object({ runId: z.literal(runId), taskId: z.string().uuid() })

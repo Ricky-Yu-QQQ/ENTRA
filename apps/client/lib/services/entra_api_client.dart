@@ -1096,45 +1096,29 @@ class HttpEntraApiClient
     }
   }
 
-  Future<int> _executionProtocol() async {
+  Future<int>? _protocol;
+  Future<int> _executionProtocol() => _protocol ??= _probeProtocol(_authGeneration);
+
+  Future<int> _probeProtocol(int generation) async {
     try {
-      final response = await _send(
-        _uri(['api', 'execution', 'capabilities']),
-        followRedirects: false,
-      );
-      final caps = _decode(response);
-      if (caps is! Map ||
-          caps['version'] != 2 ||
-          caps['turns'] != true ||
-          caps['completeResults'] != true ||
-          caps['messageUnits'] is! int ||
-          caps['messageUnits'] < 8000) {
-        throw const EntraApiException(
-          'Incompatible execution protocol.',
-          statusCode: 426,
-        );
+      for (final native in [true, false]) {
+        _checkIdentity(generation);
+        try {
+          final caps = _decode(await _send(_uri(['api', native ? 'runtime' : 'execution', 'capabilities']), followRedirects:false));
+          _checkIdentity(generation);
+          if (caps is! Map || caps['messageUnits'] is! int || caps['messageUnits'] < 8000 ||
+              (native ? caps['schemaVersion'] != 41 || caps['privateSubmission'] != true :
+               caps['version'] != 2 || caps['turns'] != true || caps['completeResults'] != true)) {
+            throw const EntraApiException('Incompatible execution protocol.', statusCode:426);
+          }
+          return native ? 41 : 2;
+        } on EntraApiException catch (error) {
+          if (error.statusCode != 404 || (!native && _negotiated)) rethrow;
+        }
       }
-      return 2;
-    } on EntraApiException catch (error) {
-      if (error.statusCode != 404) rethrow;
-    }
-    try {
-      final caps = _decode(
-        await _send(
-          _uri(['api', 'runtime', 'capabilities']),
-          followRedirects: false,
-        ),
-      );
-      if (caps is! Map ||
-          caps['schemaVersion'] != 41 ||
-          caps['privateSubmission'] != true ||
-          caps['messageUnits'] is! int ||
-          caps['messageUnits'] < 8000) {
-        throw const EntraApiException('Incompatible runtime.', statusCode: 426);
-      }
-      return 41;
-    } on EntraApiException catch (error) {
-      if (!_negotiated && error.statusCode == 404) return 0;
+      return 0;
+    } catch (_) {
+      if (_authGeneration == generation) _protocol = null;
       rethrow;
     }
   }
@@ -1482,6 +1466,7 @@ class HttpEntraApiClient
         : TailnetTlsTransport(tlsProxyPort);
     _disconnect();
     _authGeneration++;
+    _protocol = null;
     _negotiated = false;
     _submitted.clear();
     _latestSubmission.clear();

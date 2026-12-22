@@ -716,7 +716,13 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                             }
                                         }
                                         activityByRow[row.rowId]?.forEach { activity ->
-                                            val label = taskActivityLabel(activity.workspaceActivity)
+                                            val label = when (activity.taskStatus) {
+                                                "FOR_REVIEW" -> "已收到结果，待验收"
+                                                "COMPLETED" -> "已交付"
+                                                "FAILED" -> "任务失败"
+                                                "CANCELLED" -> "已取消"
+                                                else -> taskActivityLabel(activity.workspaceActivity)
+                                            }
                                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                                                 ChatActivity({
                                                     val targetWorkspace = activity.workspaceId?.takeIf { activity.workspaceActivity == "started" }
@@ -730,12 +736,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
-                                                activity.channelSummary?.takeIf(String::isNotBlank)?.let { summary ->
-                                                    Text(summary, Modifier.padding(horizontal = 16.dp),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.onSurfaceVariant,
-                                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                }
+
                                             }
                                         }
                                     }

@@ -39,7 +39,7 @@ const status = {
   CANCELLED: ["已取消", "Cancelled", CirclePause, "pending"],
 } as const satisfies Record<TaskStatus, readonly [string, string, Glyph, string]>;
 export const stateText = (id: TaskStatus) => t(status[id][0], status[id][1]);
-const taskGroup = (id: TaskStatus) =>
+const taskGroup = (id: TaskStatus, reviewPending?: boolean) => reviewPending ? "todo" :
   ["COMPLETED", "FAILED", "CANCELLED"].includes(id)
     ? "closed"
     : ["RUNNING", "QUEUED", "RETRYING"].includes(id)
@@ -219,7 +219,7 @@ function TaskMessages(p: { report(error: unknown): void; task: Task; detail?: Ta
       <section>
         {heading(t("任务结果", "Task results"), p.task.conversationId && p.task.status !== "WAITING_APPROVAL"
           ? { conversationId: p.task.conversationId } : undefined)}
-        <p class="task-empty">{taskGroup(p.task.status) === "closed" ? t("没有可显示的结果", "No result available") : t("暂无结果", "No results yet")}</p>
+        <p class="task-empty">{taskGroup(p.task.status, p.task.reviewPending) === "closed" ? t("没有可显示的结果", "No result available") : t("暂无结果", "No results yet")}</p>
       </section>
     </Show>
   </div>;
@@ -309,7 +309,7 @@ export function AgentTasks(p: AgentSectionProps) {
                         {t("恢复", "Resume")}
                       </button>
                     </Show>
-                    <Show when={taskGroup(task().status) !== "closed"}>
+                    <Show when={taskGroup(task().status, task().reviewPending) !== "closed"}>
                       <button disabled={disabled()} onClick={() => change(task(), "cancel")}>
                         {t("取消任务", "Cancel task")}
                       </button>
@@ -350,7 +350,7 @@ function OutcomeDetails(p: { w: Workspace; outcome: Outcome; tasks: Task[]; rout
     <div class="linked-records">
       <For each={p.tasks} fallback={!p.inline && <small>{t("暂无关联任务", "No linked tasks")}</small>}>
         {(task) => <a href={agentPath(task.agentId, "tasks", task.id)}>
-          <span>{task.title}</span><State id={task.status} /><ChevronRight size={14} />
+          <span>{task.title}</span><State id={task.status} reviewPending={task.reviewPending} /><ChevronRight size={14} />
         </a>}
       </For>
     </div>
@@ -678,7 +678,7 @@ function RoutineDetails(p: { workbench: ManagementProps | AgentSectionProps; rou
       }}>
         {(runs) => <For each={runs()} fallback={<p class="muted">{t("尚未运行", "Never run")}</p>}>
           {({ task, result }) => <div class="work-result">
-            <div class="detail-meta"><State id={task.status} /><time>{date(task.createdAt)}</time></div>
+            <div class="detail-meta"><State id={task.status} reviewPending={task.reviewPending} /><time>{date(task.createdAt)}</time></div>
             <Show when={result?.summary || task.errorMessage}>{(copy) => <p class="detail-copy">{copy()}</p>}</Show>
             <Show when={result?.conversationId ?? task.conversationId}>{(conversation) => {
               const label = result ? t("查看结果", "View result") : t("打开运行会话", "Open run chat");

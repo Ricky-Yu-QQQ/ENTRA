@@ -262,7 +262,7 @@ class _TaskCardState extends State<_TaskCard> {
         task.status.startsWith('WAITING_') ||
         (const {'QUEUED', 'RETRYING'}.contains(task.status) &&
             task.attemptCount < task.maxAttempts);
-    final canCancel = !const {
+    final canCancel = task.reviewPending || !const {
       'COMPLETED',
       'FAILED',
       'CANCELLED',
