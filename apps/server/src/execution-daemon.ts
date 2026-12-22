@@ -5,7 +5,7 @@ import { ExecutionDirectory } from "./execution-directory.js";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
-import { EntraDatabase, LocalFileStore } from "@entra/storage";
+import { backupExecutionSource, EntraDatabase, LocalFileStore } from "@entra/storage";
 import { createEntraServer } from "./app.js";
 
 // Never fall through to the legacy daemon when a dedicated copy is unusable.
@@ -87,6 +87,7 @@ export function startExecutionCopy(
         if (version !== 40 || !dot.current(probe))
           throw Error("Dot owner not bound");
       } else simulatedScope(probe);
+      if (version === 39) backupExecutionSource(probe, files);
     } finally {
       probe.close();
     }
