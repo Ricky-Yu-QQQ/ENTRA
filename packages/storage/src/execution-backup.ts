@@ -13,7 +13,10 @@ import { DatabaseSync } from "node:sqlite";
 import { LocalFileStore } from "./file-store.js";
 import { inventory } from "./execution-upgrade.js";
 
-export function withDatabaseCopy<T>(source: DatabaseSync, use: (copy: DatabaseSync, path: string) => T): T {
+export function withDatabaseCopy<T>(
+  source: DatabaseSync,
+  use: (copy: DatabaseSync, path: string) => T,
+): T {
   const root = mkdtempSync(join(tmpdir(), "entra-check-"));
   try {
     const path = join(root, "check.sqlite");
@@ -22,8 +25,12 @@ export function withDatabaseCopy<T>(source: DatabaseSync, use: (copy: DatabaseSy
     try {
       copy.exec("PRAGMA foreign_keys=ON");
       return use(copy, path);
-    } finally { copy.close(); }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally {
+      copy.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function digest(bytes: Buffer) {
@@ -176,83 +183,96 @@ export function reconcileExecution(files: LocalFileStore, baseline: string) {
     } finally {
       source.close();
     }
-    const original = new DatabaseSync(join(files.dataDir, baseline, "entra.sqlite"), { readOnly: true });
+    const original = new DatabaseSync(
+      join(files.dataDir, baseline, "entra.sqlite"),
+      { readOnly: true },
+    );
     try {
       return withDatabaseCopy(original, (copy, path) => {
-        const version = Number(copy.prepare("PRAGMA user_version").get()?.user_version);
-        if (version < 1 || version > 39) throw Error("Unexpected baseline version");
+        const version = Number(
+          copy.prepare("PRAGMA user_version").get()?.user_version,
+        );
+        if (version < 1 || version > 39)
+          throw Error("Unexpected baseline version");
         if (version < 39) runMigrations(copy);
-    const db = new DatabaseSync(join(saved, "entra.sqlite"), {
-      readOnly: true,
-    });
-    try {
-      db.prepare("ATTACH DATABASE ? AS prior").run(
-        path,
-      );
-      db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF");
-      if (
-        db.prepare("PRAGMA prior.user_version").get()?.user_version !== 39 ||
-        db.prepare("PRAGMA prior.integrity_check").get()?.integrity_check !==
-          "ok" ||
-        db.prepare("PRAGMA prior.foreign_key_check").get()
-      )
-        throw Error("Expected an intact v39 comparison snapshot");
-      const changes: Record<string, { current: number; previous: number }> = {};
-      for (const name of [
-        "messages",
-        "channel_messages",
-        "tasks",
-        "task_runs",
-        "approvals",
-        "external_actions",
-        "workspace_reply_log",
-        "mail_outbox",
-        "workspace_inbox",
-        "assistant_messages",
-        "publication_receipts",
-        "channel_deliveries",
-        "agent_sessions",
-      ]) {
-        const columns = db
-          .prepare(
-            "SELECT name FROM pragma_table_info(?, 'prior') ORDER BY cid",
+        const db = new DatabaseSync(join(saved, "entra.sqlite"), {
+          readOnly: true,
+        });
+        try {
+          db.prepare("ATTACH DATABASE ? AS prior").run(path);
+          db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF");
+          if (
+            db.prepare("PRAGMA prior.user_version").get()?.user_version !==
+              39 ||
+            db.prepare("PRAGMA prior.integrity_check").get()
+              ?.integrity_check !== "ok" ||
+            db.prepare("PRAGMA prior.foreign_key_check").get()
           )
-          .all(name)
-          .map(({ name }) => '"' + String(name).replaceAll('"', '""') + '"')
-          .join(",");
-        const difference = (left: string, right: string) =>
-          Number(
-            db
+            throw Error("Expected an intact v39 comparison snapshot");
+          const changes: Record<string, { current: number; previous: number }> =
+            {};
+          for (const name of [
+            "messages",
+            "channel_messages",
+            "tasks",
+            "task_runs",
+            "approvals",
+            "external_actions",
+            "workspace_reply_log",
+            "mail_outbox",
+            "workspace_inbox",
+            "assistant_messages",
+            "publication_receipts",
+            "channel_deliveries",
+            "agent_sessions",
+          ]) {
+            const columns = db
               .prepare(
-                `SELECT count(*) n FROM (SELECT ${columns} FROM ${left}.${name} EXCEPT SELECT ${columns} FROM ${right}.${name})`,
+                "SELECT name FROM pragma_table_info(?, 'prior') ORDER BY cid",
               )
-              .get()?.n,
-          );
-        const current = difference("main", "prior"),
-          previous = difference("prior", "main");
-        if (current || previous) changes[name] = { current, previous };
-      }
-      const pending = db
-        .prepare(
-          `SELECT
+              .all(name)
+              .map(({ name }) => '"' + String(name).replaceAll('"', '""') + '"')
+              .join(",");
+            const difference = (left: string, right: string) =>
+              Number(
+                db
+                  .prepare(
+                    `SELECT count(*) n FROM (SELECT ${columns} FROM ${left}.${name} EXCEPT SELECT ${columns} FROM ${right}.${name})`,
+                  )
+                  .get()?.n,
+              );
+            const current = difference("main", "prior"),
+              previous = difference("prior", "main");
+            if (current || previous) changes[name] = { current, previous };
+          }
+          const pending = db
+            .prepare(
+              `SELECT
         (SELECT count(*) FROM deliveries WHERE state IN ('ready','unknown','accepted')) deliveries,
         (SELECT count(*) FROM first_receipts WHERE state='unknown') confirmations,
         (SELECT count(*) FROM review_inbox WHERE handled=0) reviews,
         (SELECT count(*) FROM mail_outbox WHERE state IN ('unknown','queued')) outbox`,
-        )
-        .get();
-      const report = { snapshot: basename(saved), baseline, changes, pending };
-      writeFileSync(
-        join(saved, "reconciliation.json"),
-        JSON.stringify(report, null, 2),
-        { flag: "wx", mode: 0o600 },
-      );
-      return report;
-    } finally {
-      db.close();
-    }
+            )
+            .get();
+          const report = {
+            snapshot: basename(saved),
+            baseline,
+            changes,
+            pending,
+          };
+          writeFileSync(
+            join(saved, "reconciliation.json"),
+            JSON.stringify(report, null, 2),
+            { flag: "wx", mode: 0o600 },
+          );
+          return report;
+        } finally {
+          db.close();
+        }
       });
-    } finally { original.close(); }
+    } finally {
+      original.close();
+    }
   } finally {
     files.releaseDaemonLock();
   }
