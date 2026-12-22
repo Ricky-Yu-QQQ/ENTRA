@@ -533,6 +533,10 @@ export class PeerMail {
     this.stage(peer, action, id, payload);
     this.db.afterCommit(() => void this.queue(peer, action, id, payload));
   }
+  private revoked(workspace: string, peer: string) {
+    return this.hosts.connectorDirectory().workspace !== workspace ||
+      this.hosts.revokedConnectorHosts?.().has(peer) === true;
+  }
   private paired(workspace: string, peer: string) {
     const current = this.hosts.connectorDirectory();
     return current.workspace === workspace && current.peers.some(p => p.id === peer);
@@ -551,7 +555,7 @@ export class PeerMail {
           .run(workspace, peer, id);
       return result;
     } catch (e) {
-      const rejected = this.paired(workspace, peer) && e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
+      const rejected = this.revoked(workspace, peer) || this.paired(workspace, peer) && e instanceof ServiceError && [400, 403, 404, 409, 413, 422].includes(e.statusCode);
       if (this.sql.isOpen)
         this.sql
           .prepare(
@@ -565,7 +569,7 @@ export class PeerMail {
     const row = this.stage(peer, action, id, payload);
     const { workspace, serialized } = row;
     if (row.state === "delivered") return Promise.resolve("duplicate");
-    if (row.state === "rejected" && action !== "result_ack" && action !== "channel_ack") return Promise.resolve("rejected");
+    if (row.state === "rejected") return Promise.resolve("rejected");
     return this.sendStored(workspace, peer, action, id, serialized);
   }
   private sendStored(workspace: string, peer: string, action: OutboxAction, id: string, payload: string) {
@@ -599,7 +603,8 @@ export class PeerMail {
       if (this.sql.isOpen) {
         // A missing pairing is not a terminal receipt. Recheck after transport
         // yields, including on retries after a daemon restart.
-        if (!this.paired(workspace, peer)) status = "unknown";
+        if (this.revoked(workspace, peer)) status = "rejected";
+        else if (!this.paired(workspace, peer)) status = "unknown";
         this.sql
           .prepare(
             `UPDATE mail_outbox SET state=CASE WHEN state='delivered' THEN state ELSE ? END,

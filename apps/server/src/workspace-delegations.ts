@@ -781,6 +781,7 @@ export class WorkspaceDelegations {
         EXISTS(SELECT 1 FROM task_runs WHERE id=delivered AND status IN ('FAILED','CANCELLED'))) ORDER BY rowid LIMIT 8`)
         .all(run.agentId, recipient.workspacePath, recipient.projectId ?? null, run.id);
       for(const n of notes) {
+        if (!this.hosts.connectorDirectory().peers.some(p => p.id === n.host)) continue;
         replies.push({kind:"note",requestId:String(n.id),botId:workspaceItemId(String(n.host),String(n.sender)),from:String(n.name),
           body:String(n.body),artifactIds:JSON.parse(String(n.artifacts))});
         sql.prepare("UPDATE workspace_notes SET delivered=? WHERE host=? AND id=?").run(run.id,n.host,n.id);
@@ -885,6 +886,7 @@ export class WorkspaceDelegations {
       sourceConversationId:source,message:body.content}));
   }
   private async accept(originHostId: string, input: Dispatch): Promise<Snapshot> {
+    this.requirePeer(originHostId);
     const task = this.journal.commit((append) => {
       const existing = this.database.sqlite.prepare("SELECT task_id, request FROM workspace_incoming WHERE host_id = ? AND id = ?")
         .get(originHostId, input.id);
@@ -1007,10 +1009,17 @@ export class WorkspaceDelegations {
     return this.tasks.getTask(row.task_id);
   }
 
+  private requirePeer(host: string) {
+    const directory = this.hosts.connectorDirectory();
+    if (!directory.peers.some(p => p.id === host)) throw new ServiceError(403, "Pairing revoked");
+    return directory.workspace;
+  }
+
   private incomingForRun(run: Pick<TaskRun, "agentId" | "taskId">): Incoming | undefined {
     const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(run.taskId);
     if (typeof row?.request !== "string") return;
     const incoming = JSON.parse(row.request) as Incoming;
+    this.requirePeer(incoming.hostId);
     const agent = this.database.getAgent(run.agentId);
     if (!agent || agent.workspacePath !== incoming.workspacePath || (agent.projectId ?? null) !== incoming.projectId) {
       throw new ServiceError(409, "The recipient Bot's workspace changed after delegation");
@@ -1065,6 +1074,7 @@ export class WorkspaceDelegations {
     const { id, targetHostId } = entry;
     const call = (action: WorkspaceCall["action"], data: unknown) => this.hosts.call(targetHostId, action, data);
     try {
+      this.requirePeer(targetHostId);
       let result: unknown;
       if (!entry.targetTaskId) {
         if(entry.deliveryDeadline && !entry.cancellationPending && Date.now()>=entry.deliveryDeadline) throw new ServiceError(504,"timeout");
@@ -1122,7 +1132,7 @@ export class WorkspaceDelegations {
 
   private async localResult(entry:Outgoing,request:string,state:Snapshot):Promise<Snapshot>{
     const peer=entry.targetHostId;
-    const workspace=this.hosts.connectorDirectory().workspace;
+    const workspace=this.requirePeer(peer);
     const artifacts=[];
     for(const file of state.artifacts){
       const key=[workspace,peer,request,file.id];
