@@ -44,8 +44,7 @@ async function submit() {
   );
   if (response.status !== 202) throw Error();
   const body = await response.json();
-  if (native && body.requestId === runId && body.message?.id === runId &&
-      body.message.conversationId === conversationId && body.message.role === "user") {
+  if (native && z.object({requestId:z.literal(runId),message:z.object({id:z.literal(runId),conversationId:z.literal(conversationId),role:z.literal("user")})}).safeParse(body).success) {
     process.stdout.write(JSON.stringify({requestId:runId,messageId:runId})+"\n");
     return;
   }

@@ -134,16 +134,7 @@ export class BackgroundWaits {
       if (!cancel) return rows;
       if (!rows.some(row => row.id === cancel)) throw new ServiceError(404, "Wait unavailable.");
       const changed = this.db.sqlite.prepare("UPDATE background_waits SET state='cancelled' WHERE id=? AND state='waiting'").run(cancel).changes;
-      if (changed) this.db.transaction(() => {
-        // Cancelling a wait releases already received workspace results to the normal queue.
-        for (const item of this.db.sqlite.prepare("SELECT message_id FROM workspace_inbox WHERE wake_id=?").all(cancel)) {
-          const message = this.db.getMessage(String(item.message_id));
-          if (message && message.conversationId === conversation.id) {
-            this.db.sqlite.prepare("UPDATE workspace_inbox SET wake_id=message_id WHERE message_id=?").run(message.id);
-            this.tasks.respondToAssistantReply(message);
-          }
-        }
-      });
+      if (changed) this.releaseReviews(cancel,conversation.id);
       this.readers.get(cancel)?.abort();
       this.kill(cancel);
       if (changed && this.db.getTask(cancel)?.status === "QUEUED") return this.tasks.cancelTask(cancel).then(() => ({ cancelled: true }));
@@ -154,6 +145,19 @@ export class BackgroundWaits {
   private sent(run: TaskRun, id: string, floor: number) {
     return this.db.sqlite.prepare(`SELECT 1 FROM messages WHERE conversation_id=? AND seq>? AND
       json_extract(assistant_interaction,'$.kind')='sent' AND json_extract(assistant_interaction,'$.requestId')=?`).get(run.conversationId, floor, id);
+  }
+
+  private releaseReviews(cancel:string,conversationId:string) {
+    this.db.transaction(() => {
+        // Cancelling a wait releases already received workspace results to the normal queue.
+        for (const item of this.db.sqlite.prepare("SELECT message_id FROM workspace_inbox WHERE wake_id=?").all(cancel)) {
+          const message = this.db.getMessage(String(item.message_id));
+          if (message && message.conversationId === conversationId) {
+            this.db.sqlite.prepare("UPDATE workspace_inbox SET wake_id=message_id WHERE message_id=?").run(message.id);
+            this.tasks.respondToAssistantReply(message);
+          }
+        }
+      });
   }
 
   private status(run: TaskRun, id: string, floor: number, requireDelivery = false) {
@@ -211,6 +215,9 @@ export class BackgroundWaits {
         this.db.getTask(row.id)?.status === "CANCELLED" || run.status === "CANCELLED") {
       this.kill(row.id);
       this.db.sqlite.prepare("UPDATE background_waits SET state='cancelled' WHERE id=?").run(row.id);
+      if (conversation && agent && conversation.agentId===agent.id && !thread?.archivedAt &&
+          (agent.workspacePath ?? null) === spec.workspace && (agent.projectId ?? null) === spec.project)
+        this.releaseReviews(row.id,conversation.id);
       if (this.db.getTask(row.id)?.status === "QUEUED") await this.tasks.cancelTask(row.id);
       return;
     }

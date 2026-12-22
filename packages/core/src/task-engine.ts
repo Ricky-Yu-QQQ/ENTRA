@@ -218,7 +218,7 @@ export class TaskEngine {
       "SELECT status FROM business_tasks WHERE id=?").get(task.id)?.status : undefined;
     const external = business === "WAITING_EXTERNAL";
     const reviewPending = business === "FOR_REVIEW" && focus.status === "COMPLETED";
-    const status = taskWaitingForWorkspaceInput(this.database, focus)
+    const status = business === "CANCELLED" ? "CANCELLED" : taskWaitingForWorkspaceInput(this.database, focus)
       ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
     if (!preview && !reviewPending && work.length === 1 && status === task.status) return task;
     const { attemptCount, maxAttempts, errorMessage } = focus;
@@ -229,6 +229,20 @@ export class TaskEngine {
   }
 
   async cancelTrackedTask(id: string): Promise<Task> {
+    if (this.database.unified && this.taskSummary(id).reviewPending) {
+      return this.journal.commit(append => {
+        const sql = this.database.sqlite;
+        const revision = sql.prepare(`UPDATE business_tasks SET status='CANCELLED'
+          WHERE id=? AND status='FOR_REVIEW' RETURNING revision`).get(id)?.revision;
+        if (!revision) throw new ServiceError(409, "The review has changed");
+        sql.prepare("UPDATE review_inbox SET handled=1 WHERE task_id=? AND revision=?").run(id,revision);
+        sql.prepare(`UPDATE deliveries SET state='void' WHERE state='ready' AND id IN
+          (SELECT delivery_id FROM delivery_items WHERE task_id=? AND revision=?)`).run(id,revision);
+        const task = this.taskSummary(id);
+        append(taskUpdatedEvent(task));
+        return task;
+      });
+    }
     const pending = this.taskExecutions(id).filter(({ status }) => !terminal.has(status));
     if (!pending.length) {
       const focus = this.taskActionTarget(id);

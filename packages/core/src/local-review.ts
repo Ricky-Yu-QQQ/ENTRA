@@ -11,7 +11,7 @@ export function stageLocalReview(
   answer: Message,
 ) {
   const runId = answer.runId;
-  if (!runId || answer.role !== "assistant" || !answer.content.trim()) return;
+  if (!runId || answer.role !== "assistant") return;
   atomic(db, () => {
     const row = db
       .prepare(
