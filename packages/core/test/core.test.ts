@@ -453,6 +453,9 @@ describe("ConversationService", () => {
       return db.getAgentSession(conversations.getRunTrace(runId).run.sessionId!)!;
     };
     const update = () => JSON.parse(prompt.mock.lastCall![1].text.split("<instructions_update>\n")[1].split("\n</instructions_update>")[0]);
+    const subscribe=driver.subscribe.bind(driver);
+    vi.spyOn(driver,"subscribe").mockImplementationOnce((session,handler)=>subscribe(session,event=>
+      handler(event.type==="trace_metrics" ? {...event,contextUsage:{used:1000,size:1000}} : event)));
     const first = await submit("Review the workspace");
     const systemPrompt = create.mock.lastCall![0].systemPrompt!;
     expect(systemPrompt).toContain("Project assistant");
