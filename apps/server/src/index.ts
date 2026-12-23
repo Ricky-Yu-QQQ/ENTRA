@@ -21,13 +21,15 @@ async function main(): Promise<void> {
   const desktop = new URL("../../desktop/dist/", import.meta.url);
   const webDir = process.env.ENTRA_WEB_DIR ?? (existsSync(new URL("index.html", desktop)) ? fileURLToPath(desktop) : undefined);
   if (process.env.ENTRA_EXECUTION_SANDBOX === "1") throw Error("The isolated sandbox is no longer a daemon mode. Select the original ENTRA data directory.");
-  const app = createEntraServer({ dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  const startup = new AbortController();
+  const app = createEntraServer({ startupSignal: startup.signal, dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
   let control: Socket | undefined;
   app.addHook("onClose", async () => { control?.destroy(); });
   let stopping = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    startup.abort(new Error("Daemon stopping"));
     app.log.info("Daemon shutdown started");
     const stalled = setTimeout(() => {
       app.log.warn({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown is still in progress");

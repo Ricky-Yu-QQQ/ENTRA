@@ -60,6 +60,7 @@ import { shareDot, revision } from "./dot-mcp/workspace.js";
 import { DotBridge } from "./dot-mcp/bridge.js";
 
 export interface EntraServerOptions {
+  startupSignal?: AbortSignal;
   dotMcp?: DotConfig;
   /** In-process transport used by integration tests. */
   externalChat?: DotBridge;
@@ -292,6 +293,8 @@ function isWebPath(url: string): boolean {
 
 export function createEntraServer(options: EntraServerOptions = {}): FastifyInstance {
   const app = Fastify({
+    // Startup owns the deadline so a timed-out hook cannot outlive its database.
+    pluginTimeout: 180_000,
     routerOptions: { maxParamLength: 193 },
     logger: options.logger ? {
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
@@ -471,13 +474,29 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     return context;
   };
 
+  const lifecycle = new AbortController();
+  const signal = options.startupSignal ? AbortSignal.any([lifecycle.signal, options.startupSignal]) : lifecycle.signal;
   app.addHook("onReady", async () => {
+    const start = performance.now();
+    const phase = (name: string) => {
+      signal.throwIfAborted();
+      files.reportStartupPhase(name);
+      app.log.info({phase: name, elapsedMs: Math.round(performance.now() - start)}, "Daemon startup");
+    };
+    let deadline: NodeJS.Timeout | undefined;
     files.acquireDaemonLock();
     try {
+      phase("opening");
       const token = localDebug ? undefined : options.authToken ?? process.env.ENTRA_LOCAL_TOKEN ?? loadLocalToken(files.dataDir);
       const allowedHosts = options.allowedHosts ?? (process.env.ENTRA_ALLOWED_HOSTS ?? "")
         .split(",").map((host) => host.trim()).filter(Boolean);
-      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"), {files});
+      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"), {files, onPhase: phase});
+      phase("services");
+      deadline = setTimeout(() => lifecycle.abort(new Error("Daemon service initialization timed out")), 60_000);
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+      });
+      void cancelled.catch(() => undefined);
       pairing = new PairingService(database, files.dataDir);
       auth = new LocalAuth(token, allowedHosts, (deviceToken) => {
         const meshId = workspaceHosts?.mobileDeviceId(deviceToken);
@@ -561,6 +580,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         : workspaceDelegations.acceptMail(route.peer,route.scope.slice(5),route.target,body,bound,data);
       waits = new BackgroundWaits(database, journal, assistantMessaging, tasks, workspaceDelegations, integrations);
       await mcp.listen();
+      phase("runners");
       if (options.dotMcp) {
         if (localDebug || dot) throw Error("Dot MCP requires an authenticated daemon and a dedicated listener");
         dot = createDotBridge(files.dataDir, options.dotMcp);
@@ -589,11 +609,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
           app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       const started = performance.now();
-      await Promise.all([agents.initialize((profile) => {
+      await Promise.race([cancelled, Promise.all([agents.initialize((profile) => {
+        if (signal.aborted) return;
         app.log.info({ runnerId: profile.id, phase: "background", status: profile.status,
           diagnostic: profile.diagnostic, elapsedMs: Math.round(performance.now() - started) }, "Runner startup check completed");
         publishResource("workspace_updated", {});
-      }), refreshTailscale(), reconcile]);
+      }), refreshTailscale(), reconcile])]);
+      phase("activation");
       for (const { id, diagnostic } of agents.listProviders()) {
         if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
           elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
@@ -608,6 +630,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       if (options.dotMcp && dot) {
         const address = await dot.mcp.listen({ host: "127.0.0.1", port: options.dotMcp.port });
+        signal.throwIfAborted();
         app.log.info({ address }, "Dot MCP listening");
       }
       if (!worker?.mesh) dot?.resumeDeliveries();
@@ -633,68 +656,74 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (edgeRelay.getStatus().enabled) {
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
+      phase("ready");
     } catch (error) {
-      await agents?.stopStartupChecks();
-      connectors?.close();
-      mail?.stop();
-    await workspaceHosts?.stop();
-      await workspaceDelegations?.stop();
-      tasks?.stop();
-      skills?.stop();
-      try {
-        link?.stop();
-        await dot?.close();
-        waits?.stop();
-        await localMcp?.close().catch(() => undefined);
-        database?.close();
-        database = undefined;
-      } finally {
-        files.releaseDaemonLock();
-      }
+      lifecycle.abort(error);
+      await closeResources().catch(cause => app.log.error({err: cause}, "Startup cleanup failed"));
       throw error;
+    } finally {
+      clearTimeout(deadline);
     }
   });
   app.addHook("onListen", async () => {
     if (!localDebug) workspaceHosts.listening();
   });
-  app.addHook("preClose", async () => {
-    mail?.stop();
-    await workspaceHosts?.stop();
-    await workspaceDelegations?.stop();
-  });
-  app.addHook("onClose", async () => {
-    waits?.stop();
-    peers?.stop();
-    channels?.stop();
-    await login?.close();
-    link?.stop();
-    await dot?.close();
-    await agents?.stopStartupChecks();
-    connectors?.close();
-    await edgeRelay.stop();
-    clearInterval(dreamTimer);
+  let stopping: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+  function stopIngress() {
+    lifecycle.abort();
+    return stopping ??= (async () => {
+      mail?.stop();
+      await workspaceHosts?.stop();
+      await workspaceDelegations?.stop();
+    })();
+  }
+  function closeResources() {
+    return closing ??= shutdown();
+  }
+  app.addHook("preClose", async () => stopIngress());
+  app.addHook("onClose", async () => closeResources());
+  async function shutdown() {
+    // Do not leave the lock or database open if one subsystem fails to stop.
+    const failures: unknown[] = [];
+    const stop = async (operation: () => unknown) => {
+      try { await operation(); } catch (error) { failures.push(error); }
+    };
     try {
-      await runnerUpdates?.close();
-      await routines?.stop();
-      tasks?.stop();
-      const shutdown = await Promise.allSettled([execution?.shutdown(), localMcp?.close(), tailscale.close(), agents?.stopRunnerLogins()]);
+      clearInterval(dreamTimer);
+      await stop(stopIngress);
+      await stop(() => waits?.stop());
+      await stop(() => peers?.stop());
+      await stop(() => channels?.stop());
+      await stop(() => login?.close());
+      await stop(() => link?.stop());
+      await stop(() => dot?.close());
+      await stop(() => agents?.stopStartupChecks());
+      await stop(() => connectors?.close());
+      await stop(() => edgeRelay.stop());
+      await stop(() => runnerUpdates?.close());
+      await stop(() => routines?.stop());
+      await stop(() => tasks?.stop());
+      await Promise.all([
+        stop(() => execution?.shutdown()), stop(() => localMcp?.close()),
+        stop(() => tailscale.close()), stop(() => agents?.stopRunnerLogins()),
+      ]);
       await Promise.allSettled(dreamJobs.values());
       try {
         if (database) skills?.flushMirrors();
       } catch (error) {
         app.log.error({ err: error }, "Could not flush skill mirrors at shutdown");
       }
-      const failure = shutdown.find((result) => result.status === "rejected");
-      if (failure) throw failure.reason;
+      if (failures.length) throw failures[0];
     } finally {
-      skills?.stop();
       try {
+        await stop(() => skills?.stop());
         database?.close();
       } finally {
         files.releaseDaemonLock();
       }
     }
-  });
+  }
 
   app.addHook("onRequest", async (request, reply) => {
     auth.guard(request, getPort());

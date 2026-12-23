@@ -106,6 +106,12 @@ export class LocalFileStore {
     }
   }
 
+  reportStartupPhase(phase: string): void {
+    if (!this.daemonLockOwner) return;
+    const path = join(this.dataDir, ".daemon.lock", this.daemonLockOwner);
+    this.withFile(path, constants.O_WRONLY | constants.O_APPEND, fd => writeFileSync(fd, phase + "\n"));
+  }
+
   releaseDaemonLock(): void {
     if (!this.daemonLockOwner) return;
     this.assertDirectoryPath(this.dataDir);

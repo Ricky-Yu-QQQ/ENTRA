@@ -132,7 +132,7 @@ export class EntraDatabase {
   private commitCallbacks: (() => void)[] | undefined;
 
   readonly unified: boolean;
-  constructor(filename = ":memory:", options?: { execution?: true; files?: LocalFileStore }) {
+  constructor(filename = ":memory:", options?: { execution?: true; files?: LocalFileStore; onPhase?: (phase: string) => void }) {
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true });
     this.sqlite = new DatabaseSync(filename);
     try {
@@ -148,9 +148,12 @@ export class EntraDatabase {
           if (version === 40) throw Error("Unexpected isolated execution database");
           // Reject outstanding work before copying files. Recheck under the migration transaction.
           if (version !== 0) {
+            options.onPhase?.("preflight");
             withDatabaseCopy(this.sqlite, copy => upgradeCopy(copy, true, installExecutionStorage));
+            options.onPhase?.("backup");
             backupExecutionSource(this.sqlite, options.files);
           }
+          options.onPhase?.("migration");
           upgradeCopy(this.sqlite, true, installExecutionStorage);
         } else if (options?.execution) upgradeCopy(this.sqlite, true);
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");

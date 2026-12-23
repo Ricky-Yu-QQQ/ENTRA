@@ -577,6 +577,10 @@ export class AgentService {
         clearTimeout(timer);
       }
     }));
+    if (this.startupStop.signal.aborted) {
+      await Promise.allSettled(pending.values());
+      return;
+    }
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
       if (previousRoots.size) {
