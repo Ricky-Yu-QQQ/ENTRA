@@ -308,12 +308,12 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       agentId:target.agentId,modelName:target.modelName,systemPrompt:target.systemPrompt,
       projectInstructions:target.projectInstructions,permissionMode:"read-only",disableRuntimeConnectors:true};
     const {rpc,cwd}=await this.connect(config.worktreePath ?? config.workspacePath,config,stop);
-    const interrupted=Promise.withResolvers<never>();
-    const abort=()=>interrupted.reject(stop.reason);
+    let abort!:()=>void;
+    const interrupted=new Promise<never>((_,reject)=>{abort=()=>reject(stop.reason);});
     stop.addEventListener("abort",abort,{once:true});
     try {
       stop.throwIfAborted();
-      const session=await Promise.race([this.openNativeSession(rpc,config,cwd,externalId),interrupted.promise]);
+      const session=await Promise.race([this.openNativeSession(rpc,config,cwd,externalId),interrupted]);
       if(session.externalId!==externalId)throw Error("Unexpected native thread");
       let resolve!:(receipt:{turnId:string})=>void, reject!:(error:Error)=>void;
       const completed=new Promise<{turnId:string}>((accept,fail)=>{resolve=accept;reject=fail;});
@@ -333,7 +333,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       stop.throwIfAborted();
       const [,receipt]=await Promise.race([
         Promise.all([rpc.request("thread/compact/start",{threadId:externalId}),done.promise]),
-        interrupted.promise,
+        interrupted,
       ]);
       stop.throwIfAborted();
       return receipt;
