@@ -291,7 +291,7 @@ export function ConnectorsPage(p: ManagementProps) {
           <div class="connector-account-line">
             <small>Outlook ({t("已停用", "Retired")}) · {account.label}</small>
             <button type="button" onClick={() => confirmRemove(
-              t("在所有主机断开 " + account.label + "？", "Disconnect " + account.label + " on all hosts?"),
+              t("清除本机保存的 " + account.label + " 凭据？Microsoft 端的授权需另行撤销。", "Remove saved credentials for " + account.label + " here? Revoke Microsoft access separately."),
               resource + "/accounts/" + account.id)}>{t("断开旧账号", "Disconnect legacy account")}</button>
           </div>}
         </For>
