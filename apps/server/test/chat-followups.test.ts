@@ -256,3 +256,26 @@ it("never drains an uncertain promotion until verified, including after restart"
     await rm(dataDir,{recursive:true,force:true});
   }
 });
+
+it.each(["main","side"])("preempts direct %s work without steer and consumes the correction once", async kind=>{
+ const dir=await mkdtemp(join(tmpdir(),"entra-preempt-"));
+ const app=createEntraServer({dataDir:dir,simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
+ async function api(path:string,payload?:object) {
+  const result=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
+  expect(result.statusCode,result.body).toBeLessThan(300);
+  return result.json();
+ }
+ try{
+  await app.ready();
+  const main=(await api("agents",{name:"Preemption",providerId:"simulated",greetingLanguage:"en"})).conversation;
+  const chat=kind==="main"?main:(await api("conversations/"+main.id+"/side-threads",{title:"Side"})).conversation;
+  const path="conversations/"+chat.id;
+  const active=await api(path+"/prompt",{content:"Request approval for inspection"});
+  const trace=()=>api("runs/"+active.runId+"/trace");
+  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("WAITING_APPROVAL"),{timeout:4000});
+  const input={runId:randomUUID(),content:"Review first",allowFollowUp:true};
+  await api(path+"/prompt",input);
+  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("CANCELLED"));
+  await vi.waitFor(async()=>expect((await api(path+"/messages")).messages.filter((m:{content:string})=>m.content===input.content)).toHaveLength(1),{timeout:4000});
+ }finally{await app.close();await rm(dir,{recursive:true,force:true})}
+});

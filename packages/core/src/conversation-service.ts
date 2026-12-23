@@ -182,7 +182,7 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   backgroundInput?: boolean;
-  preempted?: boolean;
+  preempted?: "preempted_by_user" | "preempted_by_immediate";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -795,10 +795,8 @@ export class ExecutionCoordinator {
     const mode = options.followUpMode;
     const kind = this.database.getThread(conversationId)?.kind;
     const workspace = kind === "side";
-    // Only a background session may accept the first user input.
-    // Once accepted, this is a user turn and subsequent messages keep FIFO order.
-    const mainCanSteer = kind === "main" && mode !== "queue" && active?.backgroundInput && active.handle?.supportsSteer &&
-      !active.acceptedMainInput && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
+    // Explicit queue requests and already queued messages preserve FIFO.
+    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsSteer && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
     const queueOnly = (kind === "main" && !mainCanSteer) ||
       (workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options))));
     // Explicit steering can refine the active turn even with later tasks already queued.
@@ -826,15 +824,15 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    const preemptBackground = <T>(receipt: T) => {
-      if (active?.backgroundInput && !active.acceptedMainInput && mode !== "queue" && !active.formal?.final &&
-          !active.completion && !active.cancellation) {
-        active.preempted = true;
-        void this.cancelRun(active.run.id).catch(error => console.error("Could not preempt background execution", error));
+    const preemptForUser = async <T>(receipt:T, rejected=false) => {
+      if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
+          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || active.backgroundInput)) {
+        active.preempted = "preempted_by_user";
+        await this.cancelRun(active.run.id);
       }
       return receipt;
     };
-    if (queueOnly) return preemptBackground(enqueue(attachments()));
+    if (queueOnly) return preemptForUser(enqueue(attachments()));
     if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
@@ -904,7 +902,7 @@ export class ExecutionCoordinator {
         active.steerEvents = undefined;
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return preemptBackground(this.journal.commit(append => {
+      return preemptForUser(this.journal.commit(append => {
         const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
           updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
         append(taskUpdatedEvent(saved));
@@ -915,9 +913,9 @@ export class ExecutionCoordinator {
         if (!this.database.getConversation(conversationId)?.activeRunId)
           this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
         return queueReceipt(saved);
-      }));
+      }),true);
     }
-    return preemptBackground(enqueue(attachments()));
+    return preemptForUser(enqueue(attachments()));
   }
 
   private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
@@ -1161,7 +1159,7 @@ export class ExecutionCoordinator {
       !this.database.queuedTurns({conversationId:execution.run.conversationId}).some(item => queuedPrompt(item));
     const preempt = async () => {
       if (immediate && canInterrupt()) {
-        execution.preempted = true;
+        execution.preempted = "preempted_by_immediate";
         await this.cancelRun(execution.run.id);
       }
       return undefined;
@@ -1958,7 +1956,7 @@ export class ExecutionCoordinator {
     if (!this.isActive(execution)) return;
     const { type } = outcome;
     const error = type === "run_failed" ? outcome.error : undefined;
-    const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
+    const stopReason = type === "run_finished" ? outcome.stopReason : type==="run_cancelled" ? execution.preempted : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
@@ -2012,7 +2010,12 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      this.options.assistantMessaging?.settle(savedTask, append);
+      if (status==="CANCELLED" && execution.preempted && execution.assistantRequest &&
+          savedTask.source==="chat" && !execution.channelDelivery && !execution.formal?.final &&
+          !this.database.listExternalActions(savedTask.id).length) {
+        const deferred = this.database.upsertTask({...savedTask,status:"QUEUED",errorMessage:null});
+        append(taskUpdatedEvent(deferred,run.id));
+      } else this.options.assistantMessaging?.settle(savedTask, append);
       this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
