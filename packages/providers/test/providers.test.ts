@@ -934,7 +934,7 @@ describe("Codex app-server", () => {
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });
       expect(initial.supportsSteer).toBe(true);
-      const background = await driver.resume(initial.id, { workspacePath: workspace, 
+      const background = await driver.resume(initial.id, { workspacePath: workspace,
         askRuntimeConnectors: true });
       expect(background).not.toHaveProperty("supportsDeferredSteer");
       expect(background.supportsSteer).toBe(true);

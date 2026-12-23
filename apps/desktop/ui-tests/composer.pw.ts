@@ -10,7 +10,7 @@ test.beforeEach(async ({ page, request }) => {
   await page.goto(`/#chat/${(await result.json()).conversation.id}`);
 });
 
-test("keeps an automatic summary intact across a deferred steer and preserves links at the end of long results", async ({ page }) => {
+test("keeps an automatic summary intact across an immediate steer and preserves links at the end of long results", async ({ page }) => {
   const editor = page.locator(".composer textarea");
   const feed = page.locator(".transcript");
   await editor.fill("Fixture Linux acceptance");

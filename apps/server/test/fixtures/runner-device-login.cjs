@@ -85,7 +85,6 @@ if (agyUsage) {
   let selectedEffort = agy ? "high" : "";
   let workspaceExecution, codexMcp, appApproval, runtimeMode;
   let heldForSteer;
-  let deferredSteer = false;
   let pendingApproval;
   let streamTimer;
   const grokModels = [
@@ -330,7 +329,6 @@ if (agyUsage) {
       case "thread/resume":
         selectedModel = params.model || "";
         runtimeMode = params.approvalPolicy + "/" + params.sandbox;
-        deferredSteer = params.config?.features?.instant_interrupt === false;
         appApproval = params.config?.apps?._default?.default_tools_approval_mode;
         workspaceExecution = params.developerInstructions?.includes("## Workspace execution");
         codexMcp = params.config?.mcp_servers?.entra;
@@ -765,7 +763,7 @@ if (agyUsage) {
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
           notify("item/started", { ...scope, item: { ...tool, status: "inProgress" } });
           let pending;
-          if (deferredSteer) heldForSteer = { ...scope, complete: text => { pending = text; } };
+          heldForSteer = { ...scope, complete: text => { pending = text; } };
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;
