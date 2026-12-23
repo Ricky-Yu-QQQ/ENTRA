@@ -1223,3 +1223,19 @@ it("retains the sourced restriction across ten incremental summaries and drops i
   expect(compactor.read(conversation.id,scope,source.seq)).toBeUndefined();
   expect(compactor.read(conversation.id,scope+"-revoked",0)).toBeUndefined();
 });
+
+it("quotes a source without classifying a question about constraints as an instruction",async()=>{
+  const {agents,db,journal,conversations}=await setupWithAgents({worktrees:false});
+  const conversation=conversations.createConversation(agents.listAgents()[0].id,"Question");
+  const text="Is this required? I am only asking.";
+  const run=conversations.startPromptRun(conversation.id,text);
+  await waitForEvent(journal,run.runId,"run_finished");
+  await yieldTurn();
+  const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id)!.access_key);
+  const source=db.listMessages(conversation.id)[0];
+  for(let i=0;i<18;i++) db.upsertMessage({id:"question-"+i,conversationId:conversation.id,role:"assistant",content:"Update",createdAt:new Date().toISOString()});
+  const compactor=new ThreadCompactions(db);
+  compactor.schedule(conversation.id,scope,0,true);
+  await compactor.settle();
+  expect(compactor.read(conversation.id,scope,0)?.entries).toContainEqual({category:"evidence",text,messageIds:[source.id]});
+});
