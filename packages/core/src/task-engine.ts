@@ -547,7 +547,9 @@ export class TaskEngine {
         this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
       const prerequisite=this.blocked(task);
       const activeId=task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId;
-      if(activeId && !pendingUser && !prerequisite && this.chain.priority(task.id) && typeof this.executor!=="function"){
+      if(activeId && !pendingUser && !prerequisite && this.chain.priority(task.id) &&
+          !this.assistantMessaging?.isRouting(task.id) && !this.database.findAssistantMessage({taskId:task.id})?.targetTaskId &&
+          typeof this.executor!=="function"){
         const active=this.database.getTaskRun(activeId);
         const executor=this.executor;
         if(active && !this.chain.priority(active.taskId) && this.chain.available(task.id)){
