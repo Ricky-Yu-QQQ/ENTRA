@@ -702,6 +702,7 @@ describe("ConversationService", () => {
     const compact = new ThreadCompactions(db, summarize);
     compact.schedule(parent.id, scope, 0, false);
     await entered.promise;
+    expect(summarize).toHaveBeenCalledWith(expect.any(Object),parent.id);
     const original = db.listMessages(parent.id)[0];
     db.upsertMessage({ ...original, content: "Use the signed replacement package." });
     release.resolve();

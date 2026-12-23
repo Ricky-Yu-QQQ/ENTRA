@@ -10,7 +10,7 @@ import { installedSkillIds } from "@entra/cognition";
 import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RunnerQuota, RuntimeModel } from "@entra/contracts";
 import {
   AcpDriver, AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver,
-  ensureIsolatedHome, hostRunnerHome, isExecutable, protectedHostPaths, RunnerStartupError,
+  ensureIsolatedHome, hostRunnerHome, isExecutable, resolveRunnerExecutable, protectedHostPaths, RunnerStartupError,
   type AgentProvider, type AntigravityLogin, type DeviceLogin, type StdioProviderOptions,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -705,6 +705,18 @@ export class AgentService {
       const diagnostic = error instanceof RunnerStartupError ? error.diagnostic : "startup_failed";
       return { ...profile, isolatedHomeDir, status: "unavailable", diagnostic, executableSource: null, updatedAt };
     }
+  }
+
+  isolatedCodexLogin() {
+    const profile = this.database.getProvider("codex-app-server");
+    if (this.simulatedProviders || profile?.kind !== "codex-app-server" || profile.status !== "ready") return;
+    const directory = this.files.resolvePath("homes", runnerDirectory(profile) + "/.profile");
+    const file = profile.isolationMode === "host" ? this.localAuthFile(profile.kind) : join(directory, "auth.json");
+    if (!file) return;
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info || !isRunnerAuthFile(info)) return;
+    const executable = resolveRunnerExecutable(profile.command, directory, process.env.PATH, "codex", false);
+    return { command: realpathSync(executable.command), snapshot: () => authorizationSnapshot(readRunnerAuth(file), profile.kind) };
   }
 
   private copySessionAuth(profileHome: string, destination: string, kind: ProviderProfile["kind"]): void {

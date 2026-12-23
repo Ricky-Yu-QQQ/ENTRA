@@ -13,7 +13,7 @@ interface SummarySnapshot {
 }
 export interface ThreadSummary { throughSeq: number; throughMessageId: string; entries: SummaryEntry[] }
 export interface ThreadSummaryInput { previous: SummaryEntry[]; messages: SourceMessage[] }
-export type ThreadSummarizer = (input: ThreadSummaryInput) => Promise<unknown>;
+export type ThreadSummarizer = (input: ThreadSummaryInput, threadId: string) => Promise<unknown>;
 
 const recentCount = 12;
 const compactionBytes = 32 * 1024;
@@ -103,7 +103,7 @@ export class ThreadCompactions {
     let proposed: SummaryEntry[] | undefined;
     if (this.summarize) {
       try {
-        proposed = this.validate(await this.summarize(input), input);
+        proposed = this.validate(await this.summarize(input, threadId), input);
       } catch (error) {
         console.error("Could not obtain a model summary for this thread", error);
       }

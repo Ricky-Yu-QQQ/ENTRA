@@ -37,6 +37,7 @@ it("lists only verified adapters and isolates automatic private memory by Bot", 
     await writeFile(join(profile, "auth.json"), '{"fixture":true}');
     await app.ready();
     const runtime = { providerId, modelName: "codex-fast" };
+    expect((await request("GET","usage")).background).toEqual([]);
     const { models } = await request("GET", "memory-runtimes");
     expect(models).toContainEqual(expect.objectContaining(runtime));
     const make = (name: string, active: boolean) =>

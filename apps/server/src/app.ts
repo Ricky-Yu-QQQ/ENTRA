@@ -1,3 +1,4 @@
+import { NativeMemory } from "./runtime-dream-provider.js";
 import { actionSummary } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
 import { taskLedger } from "@entra/core";
@@ -386,6 +387,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let execution: ExecutionCoordinator | undefined;
   let journal: A2uiActionJournal;
   let agents: AgentService;
+  let nativeMemory: NativeMemory;
+  const nativeEnabled = !options.memoryAdapters && process.platform === "darwin" &&
+    !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1");
+  const memoryProviders = new Set(options.memoryAdapters?.keys() ?? (nativeEnabled ? ["codex-app-server"] : []));
+  const summaries = new Map<string,AbortController>();
+  function memoryProvider(runtime:z.infer<typeof ConversationRuntimeSchema>, stop:AbortSignal, agent:string, thread:string) {
+    return options.memoryAdapters ? options.memoryAdapters.get(runtime.providerId)?.(runtime,stop)
+      : nativeEnabled ? nativeMemory.provider(runtime,stop,agent,thread) : undefined;
+  }
   const listBots = () => agents.listAgents().filter(a => a.providerId !== dotProviderId || a.id === dotId);
   let conversations: ConversationService;
   let assistantMessaging: AssistantMessaging;
@@ -514,6 +524,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
       agents = createAgentService(database, files, { ...options, acpProviders });
+      nativeMemory = new NativeMemory(agents,database,signal);
       runnerUpdates = new RunnerUpdates(files, agents, !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1"), options.runnerFetch);
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
@@ -557,7 +568,26 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
-        summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
+        summarizeThread: async (input,thread) => {
+          const conversation = database!.getConversation(thread);
+          if (!conversation || privacy.hidden(thread) || conversation.activeRunId) return;
+          const agent = database!.getAgent(conversation.agentId);
+          if (!agent || agent.providerId === dotProviderId) return;
+          const runtime = agent.memoryRuntime;
+          if (!runtime) {
+            if (database!.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
+            return provider instanceof OpenAICompatibleDreamProvider ? provider.summarizeThread(input) : undefined;
+          }
+          if (!memoryProviders.has(runtime.providerId) || dreamJobs.has(agent.id)) return;
+          const controller = new AbortController();
+          summaries.set(thread,controller);
+          try {
+            const stop = AbortSignal.any([controller.signal,signal]);
+            const adapter = memoryProvider(runtime,stop,agent.id,thread);
+            const result = await adapter?.summarizeThread?.(input);
+            if (!stop.aborted && !privacy.hidden(thread)) return result;
+          } finally { summaries.delete(thread); }
+        },
         checkNativeAction: run => firstReceipt(database!,run).check(),
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
@@ -650,20 +680,20 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, revision INTEGER NOT NULL DEFAULT 1)`);
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
       const idleMs = Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647
-        ? dreamIntervalMs : dreamOnRunFinished || options.memoryAdapters?.size ? 60_000 : 0;
-      if (idleMs && (options.dreamProvider || baseURL || options.memoryAdapters?.size)) {
+        ? dreamIntervalMs : dreamOnRunFinished || memoryProviders.size ? 60_000 : 0;
+      if (idleMs && (options.dreamProvider || baseURL || memoryProviders.size)) {
         const db = database;
         const jobs = idleJobs = new IdleJobScheduler(db.sqlite);
         jobs.establishBaseline();
         const unsubscribe = journal.subscribe(event => {
           if (!event.conversationId || signal.aborted) return;
-          if (event.type === "run_started") jobs.cancel(event.conversationId);
+          if (event.type === "run_started") { jobs.cancel(event.conversationId); summaries.get(event.conversationId)?.abort(); }
           if (!["run_finished","run_cancelled","run_failed"].includes(event.type)) return;
           const conversation = db.getConversation(event.conversationId);
           if (!conversation || privacy.hidden(conversation.id)) return;
           const agent=db.getAgent(conversation.agentId);
           if (!agent || agent.providerId===dotProviderId) return;
-          if (agent.memoryRuntime ? !options.memoryAdapters?.has(agent.memoryRuntime.providerId)
+          if (agent.memoryRuntime ? !memoryProviders.has(agent.memoryRuntime.providerId)
             : !(options.dreamProvider || baseURL) || db.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
           jobs.register({agentId: conversation.agentId, conversationId: conversation.id, purpose: "memory",
             throughSeq: db.latestMessageSeq(conversation.id), dueAt: Date.now()+idleMs});
@@ -675,7 +705,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           if (!job) return;
           const {agentId,conversationId} = job;
           const runtime = db.getAgent(agentId)?.memoryRuntime;
-          const adapter = runtime && options.memoryAdapters?.get(runtime.providerId);
+          const adapter = runtime && memoryProviders.has(runtime.providerId);
           const revision = () => db.sqlite.prepare("SELECT revision FROM memory_runtime_settings WHERE agent=?").get(agentId)?.revision;
           const expected = revision();
           if (runtime ? !adapter : expected || !(options.dreamProvider || baseURL)) {
@@ -693,7 +723,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             if (!available()) throw new Error("Memory lease superseded");
             if (runtime) await validateRuntimeModel(agents,runtime);
             if (!available()) throw new Error("Memory lease superseded");
-            const backgroundProvider = runtime && adapter ? adapter(runtime,job.signal) : undefined;
+            const backgroundProvider = runtime && adapter ? memoryProvider(runtime,job.signal,agentId,conversationId) : undefined;
+            if (runtime && !backgroundProvider) throw new Error("Missing memory runtime");
             return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider,
             range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
           }).completion;
@@ -1406,6 +1437,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       end.setUTCHours(24, 0, 0, 0);
       const start = new Date(end.getTime() - Number(days) * 86400000);
       return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
+        background: nativeMemory.usage(start.getTime(),end.getTime(),id=>privacy.hidden(id)),
         usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
     });
     routes.get("/api/agents", () => ({ agents: listBots() }));
@@ -1431,8 +1463,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return { agentId: owner };
     });
     async function validateMemoryRuntime(runtime: z.infer<typeof ConversationRuntimeSchema>) {
-      if (!options.memoryAdapters?.has(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
+      if (!memoryProviders.has(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
       await validateRuntimeModel(agents,runtime);
+      if (nativeEnabled && !await nativeMemory.available(runtime.modelName)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
     }
     function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
       if (isGrayAvatarTint(input.avatarDesign?.tint)) throw new ServiceError(400, "Gray is reserved for offline Bots.");
@@ -1512,9 +1545,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
     routes.get("/api/memory-runtimes", async () => {
       const models = [];
-      for (const providerId of options.memoryAdapters?.keys() ?? []) {
+      for (const providerId of memoryProviders) {
         if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
         for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
+          if (nativeEnabled && !await nativeMemory.available(model.id)) continue;
           models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
         }
       }
@@ -1529,6 +1563,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         database!.sqlite.prepare(`INSERT INTO memory_runtime_settings(agent) VALUES(?)
           ON CONFLICT(agent) DO UPDATE SET revision=revision+1`).run(id);
         idleJobs?.resetMemoryBaseline(id);
+        for (const [thread,controller] of summaries) if (database!.getConversation(thread)?.agentId === id) controller.abort();
         append({id:randomUUID(),type:"workspace_updated",payload:{},createdAt:agent.updatedAt});
         return {agent};
       });
