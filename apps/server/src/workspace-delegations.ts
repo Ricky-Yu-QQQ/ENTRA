@@ -870,6 +870,41 @@ export class WorkspaceDelegations {
     }
   }
 
+  async verifyOrigin(run: Pick<TaskRun,"taskId">, depth = 0): Promise<void> {
+    const origins = this.database.sqlite.prepare(`WITH RECURSIVE lineage(task) AS (
+      SELECT ?
+      UNION SELECT json_extract(w.result,'$.peerTask') FROM workspace_inbox w JOIN lineage l ON w.wake_id=l.task
+        WHERE json_extract(w.result,'$.peerTask') IS NOT NULL
+      UNION SELECT r.task_id FROM task_plans p JOIN task_runs r ON r.id=p.origin_run_id JOIN lineage l ON l.task=p.task_id
+      UNION SELECT r.task_id FROM background_waits w JOIN task_runs r ON r.id=w.run_id JOIN lineage l ON w.id=l.task
+      UNION SELECT r.task_id FROM assistant_messages m JOIN task_runs r ON r.id=m.sender_run_id JOIN lineage l ON m.task_id=l.task
+    ) SELECT request FROM workspace_incoming WHERE task_id IN lineage`).all(run.taskId);
+    for (const row of origins) {
+      const incoming: Incoming = JSON.parse(String(row.request));
+      this.requirePeer(incoming.hostId);
+      const result = depth < 8 && await this.hosts.call(incoming.hostId,"status",{
+        id: incoming.parentRequestId ?? incoming.id, checkWrite:true, depth:depth+1
+      }).catch(()=>null);
+      if (!z.object({allowed:z.literal(true)}).strict().safeParse(result).success)
+        throw new ServiceError(409,"Origin write authority unavailable or outdated");
+    }
+  }
+
+  private async checkWrite(host: string, id: string, depth: number) {
+    this.requirePeer(host);
+    const authorizedSource = () => {
+      const entry = this.get(id);
+      if (!entry?.dispatch || entry.targetHostId !== host || entry.cancellationPending ||
+          terminal.has(entry.status) || !entry.originRunId) return;
+      const run = this.database.getTaskRun(entry.originRunId);
+      if (run && this.inputs.permits(run.taskId,inputScope(this.database,run.conversationId))) return run;
+    };
+    const source = authorizedSource();
+    if (!source) return {allowed:false};
+    await this.verifyOrigin(source, depth);
+    return {allowed:!!authorizedSource()};
+  }
+
   handle(call: WorkspaceCall, originHostId: string): unknown {
     if (originHostId === this.hosts.id) throw new ServiceError(403, "Cross-host origin required");
     switch (call.action) {
@@ -885,7 +920,11 @@ export class WorkspaceDelegations {
         const status=this.presence.local(query.id);
         return query.limits && status!=="rejected" ? {status,dispatchVersion:1,messageUnits:inputLimits.agentMessage[1]} : status;
       }
-      case "status": return this.state(this.incomingTask(originHostId, parse(taskRead, call.data).id));
+      case "status": {
+        const check = taskRead.extend({checkWrite:z.literal(true),depth:z.number().int().min(1).max(8)}).safeParse(call.data);
+        if (check.success) return this.checkWrite(originHostId,check.data.id,check.data.depth);
+        return this.state(this.incomingTask(originHostId, parse(taskRead, call.data).id));
+      }
       case "cancel": return this.cancelIncoming(this.incomingTask(originHostId, parse(taskRead, call.data).id));
       case "retry": {
         const input = parse(retryBody, call.data);

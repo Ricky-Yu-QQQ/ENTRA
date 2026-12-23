@@ -115,6 +115,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       }, call.signal, remember);
       if (!approved || !authorized()) throw new ServiceError(403, "The connector operation was declined or cancelled.");
       if (delivery.verify && policy !== "auto") await delivery.verify();
+      if (!delivery.localOnly) await context.workspace?.verifyOrigin(context.run);
       beforeWrite?.();
       if (call.signal.aborted || !authorized()) throw new ServiceError(409, "Connector access changed.");
       const send = async () => {

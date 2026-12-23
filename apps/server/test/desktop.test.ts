@@ -2723,6 +2723,14 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       lastSeq=page.events.at(-1).seq;
     }
     const workerId = await waitTurn(handoffKey);
+    const peerGuard=mounts.mock.calls.find(([ctx])=>ctx.run.id===workerId)![0];
+    await peerGuard.workspace!.verifyOrigin(peerGuard.run);
+    const sourceState=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try {
+      const {UserInputs}=await import("@entra/core");
+      new UserInputs(sourceState.sqlite).record(source.conversation.id,"fixture-revoke");
+    } finally {sourceState.close()}
+    await expect(peerGuard.workspace!.verifyOrigin(peerGuard.run)).rejects.toThrow(/authority/);
     const secret = "Secret decision for the requesting peer";
     expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});
     turns.get(handoffKey)!.done.resolve();
