@@ -229,3 +229,26 @@ it("replicates login settings before account creation and relays changes and del
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
+
+it("retains retired mailbox labels without active grants and removes credentials across restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-retired-"));
+  const transport = vi.fn(async () => {throw Error("retired provider contacted");});
+  const open = () => new ConnectorService(new LocalFileStore(root), new ConnectorOAuth({fetch:transport}));
+  try {
+    const service = open();
+    const id = crypto.randomUUID();
+    service["save"]({
+      ...service["state"],
+      accounts:[{id,kind:"outlook",label:"old",subject:"legacy",canWrite:true,needsSignIn:false,
+        token:{access:"fixture",refresh:"old-token",expiresAt:1},oauth:true}],
+      grants:[{connectionId:id,agentId:"bot",access:"write",repositories:[]}],
+    });
+    const upgraded = open();
+    expect(upgraded.forBot("bot")).toEqual([]);
+    expect(upgraded.settings().grants).toEqual([]);
+    expect(upgraded.settings().accounts).toMatchObject([{id,kind:"outlook",canWrite:false}]);
+    await upgraded.disconnect(id);
+    expect(open().settings().accounts).toEqual([]);
+    expect(transport).not.toHaveBeenCalled();
+  } finally {await rm(root,{recursive:true,force:true});}
+});
