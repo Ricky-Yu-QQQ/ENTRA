@@ -5,6 +5,7 @@ type Sample = Pick<
   TaskRun,
   "id" | "providerId" | "agentId" | "attempt" | "startedAt"
 > & {
+  host?: string;
   status: string;
   role?: string;
   turnId?: string;
@@ -27,7 +28,7 @@ export function executionLedger(samples: readonly Sample[]) {
     cached = 0,
     partial = false;
   const runs = Array.from(
-    new Map(samples.map((s) => [s.id, s])).values(),
+    new Map(samples.map((s) => [JSON.stringify([s.host ?? null,s.id]), s])).values(),
     (sample) => {
       const { traceMetrics: m, ...run } = sample;
       const known =

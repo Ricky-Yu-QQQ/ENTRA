@@ -41,4 +41,5 @@ it("counts shared attempts once, retaining failures and known cache coverage", (
   expect(result.runs).toHaveLength(4);
   expect(result.runs[2].cachedInput).toBeNull();
   expect(executionLedger([]).cacheRate).toBeNull();
+  expect(executionLedger([{...a,host:"a"},{...a,host:"a"},{...a,host:"b"}]).inputTokens).toBe(200);
 });

@@ -131,6 +131,7 @@ type TaskUpdate = TaskMessage & {
 };
 type TaskDetails = {
   externalActions?: import("@entra/contracts").ExternalActionSummary[];
+  peerUsage?: TaskDetails["usage"];
   usage?: { inputTokens: number; outputTokens: number; cacheRate: number | null; partial: boolean;
     coveredInput: number; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
       input: number | null; output: number | null; cachedInput: number | null}[] };
@@ -296,10 +297,11 @@ export function AgentTasks(p: AgentSectionProps) {
                       </Show>
                     </p>
                   )}</For>
-                  <Show when={current()?.usage}>{usage => (
+                  <For each={["usage","peerUsage"] as const}>{key => (
+                  <Show when={current()?.[key]}>{usage => (
                     <Show when={usage().runs.length}>
                       <details class="detail-meta">
-                        <summary>{t("本机用量", "Local usage")} · {usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().outputTokens.toLocaleString()} {t("输出", "out")}
+                        <summary>{key==="peerUsage"?t("远端用量", "Remote usage"):t("本机用量", "Local usage")} · {usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().outputTokens.toLocaleString()} {t("输出", "out")}
                           {usage().partial ? t("（部分数据）", " (partial)") : ""}</summary>
                         <p>{t("缓存命中率", "Cache hit rate")} {usage().cacheRate == null ? "—" : (usage().cacheRate! * 100).toFixed(1) + "%"} · {t("覆盖输入", "Covered input")} {usage().coveredInput.toLocaleString()}</p>
                         <For each={usage().runs}>{run => <p>
@@ -309,6 +311,7 @@ export function AgentTasks(p: AgentSectionProps) {
                       </details>
                     </Show>
                   )}</Show>
+                  )}</For>
                   <Show when={task().errorMessage}>
                     <p class="error">{task().errorMessage}</p>
                   </Show>

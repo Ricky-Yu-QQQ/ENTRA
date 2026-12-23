@@ -587,7 +587,9 @@ test("keeps Bot planning records usable after missing or failed detail requests"
     await route.fulfill({response,json:{...await response.json(),externalActions:[
       {actionId:"one",canCheck:true,kind:"gmail_send",phase:"unknown",version:1,canRetry:false,lastCheckedAt:null},
       {actionId:"two",kind:"github_write_issue",phase:"confirmed",version:2,canRetry:false,lastCheckedAt:null},
-    ],usage:{partial:true,inputTokens:100,outputTokens:42,cacheRate:0.5,coveredInput:80,
+    ],peerUsage:{partial:false,inputTokens:25,outputTokens:6,coveredInput:25,cacheRate:0.8,
+      runs:[{id:"other",host:"remote",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,input:25,output:6,cachedInput:20}]},
+      usage:{partial:true,inputTokens:100,outputTokens:42,cacheRate:0.5,coveredInput:80,
       runs:[{id:"run",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,role:"execute",input:100,output:42,cachedInput:40}]}}});
   },{times:1});
   await action("重试").click();
@@ -598,6 +600,8 @@ test("keeps Bot planning records usable after missing or failed detail requests"
   await panel.locator("summary").filter({hasText:"本机用量"}).click();
   await expect(panel).toContainText("缓存命中率 50.0%");
   await expect(panel).toContainText("100 / 40 / 42");
+  await panel.locator("summary").filter({hasText:"远端用量"}).click();
+  await expect(panel).toContainText("25 / 20 / 6");
   const checks: unknown[]=[];
   await page.route(taskPath+"/check-action",route=>{
     checks.push(route.request().postDataJSON());

@@ -6,7 +6,7 @@ import {
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
-  DispatchChain, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, interactionMessageId, ServiceError, type DeliveryStatus, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
+  DispatchChain, executionLedger, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, interactionMessageId, ServiceError, type DeliveryStatus, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
   type RunArtifacts, type SendAssistantMessage, type TaskEngine,
 } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
@@ -42,7 +42,17 @@ const dispatchBody = z.object({
 const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message: fieldSchema("update") }).strict();
 const taskRead = z.object({ id }).strict();
 const retryBody = taskRead.extend({ attemptCount: z.number().int().nonnegative() }).strict();
+const tokens = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const peerSample = z.object({
+  id:WorkspaceItemIdSchema, providerId:z.string().max(160), agentId:WorkspaceItemIdSchema, attempt:tokens,
+  status:z.string().max(48), startedAt:z.string().max(48),
+  traceMetrics:z.object({
+    inputTokens:tokens,cachedInputTokens:tokens,outputTokens:tokens,
+    cacheHitUnavailable:z.boolean().optional(),usagePartial:z.boolean().optional(),
+  }).nullable(),
+});
 const snapshot = z.object({
+  usage:z.array(peerSample).max(128).optional(),
   taskId: WorkspaceItemIdSchema, conversationId: WorkspaceItemIdSchema.nullish(),
   resultConversationId: WorkspaceItemIdSchema.nullish(), resultMessageId: WorkspaceItemIdSchema.optional(),
   manualReply:z.boolean().optional(), status: TaskStatusSchema, attemptCount: z.number().int().nonnegative(), maxAttempts: z.number().int().positive(),
@@ -98,6 +108,10 @@ export class WorkspaceDelegations {
     private readonly mail:PeerMail,
   ) {
     this.chain=new DispatchChain(database.sqlite);
+    database.sqlite.exec(`CREATE TABLE IF NOT EXISTS peer_usage(
+      request TEXT PRIMARY KEY REFERENCES workspace_outgoing(id) ON DELETE CASCADE,
+      source TEXT NOT NULL, host TEXT NOT NULL, samples TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS peer_usage_source ON peer_usage(source)`);
     this.inputs=new UserInputs(database.sqlite);
     this.database.sqlite.exec(`CREATE TABLE IF NOT EXISTS workspace_reply_files(
       task TEXT PRIMARY KEY, ids TEXT NOT NULL, floor INTEGER NOT NULL)`);
@@ -1062,6 +1076,29 @@ export class WorkspaceDelegations {
     return this.state(this.tasks.getTask(task.id));
   }
 
+  usageFor(source: string) {
+    const rows=this.database.sqlite.prepare("SELECT host,samples FROM peer_usage WHERE source=?").all(source);
+    const samples=rows.flatMap(row=>z.array(peerSample).parse(JSON.parse(String(row.samples)))
+      .map(run=>({...run,host:String(row.host)})));
+    const report=executionLedger(samples);
+    return {...report,partial: report.partial || rows.some(row=>JSON.parse(String(row.samples)).length>=128)};
+  }
+
+  private usageSamples(task:Task) {
+    // Only the dispatch and its spawned work, never unrelated runs from
+    // the destination conversation. No trace text crosses the peer link.
+    const rows=this.database.sqlite.prepare(`WITH RECURSIVE work(id) AS (
+      SELECT ? UNION SELECT p.task_id FROM task_plans p JOIN task_runs r ON p.origin_run_id=r.id JOIN work w ON r.task_id=w.id
+    ) SELECT id FROM task_runs WHERE task_id IN work ORDER BY started_at DESC,id LIMIT 128`).all(task.id);
+    return rows.flatMap(row=>{
+      const run=this.database.getTaskRun(String(row.id));
+      if(!run)return [];
+      const {id,providerId,agentId,attempt,status,startedAt,traceMetrics}=run;
+      const parsed=peerSample.safeParse({id,providerId,agentId,attempt,status,startedAt,traceMetrics:traceMetrics??null});
+      return parsed.success?[parsed.data]:[];
+    });
+  }
+
   private state(task: Task): Snapshot {
     const verification=this.database.sqlite.prepare("SELECT verification,evidence FROM mail_execution WHERE task=?").get(task.id);
     const { status, attemptCount, maxAttempts, conversationId, messageId, errorMessage, content, artifacts, run } =
@@ -1071,6 +1108,7 @@ export class WorkspaceDelegations {
     const manual = this.incomingForRun({ taskId: task.id, agentId: task.agentId })?.manual;
     const manualReply = manual || !!this.assistants.explicitReply(task.id);
     return {
+      usage:manual?undefined:this.usageSamples(task),
       taskId: task.id, conversationId: task.conversationId, status:verification?.verification==="unknown"?"WAITING_USER":status, attemptCount, maxAttempts, manualReply,
       resultConversationId: conversationId, resultMessageId: manual ? undefined : messageId,
       errorMessage, content: manualReply ? undefined : verification?.verification==="completed"?String(verification.evidence):content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
@@ -1238,6 +1276,13 @@ export class WorkspaceDelegations {
     this.journal.commit((append) => {
       const current = this.get(sent.id);
       if (!current) return;
+      if (snapshot.attemptCount < current.attemptCount || (current.targetTaskId && current.targetTaskId!==snapshot.taskId)) return;
+      const source=current.sourceTaskId ?? (current.originRunId && this.database.getTaskRun(current.originRunId)?.taskId);
+      if(source && snapshot.usage && !current.manual) {
+        this.database.sqlite.prepare(`INSERT INTO peer_usage(request,source,host,samples) VALUES(?,?,?,?)
+          ON CONFLICT(request) DO UPDATE SET samples=excluded.samples`)
+          .run(current.id,source,current.targetHostId,JSON.stringify(snapshot.usage));
+      }
       const status = snapshot.status;
       const entry: Outgoing = {
         ...current, targetTaskId: snapshot.taskId, targetConversationId: snapshot.conversationId ?? undefined,

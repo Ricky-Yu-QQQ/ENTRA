@@ -103,10 +103,11 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
                 }) { Text("只读核实") }
             }
         }
-        data?.optJSONObject("usage")?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->
+        for (source in listOf("usage", "peerUsage")) data?.optJSONObject(source)?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->
             val rate = if (usage.isNull("cacheRate")) "—" else "%.1f%%".format(usage.optDouble("cacheRate") * 100)
             val coverage = if (usage.optBoolean("partial")) "（部分数据）" else ""
-            Text("本机用量$coverage · 输入 ${usage.optLong("inputTokens")} · 输出 ${usage.optLong("outputTokens")} · 缓存命中率 $rate",
+            val label = if (source == "usage") "本机用量" else "远端用量"
+            Text("$label$coverage · 输入 ${usage.optLong("inputTokens")} · 输出 ${usage.optLong("outputTokens")} · 缓存命中率 $rate",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val dispatch = data?.optJSONObject("dispatch")
