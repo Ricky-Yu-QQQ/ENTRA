@@ -5,7 +5,19 @@ import { conditionalInputs, runSchemas, taskExample, wakeExample } from "./local
 
 type Tool = keyof typeof runSchemas;
 type Counts = { first: number; invalid: number; repeated: number; corrected: number; empty: number; hash?: string };
+type CatalogItem = {name:string;description?:string;inputSchema:unknown};
 export class RunToolMetrics {
+  private inventory?: {tools:CatalogItem[];toolCatalogVersion:string};
+  constructor(private readonly observed?: (version:string,bytes:number)=>void) {}
+  catalog(tools:CatalogItem[]) {
+    if (this.inventory) return this.inventory;
+    const sorted = tools.map(({name,description,inputSchema})=>({name,description,inputSchema}))
+      .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
+    const bytes = JSON.stringify(sorted);
+    const toolCatalogVersion = createHash("sha256").update(bytes).digest("hex");
+    this.observed?.(toolCatalogVersion,Buffer.byteLength(bytes));
+    return this.inventory = {tools:structuredClone(tools),toolCatalogVersion};
+  }
   private readonly totals = new Map<Tool, Counts>();
   private readonly failures = new Map<Tool, number>();
   private counts(tool: Tool) {
@@ -20,6 +32,9 @@ export class RunToolMetrics {
     const send = transport.send.bind(transport);
     if (body.method === "tools/list") {
       transport.send = (out, options) => {
+        if ("result" in out && Array.isArray(out.result.tools)) {
+          out.result.tools = this.catalog(out.result.tools).tools;
+        }
         if ("result" in out && Array.isArray(out.result.tools)) for (const item of out.result.tools) {
           if (!Object.hasOwn(runSchemas, item.name)) continue;
           const total = this.counts(item.name);

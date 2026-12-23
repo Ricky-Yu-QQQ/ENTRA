@@ -20,8 +20,10 @@ export class LocalRunMcp {
   private readonly runs = new Map<string, LocalRunMcpContext>();
   private origin?: string;
 
-  constructor(database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
+  constructor(private readonly database: EntraDatabase, memories: MemoryService, skills: SkillEngine, connectors?: ConnectorService,
     private readonly report?: (rows: ReturnType<RunToolMetrics["summary"]>) => void, artifacts?: import("@entra/core").RunArtifacts) {
+    database.sqlite.exec(`CREATE TABLE IF NOT EXISTS tool_catalogs(
+      run_id TEXT PRIMARY KEY, version TEXT NOT NULL, bytes INTEGER NOT NULL)`);
     this.listener.route({
       method: ["GET", "POST", "DELETE"], url: "/mcp",
       onRequest: async (request, reply) => {
@@ -61,7 +63,10 @@ export class LocalRunMcp {
   mount(context: RunTools) {
     if (!this.origin) throw new Error("The ENTRA MCP listener is unavailable.");
     const token = randomBytes(32).toString("base64url");
-    const metrics = new RunToolMetrics();
+    const metrics = new RunToolMetrics((version,bytes) => {
+      this.database.sqlite.prepare("INSERT OR REPLACE INTO tool_catalogs VALUES(?,?,?)")
+        .run(context.run.id,version,bytes);
+    });
     this.runs.set(token, { ...context, metrics, connectorWrites: new Map(),
       authorize: (call) => this.runs.has(token) && context.authorize(call) });
     const server: AcpMcpServer = {
