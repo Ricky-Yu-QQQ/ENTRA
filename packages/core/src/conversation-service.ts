@@ -198,6 +198,7 @@ interface Execution {
   closing?: Promise<void>;
   submitted?: boolean;
   recall?: PromptMemory[];
+  profileDelivery?: { ids:string; hash:string };
   recallChanged?: boolean;
   contextFull?: boolean;
   historyScope?: { key: string; floor: number };
@@ -510,6 +511,9 @@ export class ExecutionCoordinator {
       CREATE TABLE IF NOT EXISTS prompt_snapshots(
         conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         prefix_hash TEXT NOT NULL, rules_hash TEXT NOT NULL, profile_ids TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS delivered_profiles(
+        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        session TEXT NOT NULL, hash TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS message_notifications(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
@@ -1373,14 +1377,14 @@ export class ExecutionCoordinator {
       const rules = composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
       const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
       const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
-      // Only a change within the same profile set can ride the next user input.
+      const activeIds = new Set(stable.map(item=>item.id));
+      const previousIds = snapshot ? JSON.parse(String(snapshot.profile_ids)) as string[] : [];
       // A changed access boundary, rule or removed source always rebuilds.
       const overlay = resumable && snapshot?.prefix_hash === baseline.prefix_hash &&
-        snapshot.rules_hash === rules && snapshot.profile_ids === profileIds &&
-        baseline.prefix_hash !== desired.prefixHash;
+        snapshot.rules_hash === rules && previousIds.every(id=>activeIds.has(id));
       const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
       const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
-      if (overlay) memories.unshift(...stable);
+      execution.profileDelivery={ids:profileIds,hash:desired.prefixHash};
       const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
       const epoch = conversation.compactionEpoch
         + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
@@ -1554,13 +1558,16 @@ export class ExecutionCoordinator {
         userInput, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       execution.inboxReplyIds = inbox?.deliveredReplyIds;
+      const delivered = resumed && this.database.sqlite.prepare(
+        "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
+      const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
+        ...composeInput, preferenceDelta, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
       execution.recall = memories;
-      execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
+      execution.recallChanged = preferenceDelta || JSON.stringify(memories) !== JSON.stringify(previousMemories);
       const text = resumed || forked || (baseline && !sameAccess) ? prompt.userInput
         : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || !baseline, inbox?.deliveredReplyIds,
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
@@ -2009,10 +2016,10 @@ export class ExecutionCoordinator {
       this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
-      const compact = status === "COMPLETED" && execution.contextFull;
+      // A full window is telemetry, not evidence that the native session is unusable.
       if (conversation.activeRunId === run.id) {
         this.database.upsertConversation({
-          ...conversation, activeRunId: null, compactionEpoch: conversation.compactionEpoch + Number(!!compact), updatedAt: now,
+          ...conversation, activeRunId: null, updatedAt: now,
         });
       }
       archiveCompletedThread(this.database, savedTask, append);
@@ -2028,13 +2035,19 @@ export class ExecutionCoordinator {
         }
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
-      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
+      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume &&
         (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
           (status === "CANCELLED" && !execution.preempted && execution.submitted === true && !execution.recallChanged));
       if (session) {
         const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
         this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
         if (keepSession && !agyModelFailure(run.providerId, error)) {
+          if (execution.profileDelivery && status==="COMPLETED") {
+            this.database.sqlite.prepare("INSERT OR REPLACE INTO delivered_profiles VALUES(?,?,?)")
+              .run(run.conversationId,session.id,execution.profileDelivery.hash);
+            this.database.sqlite.prepare("UPDATE prompt_snapshots SET profile_ids=? WHERE conversation=?")
+              .run(execution.profileDelivery.ids,run.conversationId);
+          }
           this.database.sqlite.prepare(`
             UPDATE cognition_prompt_baselines SET session_id = ?, recall = ?
             WHERE conversation_id = ? AND epoch = ?

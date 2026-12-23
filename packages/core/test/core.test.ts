@@ -486,10 +486,14 @@ describe("ConversationService", () => {
     );
 
     memories.updateMemory(access, publicMemory.id, 1, {content:"Use a short numbered list."});
+    memories.createMemory(access,{scope:"user.public",ownerId:"user",type:"profile",title:"Layout",content:"Keep tables narrow."});
     const refreshed = await submit("Refresh preferences");
     expect(refreshed.id).toBe(replacement.id);
     expect(refreshed.lastPromptHash).toBe(replacement.lastPromptHash);
-    expect(update().memories).toContainEqual(expect.objectContaining({id:publicMemory.id,content:"Use a short numbered list."}));
+    expect(update().user_preferences).toContain("Use a short numbered list.");
+    expect(update().user_preferences).toContain("Keep tables narrow.");
+    expect(update().removed_memories).toBeUndefined();
+    expect(update().memories).toBeUndefined();
     await submit("Continue with preferences");
     expect(prompt.mock.lastCall![1].text).toBe("Continue with preferences");
     await writeFile(rulesPath, "Use a new rule in the next epoch.\n");
