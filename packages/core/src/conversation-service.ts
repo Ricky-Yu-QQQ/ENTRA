@@ -517,6 +517,9 @@ export class ExecutionCoordinator {
       CREATE TABLE IF NOT EXISTS message_notifications(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
+      CREATE TABLE IF NOT EXISTS notification_attempts(
+        message_id TEXT NOT NULL REFERENCES message_notifications(message_id) ON DELETE CASCADE,
+        device TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(message_id,device));
       CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         epoch INTEGER NOT NULL,

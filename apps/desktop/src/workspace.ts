@@ -30,7 +30,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
-import { read, save, t } from "./preferences";
+import { notificationMode, quietNight, read, save, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
 import { createRunnerUpdates } from "./runner-updates";
 import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
@@ -62,7 +62,7 @@ const noChats: readonly Conversation[] = [];
 const emptyHistory: ChatHistory = { messages: [] };
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
 type ChatIndex = {
-  notifications?:Record<string,{messageId:string;seq:number;read:boolean}>;
+  notifications?:Record<string,{messageId:string;seq:number;read:boolean;version:number}>;
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
@@ -356,11 +356,48 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     });
   }
   let notifications: NonNullable<ChatIndex["notifications"]> = {};
+  const alerts = new Map<string, Notification>();
+  const tried = new Map<string,string>();
+  const client = read("notificationClient") ?? requestId();
+  save("notificationClient",client);
+  function syncAlerts() {
+    for (const [thread,alert] of alerts) {
+      if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
+        alert.close();
+        alerts.delete(thread);
+      }
+    }
+    for (const [thread,item] of Object.entries(notifications)) {
+      const mode=notificationMode();
+      if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
+      tried.set(thread,item.messageId);
+      const path="conversations/"+encodeURIComponent(thread)+"/notifications/delivery";
+      const foreground=()=>document.hasFocus() && id()===thread;
+      const input={messageId:item.messageId,version:item.version,client,mode,foreground:foreground(),
+        zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...(quietNight()?{start:1320,end:480}:{})};
+      void api<{decision:string}>(path,"POST",input).then(async ({decision})=>{
+        if (decision!=="deliver") return;
+        const current=()=>!disposed && notifications[thread]?.messageId===item.messageId && !notifications[thread].read;
+        let result="suppressed";
+        if (current() && !foreground() && notificationMode()!=="quiet") {
+          if (typeof Notification==="undefined") result="unsupported";
+          else if (Notification.permission!=="granted") result="denied";
+          else try {
+            alerts.get(thread)?.close();
+            const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:thread});
+            alerts.set(thread,alert);
+            alert.onclick=()=>{if(current()){window.focus();select(thread);}alert.close();};
+            result="shown";
+          } catch {result="failed";}
+        }
+        await api(path,"POST",{...input,result});
+      }).catch(()=>{if(tried.get(thread)===item.messageId) tried.delete(thread);});
+    }
+  }
   const reading = new Set<string>();
   function markRead(conversationId: string, seq: number) {
     const notification = notifications[conversationId];
-    if (notification && !notification.read && notification.seq <= seq && !reading.has(notification.messageId) &&
-        !parseWorkspaceItemId(conversationId)) {
+    if (notification && !notification.read && notification.seq <= seq && !reading.has(notification.messageId)) {
       const {messageId}=notification;
       reading.add(messageId);
       void api(`conversations/${encodeURIComponent(conversationId)}/notifications/read`,"POST",{messageId})
@@ -855,7 +892,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       setReadReplies(replies);
       save(replyMarksKey, JSON.stringify(replies));
     }
-    notifications = indexes[0].notifications ?? {};
+    notifications = Object.assign({}, ...indexes.map(index=>index.notifications ?? {}));
+    syncAlerts();
     for (const [id,item] of Object.entries(notifications)) if (item.read) markRead(id,item.seq);
     setReplySeqs(replies);
   }
@@ -1361,6 +1399,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   onMount(() => window.addEventListener("storage", syncReadReplies));
   onCleanup(() => {
     disposed = true;
+    for(const alert of alerts.values()) alert.close();
     clearTimeout(executionRefresh);
     stopRepair();
     if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);

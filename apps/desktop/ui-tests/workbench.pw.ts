@@ -682,6 +682,10 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
   }
   await expect(reply).toHaveCSS("font-size", "15px");
   await openSettings(page);
+  await settings(page).getByRole("combobox", { name: "系统通知" }).click();
+  await page.getByRole("listbox", { name: "系统通知" }).getByRole("option", { name: "标准", exact: true }).click();
+  await settings(page).getByRole("checkbox", {name:/夜间免打扰/}).check();
+  await screenshot(page,info,"notification-settings");
   await settings(page).getByRole("combobox", { name: "聊天字号" }).click();
   await page.getByRole("listbox", { name: "聊天字号" }).getByRole("option", { name: "大", exact: true }).click();
   await page.keyboard.press("Escape");

@@ -274,7 +274,73 @@ internal class Workbench(
     private var previews by mutableStateOf(JSONObject())
     private var groupPreviews by mutableStateOf(JSONObject())
     private var replies by mutableStateOf(JSONObject())
+    var foreground = false
+    var alertMode by mutableStateOf(local.getString("alerts.mode", null) ?: "quiet")
+        private set
+    var alertNight by mutableStateOf(local.getBoolean("alerts.night", false))
+        private set
+    private val alertClient = local.getString("alerts.client", null) ?: UUID.randomUUID().toString().also { id ->
+        local.edit { putString("alerts.client", id) }
+    }
+    private var pendingAlert: String? = null
+    private val attempts = mutableMapOf<String, String>()
     private var notifications = JSONObject()
+
+    fun chooseAlerts(mode: String) {
+        alertMode = mode
+        local.edit { putString("alerts.mode", mode) }
+        chatWorkbenches.forEach { it.refresh() }
+    }
+
+    fun chooseAlertNight(enabled: Boolean) {
+        alertNight = enabled
+        local.edit { putBoolean("alerts.night", enabled) }
+    }
+
+    private fun token(id: String) = UUID.nameUUIDFromBytes("$alertClient:$peerId:$id".toByteArray()).toString()
+
+    fun followAlert(value: String) {
+        if (value.length != 36) return
+        pendingAlert = value
+        chatWorkbenches.forEach { it.refresh() }
+    }
+
+    private fun deliverAlert(thread: String, item: JSONObject) {
+        val root = rootWorkbench
+        val source = connection ?: return
+        val id = item.string("messageId") ?: return
+        val tag = token(thread)
+        if (item.optBoolean("read") || root.alertMode == "quiet") {
+            app.getSystemService(android.app.NotificationManager::class.java).cancel(tag, 1)
+            return
+        }
+        if (root.pendingAlert == token(id) && threads.any { it.id == thread && !it.archived }) {
+            root.pendingAlert = null
+            openResult(thread, id)
+            return
+        }
+        if (!shouldAttemptNotification(item, attempts[thread])) return
+        attempts[thread] = id
+        fun visible() = root.foreground && root.selectedWorkbench === this && activeChat?.id == thread
+        val path = "api/conversations/$thread/notifications/delivery"
+        val request = JSONObject().put("messageId", id).put("version", item.optInt("version"))
+            .put("client", alertClient).put("mode", root.alertMode).put("foreground", visible())
+            .put("zone", java.util.TimeZone.getDefault().id)
+        if (root.alertNight) request.put("start", 1320).put("end", 480)
+        scope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) { source.call(path, request) }
+                if (response.optString("decision") != "deliver" || source !== connection) return@launch
+                val current = notifications.optJSONObject(thread)
+                val result = if (visible() || root.alertMode == "quiet" || current?.string("messageId") != id ||
+                    current.optBoolean("read")) "suppressed" else try {
+                    postSystemAlert(app, tag, token(id))
+                } catch (_: SecurityException) { "denied" }
+                withContext(Dispatchers.IO) { source.call(path, request.put("result", result)) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (attempts[thread] == id) attempts.remove(thread) }
+        }
+    }
     var lastOpenedChat by mutableStateOf<ChatKey?>(null)
         private set
 
@@ -668,6 +734,7 @@ internal class Workbench(
         previews = JSONObject()
         groupPreviews = JSONObject()
         replies = JSONObject()
+        attempts.clear()
         notifications = JSONObject()
         if (parent == null) {
             usageJob?.cancel()
@@ -1053,6 +1120,7 @@ internal class Workbench(
         notifications = chats.optJSONObject("notifications") ?: JSONObject()
         notifications.keys().forEach { id ->
             val item = notifications.optJSONObject(id) ?: return@forEach
+            if (!cached) deliverAlert(id, item)
             val key = key(ChatKey(id, group = false), "read")
             if (item.optBoolean("read") && item.optLong("seq") > (read[key] ?: local.getLong(key, 0L))) {
                 read[key] = item.optLong("seq")
@@ -1414,7 +1482,7 @@ internal class Workbench(
                 val updated = parseTranscript(result, chat.group, merged, next)
                 transcripts[chat] = updated
                 val notification = notifications.optJSONObject(chat.id)
-                if (!earlier && !chat.group && activeChat == chat && notification != null && !notification.optBoolean("read")
+                if (rootWorkbench.foreground && !earlier && !chat.group && activeChat == chat && notification != null && !notification.optBoolean("read")
                     && updated.messages.any { it.id == notification.optString("messageId") }) {
                     val messageId = notification.optString("messageId")
                     scope.launch {

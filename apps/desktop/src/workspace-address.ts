@@ -26,7 +26,7 @@ const referenceFields = new Set([
   "targetRunId", "messageId", "editableMessageId", "focusMessageId",
 ]);
 const referenceLists = new Set(["memberIds", "targetAgentIds", "waitingConversationIds", "artifactIds", "taskIds", "routineIds"]);
-const idMaps = new Set(["previews", "replySeqs", "replyParts", "replyPositions", "traceRefs", "promptFailures"]);
+const idMaps = new Set(["notifications", "previews", "replySeqs", "replyParts", "replyPositions", "traceRefs", "promptFailures"]);
 const opaqueFields = new Set([
   "a2uiSurfaces", "surface", "args", "output", "parameters", "interaction", "availableDecisions", "traceSteps", "avatarDesign",
 ]);
@@ -65,7 +65,7 @@ export function addressWorkspaceData<T>(hostId: string, value: T): T {
     if (Array.isArray(value)) return value.map((item) => visit(item, parent));
     if (!value || typeof value !== "object") return value;
     const fields = value as Record<string, unknown>;
-    if (parent && idMaps.has(parent)) return Object.fromEntries(Object.entries(fields).map(([id, item]) => [qualify(id), item]));
+    if (parent && idMaps.has(parent)) return Object.fromEntries(Object.entries(fields).map(([id, item]) => [qualify(id), parent === "notifications" ? visit(item) : item]));
     const recordId = "agentId" in fields || "authorAgentId" in fields || "conversationId" in fields || "mimeType" in fields || "spaceId" in fields ||
       "workspacePath" in fields || "leadAgentId" in fields || "taskId" in fields || "runId" in fields ||
       "seq" in fields && ("type" in fields || "role" in fields) ||

@@ -53,6 +53,13 @@ import okhttp3.HttpUrl
 class UpdateFileProvider : FileProvider()
 
 class NativeActivity : ComponentActivity() {
+    private var alertToken by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        alertToken = intent.getStringExtra(notificationExtra)
+    }
+
     private var resumed by mutableStateOf(false)
     private var launching by mutableStateOf(false)
 
@@ -75,6 +82,7 @@ class NativeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) alertToken = intent.getStringExtra(notificationExtra)
         val diagnostics = (application as EntraApplication).startupDiagnostics
         if (diagnostics.failure.value == null) {
             try {
@@ -114,7 +122,14 @@ class NativeActivity : ComponentActivity() {
             LaunchedEffect(login, resumed) {
                 if (resumed && login != null) model.browserOpened(login, openLogin(login))
             }
-            LaunchedEffect(resumed) { if (resumed) updates.check() }
+            LaunchedEffect(resumed, alertToken) {
+                model.foreground = resumed
+                if (resumed) {
+                    updates.check()
+                    alertToken?.let { model.followAlert(it); alertToken = null }
+                    model.selectedWorkbench.activeChat?.let { model.selectedWorkbench.load(it) }
+                }
+            }
             LaunchedEffect(resumed, updates.installRequest, model.unlinking) {
                 if (!resumed || model.unlinking || model.credentials == null) return@LaunchedEffect
                 val apk = updates.claimInstall() ?: return@LaunchedEffect

@@ -34,6 +34,7 @@ const cursor = z.object({
 }).strict();
 
 const getRoutes = [
+  /^conversations\/[\w.-]+\/notifications$/u,
   /^(?:execution|runtime)\/capabilities$/u,
   /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
@@ -51,6 +52,7 @@ const getRoutes = [
   /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
+  /^conversations\/[\w.-]+\/notifications\/(?:read|delivery)$/u,
   /^message-files$/u,
   /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
   /^channels\/[\w.-]+\/(?:messages|retry|stop)$/u,

@@ -1,3 +1,4 @@
+import {deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
@@ -1403,6 +1404,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         FROM message_notifications n JOIN messages m ON m.id=n.message_id
         WHERE m.conversation_id=? AND n.read_at IS NULL ORDER BY m.seq DESC LIMIT 100`).all(id);
       return {items};
+    });
+    routes.post("/api/conversations/:id/notifications/delivery", request=>{
+      const {id}=parseBody(idParams,request.params);
+      if(privacy.hidden(id))throw new ServiceError(404,"Conversation unavailable");
+      const actor=request.authPrincipal?.kind==="device"?request.authPrincipal.deviceId:"user";
+      return deliveryDecision(database!.sqlite,id,actor,parseBody(deliveryInput,request.body));
     });
     routes.post("/api/conversations/:id/notifications/read", request => {
       const { id } = z.object({id:z.string().min(1)}).parse(request.params);

@@ -1,4 +1,5 @@
 import { For, Index, Show, createResource, createSignal, onMount } from "solid-js";
+import { notificationMode, setNotificationMode, quietNight, setQuietNight } from "./preferences";
 import { Select } from "./select";
 import {
   ArrowLeft,
@@ -412,6 +413,20 @@ export function Settings() {
             options={[{ value: "steer", label: t("追加到当前回复", "Steer current reply") },
               { value: "queue", label: t("排队等待", "Queue for later") }]} />
         </div>
+      </div>
+      <h3>{t("系统通知", "System notifications")}</h3>
+      <div class="settings-group">
+        <div class="setting">
+          <span><strong>{t("消息提醒", "Message alerts")}</strong>
+            <small>{t("标准仅提醒结果和需要关注的消息，积极还会提醒进度。", "Standard shows results and requests for attention. Active includes progress.")}</small>
+          </span>
+          <Select label={t("系统通知", "System notifications")} value={notificationMode()} change={setNotificationMode}
+            options={[{value:"quiet",label:t("安静","Quiet")},{value:"standard",label:t("标准","Standard")},{value:"active",label:t("积极","Active")}]} />
+        </div>
+        <label class="setting">
+          <strong>{t("夜间免打扰（22:00–08:00）","Quiet hours (22:00–08:00)")}</strong>
+          <input type="checkbox" checked={quietNight()} onChange={event=>setQuietNight(event.currentTarget.checked)} />
+        </label>
       </div>
       <h3>{t("显示与语言", "Display and language")}</h3>
       <div class="settings-group">
