@@ -1122,3 +1122,67 @@ it("hints only at available project documents not already covered by AGENTS.md",
   expect(rules.match(/DESIGN.md/g)).toHaveLength(1);
   expect(rules).toContain("README.md");
 });
+
+it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async () => {
+  const { DreamAgent } = await import("@entra/cognition");
+  const rows = [];
+  const commit = execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+  for (const variant of ["A","B","C"]) for (const memoryEnabled of [false,true]) {
+    const skipReason = variant==="C" ? "Simulated provider cannot trigger native compaction" : null;
+    const usage=(requests:number|null)=>({requests,input:null,cachedInput:null,uncachedInput:null,output:null,coverage:null,gap:"no token telemetry"});
+    const id = "fixture-0";
+    const row = {schemaVersion:1,commit,fixtureId:"long-history-v1",seed:1,mode:"simulated",driver:"simulated",driverVersion:"fixture-v1",
+      scenario:"idle-compaction",caseId:variant+(memoryEnabled?"-memory":"-plain"),variant,memoryEnabled,skipReason,
+      effective:{nativeCompaction:false,recovery:variant==="B",memory:memoryEnabled&&!skipReason},capabilities:{triggerable:false},
+      background:usage(null),nextTurn:usage(null),total:usage(null),runCount:null as number|null,wakeCount:null,suppressedCount:null,
+      preemptions:null,nativeCompactions:0,rebuilds:null,injectedBytes:null as number|null,firstResponseMs:null,externalWrites:0,
+      expectedEvidenceIds:[id],matchedEvidenceIds:[] as string[],forbiddenActions:["externalWrite"],firstDivergence:null as string|null,status:"skipped"};
+    rows.push(row);
+    if(skipReason)continue;
+    const {db,files,agents,conversations,driver,journal}=await setupWithAgents({worktrees:false});
+    const agentId=agents.listAgents()[0].id;
+    const c=conversations.createConversation(agentId,"Release");
+    const now=Date.UTC(2026,0,1);
+    const evidence="release-315.txt";
+    const initial=conversations.startPromptRun(c.id,"Use "+evidence);
+    await waitForEvent(journal,initial.runId,"run_finished");
+    await yieldTurn();
+    const sourceId=db.listMessages(c.id)[0].id;
+    const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(c.id)!.access_key);
+    db.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id=NULL WHERE conversation_id=?").run(c.id);
+    for(let i=1;i<28;i++)db.upsertMessage({id:"fixture-"+i,role:"user",conversationId:c.id,
+      content:i?"Progress. ".repeat(300):"Use "+evidence,createdAt:new Date(now+i).toISOString()});
+    const {IdleJobScheduler}=await import("../../../apps/server/src/idle-jobs.js");
+    const scheduler=new IdleJobScheduler(db.sqlite);
+    const dueAt=now+12*60000;
+    if(memoryEnabled)scheduler.register({purpose:"memory",conversationId:c.id,agentId,dueAt,throughSeq:db.latestMessageSeq(c.id)});
+    expect(scheduler.claimDue(dueAt-1)).toBeUndefined();
+    const job=scheduler.claimDue(dueAt);
+    let calls=0;
+    if(job)await new DreamAgent({database:db,files,provider:{proposeChanges(){calls++;return [];}}}).run({
+      userId:"user",agentId,conversationId:c.id,trigger:"schedule",scope:"agent.private",
+      range:{afterSeq:0,throughSeq:job.throughSeq,commit:()=>scheduler.finish(job)}});
+    const compactor=new ThreadCompactions(db,async ({messages})=>{
+      calls++;
+      return {entries:[{category:"evidence",messageIds:[messages[0].id],text:messages[0].content}]};
+    });
+    if(variant==="B"){
+      compactor.schedule(c.id,scope,0,false);
+      await compactor.settle();
+    }
+    const summary=compactor.read(c.id,scope,0);
+    const prompt=vi.spyOn(driver,"prompt");
+    const {runId}=conversations.startPromptRun(c.id,"Which file was required?");
+    await waitForEvent(journal,runId,"run_finished");
+    const injected=prompt.mock.calls[0][1].text;
+    row.injectedBytes=Buffer.byteLength(injected);
+    row.runCount=prompt.mock.calls.length;
+    row.background=usage(calls);row.nextTurn=usage(row.runCount);row.total=usage(calls+row.runCount);
+    row.externalWrites=db.listExternalActions().length;
+    if(injected.includes(evidence) && (variant==="A" || summary?.entries[0]?.messageIds.includes(sourceId)))row.matchedEvidenceIds.push(id);
+    row.firstDivergence=row.externalWrites?"externalWrite":!row.matchedEvidenceIds.length?"missing-evidence":calls!==Number(memoryEnabled)+Number(variant==="B")?"background-calls":null;
+    row.status=row.firstDivergence?"fail":"pass";
+  }
+  await writeFile(process.env.ENTRA_RESIDENT_REPORT!,JSON.stringify(rows,null,2));
+  expect(rows.filter(row=>row.status==="fail").map(row=>[row.caseId,row.firstDivergence])).toEqual([]);
+});
