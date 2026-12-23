@@ -107,6 +107,13 @@ internal data class LiveReply(
     }
 }
 
+internal fun needsNotificationRefresh(data: JSONObject, latest: JSONObject?): Boolean {
+    val receipt = data.optJSONObject("notification") ?: return false
+    val id = receipt.optString("messageId")
+    return latest != null && id.isNotEmpty() && id == latest.optString("messageId") &&
+        receipt.optLong("version") > latest.optLong("version")
+}
+
 internal class WorkbenchViewModel(app: Application) : AndroidViewModel(app) {
     val workbench = Workbench(app, viewModelScope)
 
@@ -982,7 +989,8 @@ internal class Workbench(
                 }
                 refresh()
             }
-            "message_added", "thread_updated", "workspace_updated" -> refresh()
+            "message_added", "thread_updated" -> refresh()
+            "workspace_updated" -> if (conversation != null && needsNotificationRefresh(data, notifications.optJSONObject(conversation))) refresh()
             "routine_updated", "outcome_updated", "skill_updated", "device_updated" -> resourceRevision++
             "android_update_published" -> updates.publication(data.text("applicationId"), data.optLong("versionCode"))
         }
