@@ -141,3 +141,15 @@ it("continues cleanup when one ingress service fails during shutdown", async () 
   await retry.ready();
   await retry.close();
 });
+
+it("cancels both startup subprocess probes with the daemon lifecycle",async()=>{
+ const {TailscaleService}=await import("@entra/core");
+ const {DockerSandboxExecutor}=await import("@entra/providers");
+ const docker=vi.spyOn(DockerSandboxExecutor.prototype,"reconcileContainers").mockResolvedValue(undefined);
+ const tail=vi.spyOn(TailscaleService.prototype,"getStatus");
+ const app=createEntraServer({dataDir:directory(),simulatedProviders:true});
+ try {await app.ready()} finally {await app.close()}
+ expect(docker.mock.calls[0][0]).toBeInstanceOf(AbortSignal);
+ expect(tail.mock.calls[0][1]).toBe(docker.mock.calls[0][0]);
+ expect(tail.mock.calls[0][1]?.aborted).toBe(true);
+});

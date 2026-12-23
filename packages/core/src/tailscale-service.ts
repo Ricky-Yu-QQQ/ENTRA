@@ -16,7 +16,7 @@ interface CliOutput {
 
 export interface TailscaleServiceOptions {
   platform?: NodeJS.Platform;
-  exec?: (file: string, args: string[]) => Promise<CliOutput>;
+  exec?: (file: string, args: string[], signal?:AbortSignal) => Promise<CliOutput>;
 }
 
 export interface TailscaleStatus {
@@ -134,7 +134,7 @@ export class TailscaleService {
   constructor(options: TailscaleServiceOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.commands = this.platform === "darwin" ? [macCli, "tailscale"] : ["tailscale", macCli];
-    this.run = options.exec ?? ((file, args) => exec(file, args, {
+    this.run = options.exec ?? ((file, args, signal) => exec(file, args, { signal,
       env: this.cliEnv(), timeout: cliTimeout, maxBuffer: maxOutput,
     }));
     this.injectedExec = options.exec;
@@ -151,7 +151,7 @@ export class TailscaleService {
     }
   }
 
-  async getStatus(port: number): Promise<TailscaleStatus> {
+  async getStatus(port: number, signal?:AbortSignal): Promise<TailscaleStatus> {
     const args = tcpServeArgs(port);
     const status: TailscaleStatus = {
       installed: true, running: false, tailnetIp: null, magicDns: null, serveTcpActive: null,
@@ -161,7 +161,7 @@ export class TailscaleService {
     let cli = this.commands[0];
     try {
       node = await this.withCli(async (file) => {
-        const { stdout } = await this.run(file, ["status", "--json"]);
+        const { stdout } = await this.run(file, ["status", "--json"],signal);
         cli = file;
         status.commandHint = [file, ...args].join(" ");
         return JSON.parse(stdout);
@@ -170,6 +170,7 @@ export class TailscaleService {
       status.installed = !isMissingCli(error);
       return status;
     }
+    signal?.throwIfAborted();
     if (node?.BackendState !== "Running") return status;
 
     status.running = true;
@@ -183,7 +184,7 @@ export class TailscaleService {
     // The automatic endpoint and its forward must belong to the same Tailscale node.
     status.serveTcpActive = await this.checkServe(cli, (config) =>
       tcpForwards(config).some(({ listenPort, target, raw }) =>
-        listenPort === String(port) && target === `127.0.0.1:${port}` && raw)) ?? null;
+        listenPort === String(port) && target === `127.0.0.1:${port}` && raw),signal) ?? null;
     return status;
   }
 
@@ -233,9 +234,9 @@ export class TailscaleService {
     }
   }
 
-  private async checkServe(file: string, matches: (config: unknown) => boolean): Promise<boolean | null | undefined> {
+  private async checkServe(file: string, matches: (config: unknown) => boolean,signal?:AbortSignal): Promise<boolean | null | undefined> {
     try {
-      const { stdout } = await this.run(file, ["serve", "status", "--json"]);
+      const { stdout } = await this.run(file, ["serve", "status", "--json"],signal);
       const config: unknown = JSON.parse(stdout);
       return config !== null && matches(config);
     } catch (error) {

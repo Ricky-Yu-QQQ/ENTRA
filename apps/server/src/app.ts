@@ -362,8 +362,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     const address = app.server.address();
     return address && typeof address === "object" ? address.port : options.port || 3192;
   };
-  const refreshTailscale = async () => {
-    const status = await tailscale.getStatus(getPort());
+  const refreshTailscale = async (probeSignal?:AbortSignal) => {
+    const status = await tailscale.getStatus(getPort(),probeSignal);
+    probeSignal?.throwIfAborted();
     auth.updateTailnetHosts(status.tailnetIp, status.magicDns);
     return status;
   };
@@ -612,15 +613,16 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const dockerCommands = new Set(["docker", ...acpProviders.flatMap(({ docker }) =>
         docker?.dockerCommand ? [docker.dockerCommand] : [])]);
       const reconcile = Promise.all([...dockerCommands].map((dockerCommand) =>
-        new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
-          app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
+        new DockerSandboxExecutor({ dockerCommand }).reconcileContainers(signal).catch((error: unknown) =>
+          !signal.aborted && app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       const started = performance.now();
       await Promise.race([cancelled, Promise.all([agents.initialize((profile) => {
         if (signal.aborted) return;
         app.log.info({ runnerId: profile.id, phase: "background", status: profile.status,
           diagnostic: profile.diagnostic, elapsedMs: Math.round(performance.now() - started) }, "Runner startup check completed");
         publishResource("workspace_updated", {});
-      }), refreshTailscale(), reconcile])]);
+      }), refreshTailscale(signal), reconcile])]);
+      signal.throwIfAborted();
       phase("activation");
       for (const { id, diagnostic } of agents.listProviders()) {
         if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
