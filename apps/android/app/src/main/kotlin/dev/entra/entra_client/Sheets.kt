@@ -94,6 +94,14 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
         data?.objects("externalActions")?.forEach { action ->
             val receipt = if (action.text("phase") == "rejected") "服务方已拒绝" else if (action.text("phase") == "confirmed") "已确认" else "结果未知，待核实。请在服务端核对，勿重复操作。"
             Text("${action.text("kind")} · $receipt", style = MaterialTheme.typography.bodySmall)
+            action.string("lastCheckedAt")?.let { Text("核实时间 $it", style = MaterialTheme.typography.bodySmall) }
+            if (action.text("phase") == "unknown" && action.optBoolean("canCheck")) {
+                TextButton(enabled = !inFlight, onClick = {
+                    inFlight = true
+                    val payload = JSONObject().put("actionId", action.getString("actionId")).put("version", action.getInt("version"))
+                    model.mutate("api/tasks/$id/check-action", payload, done = { inFlight = false; detail.retry() })
+                }) { Text("只读核实") }
+            }
         }
         data?.optJSONObject("usage")?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->
             val rate = if (usage.isNull("cacheRate")) "—" else "%.1f%%".format(usage.optDouble("cacheRate") * 100)

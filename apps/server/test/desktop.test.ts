@@ -1926,6 +1926,10 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect(await call("gmail_send",{...independent,body:"changed"})).toMatchObject({isError:true});
     expect(await call("gmail_send",{...direct,requestId:randomUUID()})).toMatchObject({sent:true});
     expect(requests.filter(r=>r.path.endsWith("messages/send"))).toHaveLength(4);
+    const ids = requests.filter(r=>r.path.endsWith("messages/send")).map(r=>
+      Buffer.from(JSON.parse(String(r.body)).raw,"base64url").toString().split("\r\n")[0]);
+    expect(new Set(ids).size).toBe(4);
+    for(const id of ids) expect(id).toMatch(/^Message-ID: <[a-f0-9]{64}@entra\.invalid>$/u);
     const autoIssue = { ...target, action: "create", title: "Automatic issue" };
     expect(await call("github_write_issue", { ...autoIssue, repository: "team/reference" })).toMatchObject({ isError: true });
     expect(await call("github_write_issue", autoIssue)).toMatchObject({ number: 2 });

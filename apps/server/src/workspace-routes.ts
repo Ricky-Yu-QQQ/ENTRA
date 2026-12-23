@@ -57,7 +57,7 @@ const postRoutes = [
   /^agents\/workspace-create$/u,
   /^conversations(?:\/[\w.-]+\/(?:prompt|resolve-steer|withdraw-queued|steer-queued|cancel|side-threads|a2ui-action))?$/u,
   /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
-  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry|updates))?$/u,
+  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry|updates|check-action))?$/u,
   /^(?:outcomes|routines(?:\/[\w.-]+\/trigger)?)$/u,
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,

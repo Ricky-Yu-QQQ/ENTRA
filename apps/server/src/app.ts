@@ -1,5 +1,5 @@
 import { NativeMemory } from "./runtime-dream-provider.js";
-import { actionSummary } from "./external-write.js";
+import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
 import { taskLedger } from "@entra/core";
 import { privateWork } from "./private-work.js";
@@ -1595,6 +1595,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending && !privacy.hidden(t.id)) : [] };
       }
       return { tasks: tasks.listTasks({...filter,status:filter.status}, view).filter(t=>!privacy.hidden(t.id)) };
+    });
+    routes.post("/api/tasks/:id/check-action",async request=>{
+      const {id}=parseBody(idParams,request.params);
+      const {actionId,version}=parseBody(z.object({actionId:z.string().uuid(),version:z.number().int().positive()}).strict(),request.body);
+      const action=database!.getExternalAction(actionId);
+      if (!action?.taskId || privacy.hidden(action.taskId) || !tasks.taskExecutions(id).some(item=>item.id===action.taskId))
+        throw new ServiceError(404,"Action unavailable");
+      return checkExternalAction(database!,connectors!,action.id,version);
     });
     routes.get("/api/tasks/:id", (request) => {
       const { id } = parseBody(idParams, request.params);

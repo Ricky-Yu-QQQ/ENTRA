@@ -118,6 +118,15 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       if (!delivery.localOnly) await context.workspace?.verifyOrigin(context.run);
       beforeWrite?.();
       if (call.signal.aborted || !authorized()) throw new ServiceError(409, "Connector access changed.");
+      const merge = call.tool === "github_write_pull_request" && delivery.path.match(/\/pulls\/(\d+)\/merge$/u);
+      const sha = (delivery.body as {sha?:string}|undefined)?.sha;
+      const source = {agent:agentId,account:call.id};
+      const check = call.tool==="gmail_send" ? {...source,type:"gmail" as const} :
+        merge && call.repository && sha ? {...source,type:"merge" as const,repository:call.repository,number:Number(merge[1]),sha} : undefined;
+      if (database && check?.type==="gmail") {
+        const raw = Buffer.from((delivery.body as {raw:string}).raw,"base64url");
+        delivery.body={raw:Buffer.concat([Buffer.from("Message-ID: <"+operationId+"@entra.invalid>\r\n"),raw]).toString("base64url")};
+      }
       const send = async () => {
       const value = delivery.execute ? await delivery.execute(authorized) : await service.request(agentId, call.id, call.kind, true, call.repository,
         delivery.path, delivery.body, call.signal, authorized, delivery.method);
@@ -130,7 +139,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       if (delivery.localOnly || !database) return send();
       const taskId = context.run.taskId;
       const requestId = operationId;
-      return externalWrite(database, {kind:call.tool,requestId,digest:key,taskId}, send);
+      return externalWrite(database, {kind:call.tool,requestId,digest:key,taskId,check}, send);
     });
     attempts.set(attemptKey, action);
     if (delivery.localOnly) {

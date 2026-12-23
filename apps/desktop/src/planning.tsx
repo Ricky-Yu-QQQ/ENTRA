@@ -283,6 +283,17 @@ export function AgentTasks(p: AgentSectionProps) {
                     <p class="detail-meta" title={action.actionId}>
                       {action.kind} · {action.phase === "rejected" ? t("服务方已拒绝", "Rejected by provider") : action.phase === "confirmed" ? t("已确认", "Confirmed") :
                         t("结果未知，待核实。请在服务端核对，勿重复操作。", "Unconfirmed. Check the provider before repeating the action.")}
+                      <Show when={action.lastCheckedAt}>
+                        {" · "}{t("核实时间", "Checked")} {new Date(action.lastCheckedAt!).toLocaleString()}
+                      </Show>
+                      <Show when={action.phase === "unknown" && action.canCheck}>
+                        {" "}<button disabled={disabled()} onClick={() => p.act(async () => {
+                          try {
+                            await api("tasks/" + encodeURIComponent(task().id) + "/check-action", "POST",
+                              {actionId: action.actionId, version: action.version});
+                          } finally { p.w.changed(); }
+                        })}>{t("只读核实", "Check status")}</button>
+                      </Show>
                     </p>
                   )}</For>
                   <Show when={current()?.usage}>{usage => (

@@ -585,7 +585,7 @@ test("keeps Bot planning records usable after missing or failed detail requests"
   await page.route(taskPath,async route=>{
     const response=await route.fetch();
     await route.fulfill({response,json:{...await response.json(),externalActions:[
-      {actionId:"one",kind:"gmail_send",phase:"unknown",version:1,canRetry:false,lastCheckedAt:null},
+      {actionId:"one",canCheck:true,kind:"gmail_send",phase:"unknown",version:1,canRetry:false,lastCheckedAt:null},
       {actionId:"two",kind:"github_write_issue",phase:"confirmed",version:2,canRetry:false,lastCheckedAt:null},
     ],usage:{partial:true,inputTokens:100,outputTokens:42,cacheRate:0.5,coveredInput:80,
       runs:[{id:"run",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,role:"execute",input:100,output:42,cachedInput:40}]}}});
@@ -598,6 +598,16 @@ test("keeps Bot planning records usable after missing or failed detail requests"
   await panel.locator("summary").filter({hasText:"本机用量"}).click();
   await expect(panel).toContainText("缓存命中率 50.0%");
   await expect(panel).toContainText("100 / 40 / 42");
+  const checks: unknown[]=[];
+  await page.route(taskPath+"/check-action",route=>{
+    checks.push(route.request().postDataJSON());
+    return route.fulfill({json:{actionId:"one",kind:"gmail_send",phase:"confirmed",version:2,canRetry:false,lastCheckedAt:new Date().toISOString()}});
+  });
+  await expect(action("只读核实")).toHaveCount(1);
+  await page.screenshot({path:"build/check-action.png"});
+  await action("只读核实").click();
+  await expect.poll(()=>checks).toEqual([{actionId:"one",version:1}]);
+  await expect(action("只读核实")).toHaveCount(0);
   await action("返回列表").click();
   await action("返回助手资料").click();
   await action("自动化").click();
