@@ -51,12 +51,14 @@ const peerSample = z.object({
     cacheHitUnavailable:z.boolean().optional(),usagePartial:z.boolean().optional(),
   }).nullable(),
 });
+const answerRef = z.object({hash:z.string().regex(/^[a-f0-9]{64}$/), size:z.number().int().positive().max(4194304)});
+const answerChunk = 16384;
 const snapshot = z.object({
   usage:z.array(peerSample).max(128).optional(),
   taskId: WorkspaceItemIdSchema, conversationId: WorkspaceItemIdSchema.nullish(),
   resultConversationId: WorkspaceItemIdSchema.nullish(), resultMessageId: WorkspaceItemIdSchema.optional(),
   manualReply:z.boolean().optional(), status: TaskStatusSchema, attemptCount: z.number().int().nonnegative(), maxAttempts: z.number().int().positive(),
-  errorMessage: z.string().nullish(), content: z.string().max(16000).optional(), artifacts: z.array(ArtifactRefSchema).max(16),
+  errorMessage: z.string().nullish(), answer: answerRef.optional(), content: z.string().max(16000).optional(), artifacts: z.array(ArtifactRefSchema).max(16),
   approvals: z.array(WorkspaceApprovalSchema).max(32),
 });
 type Dispatch = z.infer<typeof dispatchBody>;
@@ -923,6 +925,16 @@ export class WorkspaceDelegations {
     if (originHostId === this.hosts.id) throw new ServiceError(403, "Cross-host origin required");
     switch (call.action) {
       case "result_file": {
+        const page = taskRead.extend({answer:answerRef,offset:z.number().int().nonnegative()}).safeParse(call.data);
+        if(page.success){
+          const {id,answer,offset}=page.data;
+          const task=this.incomingTask(originHostId,id);
+          const current=this.state(task).answer;
+          if(!current || current.hash!==answer.hash || current.size!==answer.size || offset>=current.size)
+            throw new ServiceError(403,"Result unavailable");
+          const bytes=Buffer.from(this.assistants.taskOutcome(task).content);
+          return {bytes:bytes.subarray(offset,offset+answerChunk).toString("base64")};
+        }
         const {id,file}=parse(taskRead.extend({file:WorkspaceItemIdSchema}),call.data);
         const state=this.state(this.incomingTask(originHostId,id));
         if(!state.artifacts.some(a=>a.id===file))throw new ServiceError(403,"Result file unavailable");
@@ -1109,6 +1121,8 @@ export class WorkspaceDelegations {
     const manualReply = manual || !!this.assistants.explicitReply(task.id);
     return {
       usage:manual?undefined:this.usageSamples(task),
+      answer:!manualReply && status==="COMPLETED" && !verification?.verification && content.length>16000
+        ? {hash:createHash("sha256").update(content).digest("hex"),size:Buffer.byteLength(content)} : undefined,
       taskId: task.id, conversationId: task.conversationId, status:verification?.verification==="unknown"?"WAITING_USER":status, attemptCount, maxAttempts, manualReply,
       resultConversationId: conversationId, resultMessageId: manual ? undefined : messageId,
       errorMessage, content: manualReply ? undefined : verification?.verification==="completed"?String(verification.evidence):content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
@@ -1248,6 +1262,24 @@ export class WorkspaceDelegations {
   private async localResult(entry:Outgoing,request:string,state:Snapshot):Promise<Snapshot>{
     const peer=entry.targetHostId;
     const workspace=this.requirePeer(peer);
+    if(state.answer){
+      const answer=answerRef.parse(state.answer);
+      const chunks:Buffer[]=[];
+      for(let offset=0;offset<answer.size;offset+=answerChunk){
+        const packet=z.object({bytes:z.string().max(21848)}).parse(
+          await this.hosts.call(peer,"result_file",{id:request,answer,offset}));
+        const directory=this.hosts.connectorDirectory();
+        if(directory.workspace!==workspace || !directory.peers.some(p=>p.id===peer))
+          throw new ServiceError(403,"Pairing revoked");
+        const bytes=Buffer.from(packet.bytes,"base64");
+        if(bytes.length!==Math.min(answer.size-offset,answerChunk))throw new ServiceError(409,"Incomplete answer");
+        chunks.push(bytes);
+      }
+      const content=Buffer.concat(chunks);
+      if(createHash("sha256").update(content).digest("hex")!==answer.hash)
+        throw new ServiceError(409,"Answer changed during transfer");
+      state={...state,content:content.toString("utf8")};
+    }
     const artifacts=[];
     for(const file of state.artifacts){
       const key=[workspace,peer,request,file.id];
