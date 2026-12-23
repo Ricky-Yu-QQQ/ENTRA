@@ -259,6 +259,8 @@ it("never drains an uncertain promotion until verified, including after restart"
 
 it.each(["main","side"])("preempts direct %s work without steer and consumes the correction once", async kind=>{
  const dir=await mkdtemp(join(tmpdir(),"entra-preempt-"));
+ const prompt=vi.spyOn(SimulatedProviderDriver.prototype,"prompt");
+ const cancel=vi.spyOn(SimulatedProviderDriver.prototype,"cancel");
  const app=createEntraServer({dataDir:dir,simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
  async function api(path:string,payload?:object) {
   const result=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
@@ -270,13 +272,15 @@ it.each(["main","side"])("preempts direct %s work without steer and consumes the
   const main=(await api("agents",{name:"Preemption",providerId:"simulated",greetingLanguage:"en"})).conversation;
   const chat=kind==="main"?main:(await api("conversations/"+main.id+"/side-threads",{title:"Side"})).conversation;
   const path="conversations/"+chat.id;
-  const active=await api(path+"/prompt",{content:"Request approval for inspection"});
+  const active=await api(path+"/prompt",{content:"Inspect this workspace"});
   const trace=()=>api("runs/"+active.runId+"/trace");
-  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("WAITING_APPROVAL"),{timeout:4000});
+  await vi.waitFor(()=>expect(prompt.mock.calls.some(([,input])=>input.runId===active.runId)).toBe(true));
+  expect((await trace()).run.status).toBe("RUNNING");
   const input={runId:randomUUID(),content:"Review first",allowFollowUp:true};
   const reserved=await api(path+"/prompt",input);
   await vi.waitFor(async()=>expect((await trace()).run.status).toBe("CANCELLED"));
   await vi.waitFor(async()=>expect((await api(path+"/messages")).messages.filter((m:{content:string})=>m.content===input.content)).toHaveLength(1),{timeout:4000});
   expect(await api(path+"/prompt",input)).toEqual(reserved);
- }finally{await app.close();await rm(dir,{recursive:true,force:true})}
+  expect(cancel).toHaveBeenCalled();
+ }finally{prompt.mockRestore();cancel.mockRestore();await app.close();await rm(dir,{recursive:true,force:true})}
 });
