@@ -164,7 +164,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
-          !process.env.EXPECT_DENIED && params.config.apps._default.default_tools_approval_mode === "writes" ? false : undefined);
+          undefined);
         threadId = params.threadId || "test-" + process.pid;
         reply(id, { thread: { id: threadId } });
         break;
@@ -929,25 +929,26 @@ describe("Codex app-server", () => {
   });
 
   it.each(["codex/0.179.0","codex/0.178.0","codex/0.171.0","codex/9.0.0","unknown"])(
-    "defaults to deferred steering when requested and resets it on resume (%s)", async userAgent => {
+    "uses immediate steering across resume (%s)", async userAgent => {
       const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });
-      expect(initial.supportsDeferredSteer).toBe(false);
-      const background = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: true,
+      expect(initial.supportsSteer).toBe(true);
+      const background = await driver.resume(initial.id, { workspacePath: workspace, 
         askRuntimeConnectors: true });
-      expect(background.supportsDeferredSteer).toBe(true);
-      const user = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: false, askRuntimeConnectors: false });
-      expect(user.supportsDeferredSteer).toBe(false);
+      expect(background).not.toHaveProperty("supportsDeferredSteer");
+      expect(background.supportsSteer).toBe(true);
+      const user = await driver.resume(initial.id, { workspacePath: workspace,  askRuntimeConnectors: false });
+      expect(user.supportsSteer).toBe(true);
     },
   );
 
-  it("can disable deferred Codex steering without disabling active steering", async()=>{
-    vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:deferred:0.178.0");
+  it("can disable Codex steering by version", async()=>{
+    vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:active:0.178.0");
     const options = await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.178.0",EXPECT_DENIED:"1"}});
     const driver = keep(new CodexAppServerDriver(options));
-    const session=await driver.createSession({workspacePath:workspace,deferSteer:true,askRuntimeConnectors:true});
-    expect(session).toMatchObject({supportsSteer:true,supportsDeferredSteer:false});
+    const session=await driver.createSession({workspacePath:workspace,askRuntimeConnectors:true});
+    expect(session).toMatchObject({supportsSteer:false});
   });
 
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
@@ -1109,7 +1110,7 @@ describe("Antigravity ACP handoff", () => {
   async function running(version = "1.6.1") {
     vi.stubEnv("PATH", root);
     const driver = keep(new AntigravityAcpDriver(await fakeOptions("acp", { providerEnv: { AGY_FIXTURE: version } })));
-    const session = await driver.createSession({ workspacePath: workspace, deferSteer: true });
+    const session = await driver.createSession({ workspacePath: workspace });
     const events = await track(driver, session.id);
     await driver.prompt(session.id, { runId: "original", text: "begin" });
     await events.next("tool_call");
@@ -1119,7 +1120,7 @@ describe("Antigravity ACP handoff", () => {
 
   it.each(["1.5.30", "1.5.32", "1.6.1", "9.0.0", "unknown"])("keeps one open tool and one reply across successive prompts on %s", async version => {
     const { events, append, session } = await running(version);
-    expect(session.supportsDeferredSteer).toBe(true);
+    expect(session.supportsSteer).toBe(true);
     await append("middle ");
     await vi.waitFor(() => expect(events.text("original")).toBe("first middle "));
     expect(events.terminals("original")).toHaveLength(0);

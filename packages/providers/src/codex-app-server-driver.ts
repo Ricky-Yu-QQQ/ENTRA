@@ -240,8 +240,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const instructions = [config.systemPrompt, config.projectInstructions,
       channelReply && "For a public channel reply in functions.exec, call tools.mcp__entra__send_to_user({content, kind:'final'}) directly when available. No tool list or history lookup is needed for a simple answer.",
     ].filter(Boolean).join("\n\n");
-    const supportsDeferredSteer = !!config.deferSteer &&
-      steerEnabled("codex-app-server", "deferred", this.versions.get(rpc));
     const mode = config.permissionMode;
     if (config.executionMcpApprovals && !(mode === "read-only" && config.disableRuntimeConnectors &&
       config.askRuntimeConnectors && config.mcpServers?.length === 1 && config.mcpServers[0].name === "entra" &&
@@ -273,7 +271,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
           default_tools_approval_mode: config.askRuntimeConnectors ? "writes" : "approve",
         } } }),
         features: { skip_host_skill_discovery: true, skill_search: false,
-          ...(supportsDeferredSteer && { instant_interrupt: false }),
           ...(config.disableRuntimeConnectors && { apps: false }) },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
@@ -297,7 +294,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       }
     }
     return {
-      externalId: id, supportsDeferredSteer, mcpServerNames: config.mcpServers?.map(({ name }) => name),
+      externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
       state: { total: externalId === undefined && !fork ? zeroUsage() : undefined },
     };
   }

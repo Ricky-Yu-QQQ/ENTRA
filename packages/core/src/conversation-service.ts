@@ -179,6 +179,8 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
+  backgroundInput?: boolean;
+  preempted?: boolean;
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -490,7 +492,7 @@ export class ExecutionCoordinator {
         const id = this.database.getConversation(threadId)?.activeRunId;
         const current = id && this.active.get(id);
         if (!current || current.run.taskId !== taskId || !current.channelDelivery || current.channelSteerDeclined ||
-            !current.handle?.supportsDeferredSteer || !current.provider.steer || !current.historyScope ||
+            !current.handle?.supportsSteer || !current.provider.steer || !current.historyScope ||
             !this.canUseRun(current, current.historyScope.key, true)) return;
         return current.provider.steer(current.handle.id, { runId: current.run.id, text }).catch(error => {
           // A refused input keeps its queue position. A later message or a late
@@ -777,9 +779,9 @@ export class ExecutionCoordinator {
     const mode = options.followUpMode;
     const kind = this.database.getThread(conversationId)?.kind;
     const workspace = kind === "side";
-    // Only a deferred background session may accept the first user input.
+    // Only a background session may accept the first user input.
     // Once accepted, this is a user turn and subsequent messages keep FIFO order.
-    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsDeferredSteer &&
+    const mainCanSteer = kind === "main" && mode !== "queue" && active?.backgroundInput && active.handle?.supportsSteer &&
       !active.acceptedMainInput && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
     const queueOnly = (kind === "main" && !mainCanSteer) ||
       (workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options))));
@@ -807,7 +809,15 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    if (queueOnly) return enqueue(attachments());
+    const preemptBackground = <T>(receipt: T) => {
+      if (active?.backgroundInput && !active.acceptedMainInput && mode !== "queue" && !active.formal?.final &&
+          !active.completion && !active.cancellation) {
+        active.preempted = true;
+        void this.cancelRun(active.run.id).catch(error => console.error("Could not preempt background execution", error));
+      }
+      return receipt;
+    };
+    if (queueOnly) return preemptBackground(enqueue(attachments()));
     if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
@@ -864,19 +874,17 @@ export class ExecutionCoordinator {
             });
             append(runEvent(active.run, "message_added", { message }, now));
           });
-          // A deferred steer can arrive halfway through a native item. Keep its
-          // remaining deltas on the original bubble, including buffered events.
           if (mainCanSteer) {
             active.acceptedMainInput = true;
             active.pendingDispatchInput = requestId;
-          } else if (!active.handle.supportsDeferredSteer) active.replyBoundary = requestId;
+          } else active.replyBoundary = requestId;
           return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
         }
       } finally {
         active.steerEvents = undefined;
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return this.journal.commit(append => {
+      return preemptBackground(this.journal.commit(append => {
         const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
           updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
         append(taskUpdatedEvent(saved));
@@ -887,9 +895,9 @@ export class ExecutionCoordinator {
         if (!this.database.getConversation(conversationId)?.activeRunId)
           this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
         return queueReceipt(saved);
-      });
+      }));
     }
-    return enqueue(attachments());
+    return preemptBackground(enqueue(attachments()));
   }
 
   private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
@@ -1342,15 +1350,12 @@ export class ExecutionCoordinator {
           `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
         }
       });
-      const deferSteer = (thread?.kind === "side" && provider.id === "antigravity-acp") ||
-        (thread?.kind === "channel" && !!execution.channelDelivery && execution.channelDelivery.depth >= 0) ||
-        (thread?.kind === "main" && !!(
+      execution.backgroundInput = (thread?.kind === "main" && !!(
           this.database.assistantReplyForTask(run.taskId) ||
           (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
           workspaceInbox?.request?.manual
         ));
       const config: SessionConfig = {
-        deferSteer,
         beforeNativeAction: () => {
           if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
           try {
@@ -1496,7 +1501,7 @@ export class ExecutionCoordinator {
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
-      if (execution.channelDelivery && !execution.channelSteerDeclined && sessionHandle.supportsDeferredSteer)
+      if (execution.channelDelivery && !execution.channelSteerDeclined && sessionHandle.supportsSteer)
         this.options.channels?.memberReady(run, execution.channelDelivery.channelId);
       this.options.assistantMessaging?.recordInput(run, execution.assistantRequest, inbox?.deliveredReplyIds);
     } catch (error) {
@@ -1956,7 +1961,7 @@ export class ExecutionCoordinator {
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
         (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
-          (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
+          (status === "CANCELLED" && !execution.preempted && execution.submitted === true && !execution.recallChanged));
       if (session) {
         const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
         this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
