@@ -417,6 +417,11 @@ test("sets and runs a remote workspace model through the owning daemon", async (
     await composer.fill("Report your workspace model.");
     await composer.press("Enter");
     await expect(tab.locator(".transcript")).toContainText("codex-deep:high");
+    const unavailable=await owner.context.request.post(relay,{data:{
+      ...patch(resource),body:{runtime:{...codex,modelName:"absent-from-owner"}}
+    }});
+    expect(unavailable.status()).toBe(400);
+    expect(await unavailable.text()).toContain("unavailable");
     const { conversations } = await (await peer.context.request.get(linux.url + "/api/conversations")).json();
     expect(conversations).toContainEqual(expect.objectContaining({ id: conversation.id, runtimeOverride: selection.runtime }));
     const local = await (await owner.context.request.get(mac.url + "/api/conversations")).json();

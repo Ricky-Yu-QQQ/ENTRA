@@ -12,5 +12,9 @@
 | 本机 | 调度业务任务 | 显式 grok-deep high | session/set_config_option 分别携带 model、reasoning_effort | 通过 |
 | 本机 | 第三种运行器 | 新建工作区使用 gemini-4-hydrogen | Antigravity session/set_config_option 命中该值 | 通过 |
 | 本机 | 模型缺失或不支持推理等级 | 保留原设置 | 更新接口返回 400 | 通过 |
-| 远端 | 委派、目标模型下线 | 未记录实际请求 | 需用远端运行器夹具补验 | 未验证 |
-| 本机 | 失败重试、旧库缺省、桌面设置控件 | 未逐项抓取最终请求 | 不能从重启测试推断 | 未验证 |
+| 本机 | 原生模型返回不可用后在原工作区重新提问 | codex-deep high，主聊是 medium | 失败原因记录于原任务，重试的 turn/start.effort 为 high | 通过 |
+| 桌面源主机 → 配对执行主机 | 切换、提问、重开 | 从 codex-fast 改为 codex-deep high，覆盖只存于执行端 | 运行器夹具返回 codex-deep:high，模型列表离线时重开仍展示已选项 | 通过 |
+| 桌面源主机 → 配对执行主机 | 选择目标机缺少的模型 | 原覆盖保持 codex-deep high | 目标机返回 400 和 unavailable，未发起新推理 | 通过 |
+| 本机 | 无工作区覆盖的旧记录 | runtimeOverride 为空，保留 Bot 身份 | 清空覆盖后发往 codex-deep medium。旧库升级另由历史套件核对 | 通过 |
+
+远端桌面入口为 `apps/desktop/ui-tests/workspace.pw.ts` 中的 `sets and runs a remote workspace model through the owning daemon`。同机启动两套独立守护进程并配对。委派入口由 `desktop.test.ts` 的 `lets a running Bot find and delegate` 另测，检查远端任务、回执和用量归属。该用例不证明三家真实服务在另一台物理主机上最终选用的模型。

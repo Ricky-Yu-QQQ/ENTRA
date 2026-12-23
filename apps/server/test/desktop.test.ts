@@ -358,6 +358,22 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const resumedInput = prompts.mock.calls.find(([, input]) => input.runId === resumed.id)?.[1].text;
     expect(resumedInput).toContain("Keep the independent ledger green.");
     expect(resumedInput).not.toContain("inherited ledger blue");
+    const retryWorkspace=await workspace("Failed then resumed");
+    await change(retryWorkspace.id,{...deep,reasoningEffort:"high"});
+    const failedId=await start(retryWorkspace.id,"Fixture failed reply: Model unavailable on this host");
+    await vi.waitFor(async()=>{
+      const {run}=await api("GET","runs/"+failedId+"/trace");
+      expect(run.status).toBe("FAILED");
+      const stored=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      try{expect(stored.getTask(run.taskId)?.errorMessage).toContain("Model unavailable");}finally{stored.close()}
+    },{timeout:4000});
+    const retryFrom=wire.mock.calls.length;
+    const retried=await finish(await start(retryWorkspace.id,"Retry the saved selection."));
+    expect(retried.providerId).toBe(providerId);
+    expect(wire.mock.calls.slice(retryFrom)).toContainEqual(["turn/start",expect.objectContaining({effort:"high"})]);
+    expect((await api("GET","conversations")).conversations).toContainEqual(expect.objectContaining({
+      id:retryWorkspace.id,runtimeOverride:expect.objectContaining({...deep,reasoningEffort:"high"})
+    }));
     const agy = {providerId:"antigravity-acp",modelName:"gemini-4-hydrogen",reasoningEffort:"high"};
     await api("PATCH",defaults,200,agy);
     const third = await workspace("Third runtime");
