@@ -248,6 +248,10 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         if (mode!=="automatic") {
           const wait=db.sqlite.prepare("SELECT conversation_id FROM background_waits WHERE id=?").get(pending.waitId)!;
           new UserInputs(db.sqlite).record(String(wait.conversation_id),"later-user-correction");
+          if (mode==="cancel wait") {
+            // A pre-upgrade timer carries no authorization snapshot.
+            db.sqlite.prepare("DELETE FROM write_authorizations WHERE task=?").run(pending.waitId);
+          }
         }
         db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);
       } finally { db.close(); }
