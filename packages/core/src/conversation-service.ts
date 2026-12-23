@@ -800,7 +800,10 @@ export class ExecutionCoordinator {
     const kind = this.database.getThread(conversationId)?.kind;
     const workspace = kind === "side";
     // Explicit queue requests and already queued messages preserve FIFO.
-    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsSteer && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
+    // A pending approval on a user turn is not an invitation to steer its answer.
+    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsSteer &&
+      (active.backgroundInput && !active.acceptedMainInput || this.database.getTaskRun(active.run.id)?.status !== "WAITING_APPROVAL") &&
+      !active.formal?.final && !waiting().some(task => queuedPrompt(task));
     const queueOnly = (kind === "main" && !mainCanSteer) ||
       (workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options))));
     // Explicit steering can refine the active turn even with later tasks already queued.
@@ -830,7 +833,7 @@ export class ExecutionCoordinator {
     });
     const preemptForUser = async <T>(receipt:T, rejected=false) => {
       if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
-          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || active.backgroundInput)) {
+          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || (active.backgroundInput && !active.acceptedMainInput))) {
         active.preempted = "preempted_by_user";
         await this.cancelRun(active.run.id);
       }
