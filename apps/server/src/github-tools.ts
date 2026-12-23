@@ -1,3 +1,4 @@
+import { writeRequestHint } from "./external-write.js";
 import { createHash } from "node:crypto";
 import { ConnectorRepositorySchema } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
@@ -135,7 +136,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
   }
   // MCP advertises only object schemas. Validate each action strictly before dispatch.
   mcp.registerTool("github_manage_issue", {
-    description: "Manage issues or PRs: edit issue, close, reopen, assign users, add or remove labels.",
+    description: "Manage issues or PRs: edit issue, close, reopen, assign users, add or remove labels." + writeRequestHint,
     inputSchema: z.object({ ...target, action: z.enum(["edit","close","reopen","assign","add_labels","remove_label"]),
       title: line.optional(), body: body.optional(), reason: z.enum(["completed","not_planned"]).optional(),
       assignees: users.optional(), labels: labels.optional(), label: line.max(50).optional() }).strict(), annotations: writing,
@@ -160,7 +161,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     }
   }));
   mcp.registerTool("github_write_pull_request", {
-    description: "Open, edit, close or reopen a PR, request reviewers, submit a review or merge a specific head SHA. Use github_write_issue for comments.",
+    description: "Open, edit, close or reopen a PR, request reviewers, submit a review or merge a specific head SHA. Use github_write_issue for comments." + writeRequestHint,
     inputSchema: z.object({ ...repo, action: z.enum(["create","edit","close","reopen","request_review","review","merge"]),
       number: number.optional(), title: line.optional(), body: body.optional(), head: branch.optional(), base: branch.optional(),
       draft: z.boolean().optional(), reviewers: users.optional(), sha: sha.optional(),
@@ -190,7 +191,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     }
   }));
   mcp.registerTool("github_create_repository", {
-    description: "Create an explicitly pre-granted owner/repo under your user or its organization. Requires user identity and approval.",
+    description: "Create an explicitly pre-granted owner/repo under your user or its organization. Requires user identity and approval." + writeRequestHint,
     inputSchema: z.object({ ...repo, private: z.boolean().default(true), description: line.optional() }).strict(), annotations: writing,
   }, (a, { signal }) => reply(() => {
     const [owner, name] = a.repository.split("/");
@@ -199,13 +200,13 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     return change("github_create_repository", a, signal, "POST", path, { name, private: a.private, description: a.description, auto_init: true });
   }));
   mcp.registerTool("github_create_branch", {
-    description: "Create a branch from an exact commit in a writable repository.",
+    description: "Create a branch from an exact commit in a writable repository." + writeRequestHint,
     inputSchema: z.object({ ...repo, branch, sha }).strict(), annotations: writing,
   }, (a, { signal }) => reply(() => change("github_create_branch", a, signal, "POST",
     "/repos/" + a.repository + "/git/refs", { ref: "refs/heads/" + a.branch, sha: a.sha })));
   const visible = tools.visibleAttachment;
   if (visible) mcp.registerTool("github_attach_file", {
-    description: "Commit an attachment from this conversation to a new repository file. Use messageId and artifactId from history_read. Use the returned link in a separate comment.",
+    description: "Commit an attachment from this conversation to a new repository file. Use messageId and artifactId from history_read. Use the returned link in a separate comment." + writeRequestHint,
     inputSchema: z.object({ ...repo, branch, path: file, messageId: line, artifactId: line }).strict(), annotations: writing,
   }, (a, { signal }) => reply(() => {
     tools.service.authorize(tools.agentId, a.connectionId, "github", true, a.repository);
@@ -222,7 +223,7 @@ export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
     });
   }));
   mcp.registerTool("github_commit_file", {
-    description: "Commit a UTF-8 file. To update or delete provide its current blob SHA.",
+    description: "Commit a UTF-8 file. To update or delete provide its current blob SHA." + writeRequestHint,
     inputSchema: z.object({ ...repo, action: z.enum(["put","delete"]), branch, path: file, message: line,
       content: z.string().max(16000).optional(), sha: sha.optional() }).strict(), annotations: writing,
   }, (input, { signal }) => reply(() => {

@@ -1,3 +1,4 @@
+import { writeRequestHint } from "./external-write.js";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -91,8 +92,8 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
       return JSON.parse(output);
     })))));
   if (tools.canWrite) mcp.registerTool("github_delete_branch", {
-    description: "Delete one remote branch by short name and exact current commit SHA from github_repository branches. Default and protected branches are excluded. Requires separate branch deletion permission.",
-    inputSchema: z.object({ ...repositoryArgs, branch: branch.refine(name => name !== "HEAD" && !name.startsWith("refs/")),
+    description: "Delete one remote branch by short name and exact current commit SHA from github_repository branches. Default and protected branches are excluded. Requires separate branch deletion permission." + writeRequestHint,
+    inputSchema: z.object({ ...repositoryArgs, requestId: z.string().uuid().optional(), branch: branch.refine(name => name !== "HEAD" && !name.startsWith("refs/")),
       sha: commit.refine(value => !/^0+$/u.test(value)) }).strict(), annotations: { ...writing, destructiveHint: true },
   }, (a, { signal }) => reply(async () => {
     const call = callFor("github_delete_branch", a, signal);
@@ -158,7 +159,7 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   }));
   if (!tools.canWrite) return;
   mcp.registerTool("github_git_push", {
-    description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes.",
+    description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes." + writeRequestHint,
     inputSchema: z.object({ ...repositoryArgs, requestId:z.string().uuid().optional(),branch, sha: commit }).strict(), annotations: writing,
   }, (a, { signal }) => reply(async () => {
     service.authorize(agentId, a.connectionId, "github", true, a.repository);

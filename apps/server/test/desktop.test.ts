@@ -1841,6 +1841,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect(tools).not.toContain("outlook_search");
     expect(tools).not.toContain("github_write_pull_request");
     expect(tools).not.toContain("github_git_push");
+    expect(inventory.tools.find((tool: {name:string}) => tool.name==="gmail_send")?.description)
+      .toMatch(/new UUID requestId.*reuse.*retr/i);
     const target = { connectionId: github.id, repository: "team/approved" };
     expect(await call("github_repository", { ...target, action: "file", path: "../secret" })).toMatchObject({ isError: true });
     expect(await call("github_repository", { ...target, action: "file", path: "src/main.ts" })).toMatchObject({ text: "hello" });

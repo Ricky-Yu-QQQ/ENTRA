@@ -4,6 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { ServiceError } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 
+export const writeRequestHint =
+  " Use a new UUID requestId for each independent request, even with identical content. Reuse it only for retries of that request.";
+
 export class ProviderRejection extends ServiceError {
   constructor(readonly httpStatus: number) {
     super(

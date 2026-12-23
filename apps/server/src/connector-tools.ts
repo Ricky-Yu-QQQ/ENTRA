@@ -1,4 +1,4 @@
-import { connectorOperationId, externalWrite } from "./external-write.js";
+import { connectorOperationId, externalWrite, writeRequestHint } from "./external-write.js";
 import { createHash } from "node:crypto";
 import { ConnectorRepositorySchema, repositoryAccess, type GitHubOperation, type ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
@@ -186,7 +186,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       const repo = { requestId:z.string().uuid().optional(), connectionId, repository: ConnectorRepositorySchema };
       const tool = "github_write_issue";
       mcp.registerTool(tool, {
-        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository.",
+        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository." + writeRequestHint,
         inputSchema: z.object({ ...repo, action: z.enum(["create", "comment", "close"]),
           number: issueNumber.optional(), title: line.optional(), body: description.optional() }).strict(),
         annotations: { openWorldHint: true, destructiveHint: true },
@@ -244,7 +244,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     });
     if (!has(kind, true)) continue;
     mcp.registerTool(sendTool, {
-      description: "Send a plain-text " + label + " email from the assigned account.",
+      description: "Send a plain-text " + label + " email from the assigned account." + writeRequestHint,
       inputSchema: z.object({ connectionId, requestId:z.string().uuid().optional(), to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
       annotations: { openWorldHint: true, destructiveHint: true },
     }, ({ connectionId: id, requestId,to, subject, body }, { signal }) => reply(() => {

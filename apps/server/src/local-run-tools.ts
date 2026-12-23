@@ -42,7 +42,7 @@ export const runSchemas = {
 // Bump the revision for incompatible descriptions or tools registered outside
 // these schemas. Runtime credentials and transient connection state stay out.
 export const localCatalogVersion = createHash("sha256").update(JSON.stringify({
-  revision: 2,
+  revision: 3,
   inputs: Object.entries({...runSchemas,...executionInputs}).map(([name,schema])=>
     [name,zodToJsonSchema(schema)]),
 })).digest("hex");
