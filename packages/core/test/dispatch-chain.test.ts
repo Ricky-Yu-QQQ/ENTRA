@@ -75,3 +75,16 @@ it("only preempts a background recipient without a pending direct user input", a
     expect(cancelled).toHaveLength(expected);
   }
 });
+
+it("accepts urgent corrections on both workspace tools without accepting silent updates", () => {
+  for (const [schema, target] of [
+    [executionInputs.update_task, { taskId: "work" }],
+    [executionInputs.message_workspace, { threadId: "thread" }],
+  ] as const) {
+    const correction = { ...target, message: "Pause", urgency: "immediate" };
+    expect(schema.parse(correction)).toEqual(correction);
+    expect(schema.safeParse({ ...correction, urgency: "note" }).success).toBe(
+      false,
+    );
+  }
+});

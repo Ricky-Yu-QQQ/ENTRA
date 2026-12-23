@@ -459,8 +459,8 @@ export function createRunToolServer(
 
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
-      inputSchema: z.object({ taskId: id, message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
-    }, ({ taskId, message, artifactIds }) => action(() => updateTask(taskId, message, artifactIds)));
+      inputSchema: z.object({ taskId: id, urgency:z.enum(["normal","immediate"]).optional(), message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
+    }, ({ taskId, message, artifactIds, urgency }) => action(() => updateTask(taskId, message, artifactIds, urgency)));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -478,9 +478,9 @@ export function createRunToolServer(
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
-      inputSchema: z.object({ threadId: id, message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
+      inputSchema: z.object({ threadId: id, urgency:z.enum(["normal","immediate"]).optional(), message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId, message, taskId, artifactIds }) => action(() => messageWorkspace(threadId, message, taskId,artifactIds)));
+    }, ({ threadId, message, taskId, artifactIds, urgency }) => action(() => messageWorkspace(threadId, message, taskId,artifactIds, urgency)));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {

@@ -104,13 +104,13 @@ export const executionInputs = {
     })
     .strict(),
   update_task: z
-    .object({ taskId: id, message: fieldSchema("update") })
+    .object({ taskId: id, urgency:z.enum(["normal","immediate"]).optional(), message: fieldSchema("update") })
     .strict(),
   message_workspace: z
     .object({
       threadId: id,
       taskId: id.optional(),
-      message: fieldSchema("workspaceMessage"),
+      urgency:z.enum(["normal","immediate"]).optional(), message: fieldSchema("workspaceMessage"),
     })
     .strict(),
 };
