@@ -133,11 +133,14 @@ export class ConnectorService {
   }
 
   settings(): ConnectorSettings {
-    const { grants, nativeDisabled } = this.state;
+    const { nativeDisabled } = this.state;
+    const retired = new Set(this.state.accounts.filter(a => a.kind === 'outlook').map(a => a.id));
+    const grants = this.state.grants.filter(grant => !retired.has(grant.connectionId));
     return {
       ...this.peers?.settings(),
       workspaceApplications: ConnectorKindSchema.options.filter(kind => kind !== "outlook" && !!this.state.applications[kind]),
-      accounts: this.state.accounts.map((account) => ConnectorAccountSchema.parse(account)),
+      accounts: this.state.accounts.map(account => ConnectorAccountSchema.parse(
+        account.kind === 'outlook' ? { ...account, canWrite: false } : account)),
       github: {
         relayUrl: this.oauth.github.relay, configuredLocally: !!this.state.applications.github,
         managedAccounts: this.oauth.github.relay ? this.state.accounts.filter(a => this.managed(a)).map(a => a.id) : undefined,
