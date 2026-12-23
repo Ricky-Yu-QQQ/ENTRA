@@ -289,7 +289,7 @@ export function ConnectorsPage(p: ManagementProps) {
       <Show when={!query() && !connectedOnly()}>
         <For each={settings().accounts.filter(a => a.kind === "outlook")}>{account =>
           <div class="connector-account-line">
-            <small>Outlook · {account.label}</small>
+            <small>Outlook ({t("已停用", "Retired")}) · {account.label}</small>
             <button type="button" onClick={() => confirmRemove(
               t("在所有主机断开 " + account.label + "？", "Disconnect " + account.label + " on all hosts?"),
               resource + "/accounts/" + account.id)}>{t("断开旧账号", "Disconnect legacy account")}</button>
