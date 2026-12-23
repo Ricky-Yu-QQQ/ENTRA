@@ -219,7 +219,10 @@ impl DaemonLaunch {
             stopping: false,
         };
 
-        let deadline = time::Instant::now() + Duration::from_secs(20);
+        let started = time::Instant::now();
+        let mut phase = String::new();
+        let mut deadline = started + startup_grace("");
+        let limit = started + Duration::from_secs(180);
         loop {
             if let Ok(response) = health(client, port).await {
                 if response.status().is_success()
@@ -250,9 +253,19 @@ impl DaemonLaunch {
             if process.exited() {
                 return Err(format!("守护进程启动失败，日志位于 {}", log_path.display()));
             }
+            // The lock marker belongs to this launch and remains readable during synchronous SQLite work.
+            if let Some(owner) = lock_owner(&directory).filter(|owner| owner.pid as u32 == pid) {
+                if let Ok(contents) = fs::read_to_string(owner.marker) {
+                    if let Some(next) = contents.lines().last().filter(|next| *next != phase) {
+                        phase = next.to_owned();
+                        deadline = limit.min(time::Instant::now() + startup_grace(next));
+                    }
+                }
+            }
             if time::Instant::now() >= deadline {
                 return Err(format!(
-                    "守护进程未及时就绪，日志位于 {}",
+                    "守护进程未及时就绪（阶段 {}），日志位于 {}",
+                    if phase.is_empty() { "启动" } else { &phase },
                     log_path.display()
                 ));
             }
@@ -445,6 +458,14 @@ fn legacy_command_matches(command: &str, cache: &Path) -> Option<()> {
         runtime.join("server.mjs").display()
     );
     (command == expected).then_some(())
+}
+
+fn startup_grace(phase: &str) -> Duration {
+    match phase {
+        "opening" | "preflight" | "backup" | "migration" => Duration::from_secs(120),
+        "services" | "runners" | "activation" => Duration::from_secs(65),
+        _ => Duration::from_secs(20),
+    }
 }
 
 fn lock_owner(workspace: &Path) -> Option<LegacyDaemon> {

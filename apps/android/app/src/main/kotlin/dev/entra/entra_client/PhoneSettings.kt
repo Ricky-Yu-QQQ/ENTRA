@@ -146,6 +146,9 @@ private fun SettingsIndex(model: Workbench, updateTitle: String, goTo: (String) 
 
 @Composable
 private fun AppearancePreferences(model: Workbench) {
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { model.refresh() }
     val colors = MaterialTheme.colorScheme
     val systemDark = isSystemInDarkTheme()
     val largeText = LocalDensity.current.fontScale > 1.3f
@@ -176,6 +179,22 @@ private fun AppearancePreferences(model: Workbench) {
             PanelDivider()
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("系统通知", style = MaterialTheme.typography.titleMedium)
+                CompactTabs(
+                    listOf(WorkbenchEntry("quiet", "安静"), WorkbenchEntry("standard", "标准"), WorkbenchEntry("active", "积极")),
+                    model.rootWorkbench.alertMode,
+                    { mode ->
+                        model.rootWorkbench.chooseAlerts(mode)
+                        if (mode != "quiet" && android.os.Build.VERSION.SDK_INT >= 33) {
+                            permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                )
+                Text("标准提醒结果和需要关注的消息，积极还会提醒进度。", style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("夜间免打扰（22:00–08:00）", Modifier.weight(1f))
+                    Switch(checked = model.rootWorkbench.alertNight, onCheckedChange = model.rootWorkbench::chooseAlertNight)
+                }
                 Text("聊天字号", style = MaterialTheme.typography.titleMedium)
                 CompactTabs(
                     ChatFontSize.entries.map { WorkbenchEntry(it.key, it.label) },

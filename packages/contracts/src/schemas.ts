@@ -143,6 +143,7 @@ export const AgentSchema = z.object({
   providerId: z.string(),
   modelName: z.string().nullable().optional(),
   workspaceRuntime: ConversationRuntimeSchema.nullish(),
+  memoryRuntime: ConversationRuntimeSchema.nullish(),
   avatarId: AgentAvatarSchema.nullable().optional(),
   avatarDesign: AgentAvatarDesignSchema.nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),
@@ -175,6 +176,7 @@ export const ArtifactRefSchema = z.object({
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>;
 
 export const TraceMetricsSchema = z.object({
+  usagePartial: z.boolean().nullish(),
   contextUsed: z.number().int().nonnegative().nullish(),
   contextWindow: z.number().int().positive().nullish(),
   ttftMs: z.number().nonnegative(),
@@ -742,3 +744,9 @@ export function canAccessSkill(skill: Pick<Skill, "scope" | "ownerId">, agent: A
     case "agent.private": return skill.ownerId === agent.id;
   }
 }
+
+export const ExternalActionSummarySchema = z.object({
+  actionId: z.string(), kind: z.string(), version:z.number().int().positive(),
+  phase:z.enum(["unknown","confirmed","rejected"]), canRetry:z.literal(false), canCheck:z.boolean().optional(), lastCheckedAt:z.string().nullable(),
+}).strict();
+export type ExternalActionSummary = z.infer<typeof ExternalActionSummarySchema>;

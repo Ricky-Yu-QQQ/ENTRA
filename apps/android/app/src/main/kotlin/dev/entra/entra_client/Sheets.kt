@@ -91,6 +91,25 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
         if (target != null && status == "WAITING_APPROVAL") {
             SheetLink("处理审批", data?.string("workspaceTitle")) { open(target, null) }
         }
+        data?.objects("externalActions")?.forEach { action ->
+            val receipt = if (action.text("phase") == "rejected") "服务方已拒绝" else if (action.text("phase") == "confirmed") "已确认" else "结果未知，待核实。请在服务端核对，勿重复操作。"
+            Text("${action.text("kind")} · $receipt", style = MaterialTheme.typography.bodySmall)
+            action.string("lastCheckedAt")?.let { Text("核实时间 $it", style = MaterialTheme.typography.bodySmall) }
+            if (action.text("phase") == "unknown" && action.optBoolean("canCheck")) {
+                TextButton(enabled = !inFlight, onClick = {
+                    inFlight = true
+                    val payload = JSONObject().put("actionId", action.getString("actionId")).put("version", action.getInt("version"))
+                    model.mutate("api/tasks/$id/check-action", payload, done = { inFlight = false; detail.retry() })
+                }) { Text("只读核实") }
+            }
+        }
+        for (source in listOf("usage", "peerUsage")) data?.optJSONObject(source)?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->
+            val rate = if (usage.isNull("cacheRate")) "—" else "%.1f%%".format(usage.optDouble("cacheRate") * 100)
+            val coverage = if (usage.optBoolean("partial")) "（部分数据）" else ""
+            val label = if (source == "usage") "本机用量" else "远端用量"
+            Text("$label$coverage · 输入 ${usage.optLong("inputTokens")} · 输出 ${usage.optLong("outputTokens")} · 缓存命中率 $rate",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         val dispatch = data?.optJSONObject("dispatch")
         TaskMessageRow("任务创建", dispatch ?: data?.optJSONObject("input"), open,
             task.text("description").ifBlank { task.text("title") }, main = dispatch == null)

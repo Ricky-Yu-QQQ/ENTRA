@@ -13,21 +13,13 @@ interface SummarySnapshot {
 }
 export interface ThreadSummary { throughSeq: number; throughMessageId: string; entries: SummaryEntry[] }
 export interface ThreadSummaryInput { previous: SummaryEntry[]; messages: SourceMessage[] }
-export type ThreadSummarizer = (input: ThreadSummaryInput) => Promise<unknown>;
+export type ThreadSummarizer = (input: ThreadSummaryInput, threadId: string) => Promise<unknown>;
 
 const recentCount = 12;
 const compactionBytes = 32 * 1024;
 const sourceBytes = 24 * 1024;
 const summaryBytes = 6 * 1024;
 const summaryEntries = 12;
-const kinds: readonly [Category, RegExp][] = [
-  ["pending", /待办|还需要|尚未|未完成|\b(?:pending|todo|blocked|remaining)\b/iu],
-  ["constraint", /必须|不得|约束|\b(?:must|required|constraint)\b/iu],
-  ["decision", /约定|决定|\b(?:agreed|decided|decision)\b/iu],
-  ["evidence", /通过|失败|文件|测试|\b(?:passed|failed|test|commit)\b/iu],
-  ["goal", /目标|计划|\b(?:goal|objective|plan)\b/iu],
-];
-
 export class ThreadCompactions {
   private readonly jobs = new Map<string, Promise<void>>();
 
@@ -111,12 +103,20 @@ export class ThreadCompactions {
     let proposed: SummaryEntry[] | undefined;
     if (this.summarize) {
       try {
-        proposed = this.validate(await this.summarize(input), input);
+        proposed = this.validate(await this.summarize(input, threadId), input);
       } catch (error) {
         console.error("Could not obtain a model summary for this thread", error);
       }
     }
-    const entries = this.fit(proposed ?? this.localSummary(input));
+    // An incremental answer may only describe the new range. Omission alone
+    // cannot supersede an earlier constraint. An explicit citation can.
+    const next = proposed ?? this.localSummary(input);
+    const cited = new Set(next.flatMap(entry => entry.messageIds));
+    const retained = input.previous.filter(entry => entry.category === "constraint" &&
+      !entry.messageIds.some(id => cited.has(id)));
+    const entries = this.fit([...retained, ...next]);
+    // Keep the old boundary if there is no room to represent any new source.
+    if (!entries.some(entry => entry.messageIds.some(id => allowed.some(row => row.id === id)))) return;
     if (!entries.length) return;
     this.database.transaction(() => {
       const baseline = this.database.sqlite.prepare(`
@@ -141,13 +141,12 @@ export class ThreadCompactions {
   }
 
   private localSummary({ previous, messages }: ThreadSummaryInput): SummaryEntry[] {
-    return [...messages].reverse().map(({ id, content }) => {
-      const lines = content.trim().split(/[\r\n]+|(?<=[。！？])|(?<=[.!?])\s+/u);
-      const selected = kinds.find(([, pattern]) => lines.some((line) => pattern.test(line)));
-      const text = (selected ? lines.find((line) => selected[1].test(line))! : lines[0]).trim().slice(0, 400);
-      return { category: selected?.[0] ?? "progress", text, messageIds: [id] } satisfies SummaryEntry;
-    }).concat(previous).sort((left, right) =>
-      Number(left.category === "progress") - Number(right.category === "progress"));
+    // Keep source language intact. Only a model may assign a semantic category.
+    const excerpts = [...messages].reverse().map(({ id, content }) => ({
+      category: "evidence" as const, text: content.trim().slice(0, 400), messageIds: [id],
+    }));
+    return [...previous.filter(entry => entry.category === "constraint"),
+      ...excerpts, ...previous.filter(entry => entry.category !== "constraint")];
   }
 
   private fit(entries: SummaryEntry[]): SummaryEntry[] {

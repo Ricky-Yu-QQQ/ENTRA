@@ -9,3 +9,10 @@ export { RunArtifacts } from "./run-workspace.js";
 export * from "./service-error.js";
 export * from "./tailscale-service.js";
 export * from "./task-engine.js";
+export * from "./execution-ledger.js";
+export * from "./continuation-gate.js";
+
+export { UserInputs } from "./user-inputs.js";
+
+export { DispatchChain } from "./dispatch-chain.js";
+export { inputScope } from "./user-inputs.js";

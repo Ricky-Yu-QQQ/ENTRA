@@ -399,3 +399,11 @@ async fn reports_a_daemon_that_never_becomes_ready() {
     let result = launch.start(&client, port, &fixture.workspace).await;
     assert!(result.err().unwrap().starts_with("守护进程未及时就绪"));
 }
+
+#[test]
+fn startup_deadline_tracks_owned_migration_only() {
+    assert_eq!(startup_grace(""), Duration::from_secs(20));
+    assert!(startup_grace("migration") > Duration::from_secs(20));
+    assert!(startup_grace("runners") > Duration::from_secs(60));
+    assert_eq!(startup_grace("bogus"), Duration::from_secs(20));
+}

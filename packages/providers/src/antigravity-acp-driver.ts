@@ -24,7 +24,7 @@ export class AntigravityAcpDriver extends AcpDriver {
       command: options.command ?? defaults.command, args: options.args ?? defaults.args });
   }
 
-  protected override steerEnabled(capability: "active" | "deferred", version?: string) {
+  protected override steerEnabled(capability: "active", version?: string) {
     return steerEnabled("antigravity-acp", capability, version);
   }
 

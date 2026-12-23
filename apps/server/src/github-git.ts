@@ -1,3 +1,4 @@
+import { writeRequestHint } from "./external-write.js";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -71,8 +72,8 @@ async function checkCheckout(path: string, signal: AbortSignal) {
 
 export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   const { service, agentId, reply, track, active, workspace } = tools;
-  function callFor(tool: string, args: { connectionId: string; repository: string }, signal: AbortSignal): Call {
-    return { kind: "github", id: args.connectionId, repository: args.repository, tool, signal };
+  function callFor(tool: string, args: { connectionId: string; repository: string; requestId?:string }, signal: AbortSignal): Call {
+    return { kind: "github", id: args.connectionId, requestId:args.requestId,repository: args.repository, tool, signal };
   }
   mcp.registerTool("github_gh", {
     description: "Run a fixed read-only GitHub CLI query in the granted repository. No shell, custom URLs or flags.",
@@ -91,8 +92,8 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
       return JSON.parse(output);
     })))));
   if (tools.canWrite) mcp.registerTool("github_delete_branch", {
-    description: "Delete one remote branch by short name and exact current commit SHA from github_repository branches. Default and protected branches are excluded. Requires separate branch deletion permission.",
-    inputSchema: z.object({ ...repositoryArgs, branch: branch.refine(name => name !== "HEAD" && !name.startsWith("refs/")),
+    description: "Delete one remote branch by short name and exact current commit SHA from github_repository branches. Default and protected branches are excluded. Requires separate branch deletion permission." + writeRequestHint,
+    inputSchema: z.object({ ...repositoryArgs, requestId: z.string().uuid().optional(), branch: branch.refine(name => name !== "HEAD" && !name.startsWith("refs/")),
       sha: commit.refine(value => !/^0+$/u.test(value)) }).strict(), annotations: { ...writing, destructiveHint: true },
   }, (a, { signal }) => reply(async () => {
     const call = callFor("github_delete_branch", a, signal);
@@ -158,8 +159,8 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   }));
   if (!tools.canWrite) return;
   mcp.registerTool("github_git_push", {
-    description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes.",
-    inputSchema: z.object({ ...repositoryArgs, branch, sha: commit }).strict(), annotations: writing,
+    description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes." + writeRequestHint,
+    inputSchema: z.object({ ...repositoryArgs, requestId:z.string().uuid().optional(),branch, sha: commit }).strict(), annotations: writing,
   }, (a, { signal }) => reply(async () => {
     service.authorize(agentId, a.connectionId, "github", true, a.repository);
     const path = await checkoutPath(workspace, agentId, a);

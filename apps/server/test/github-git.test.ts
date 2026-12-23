@@ -87,6 +87,12 @@ it.skipIf(process.platform === "win32")("uses scoped MCP tools with real Git and
     for (const tool of tools.filter(t => t.name.startsWith("github_"))) {
       expect(tool.inputSchema.properties, tool.name).toHaveProperty("repository");
     }
+    for (const name of ["github_write_issue", "github_git_push", "github_delete_branch", "github_manage_issue",
+      "github_write_pull_request", "github_commit_file", "github_create_branch", "github_create_repository"]) {
+      const tool = tools.find(item => item.name === name);
+      expect.soft(tool?.inputSchema.properties, name).toHaveProperty("requestId");
+      expect.soft(tool?.description, name).toMatch(/new UUID requestId.*reuse.*retr/i);
+    }
     const call = async (name: string, args: object, denied = false) => {
       const result = await client.callTool({ name, arguments: { ...params, ...args } });
       expect(!!result.isError, JSON.stringify(result.content)).toBe(denied);

@@ -94,8 +94,14 @@ export class RunHistory {
       ORDER BY seq ASC
     `).iterate(run.conversationId, fromSeq, beforeSeq, run.id) as unknown as Iterable<HistoryExcerpt>;
     const selected = new Map<string, ReturnType<typeof summarizeMessage>>();
+    // Keep the first visible user instruction even when many later messages tie on score.
+    let retainedFirstUser = false;
     const consider = (row: HistoryExcerpt) => {
       const candidate = summarizeMessage(row);
+      if (row.role === "user" && !retainedFirstUser && candidate.message.excerpt) {
+        candidate.score += 8;
+        retainedFirstUser = true;
+      }
       if (!candidate.message.excerpt) return;
       selected.set(row.messageId, candidate);
       if (selected.size > summaryLimit) {

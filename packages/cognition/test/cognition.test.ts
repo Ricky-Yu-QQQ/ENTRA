@@ -396,6 +396,21 @@ describe("AuthoritativeProjectRules", () => {
 });
 
 describe("DreamAgent", () => {
+  it("only consolidates the frozen private range and cannot apply a cancelled lease", async () => {
+    const {database,files,transcript}=setup();
+    transcript("transcript","global",["old","new","later"]);
+    const seen:string[]=[];
+    const dream=new DreamAgent({database,files,provider:{proposeChanges(ctx){
+      seen.push(ctx.destination.scope,...ctx.transcripts.flatMap(t=>t.messages.map(m=>m.content)));
+      return [];
+    }}});
+    const range={afterSeq:database.getMessage("transcript-0")!.seq,throughSeq:database.getMessage("transcript-1")!.seq,
+      commit:()=>false};
+    await expect(dream.run({...publicAccess,agentId:"global",conversationId:"transcript",trigger:"schedule",range}))
+      .rejects.toThrow("superseded");
+    expect(seen).toEqual(["agent.private","new"]);
+  });
+
   it("keeps forgotten private evidence out of Dream after reopening and retains other facts", async () => {
     const { filename, files, memories, register, transcript } = setup();
     const fact = "I prefer Larkspur release summaries.";
@@ -779,4 +794,55 @@ describe("Dream providers", () => {
     fetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "{}" } }] }));
     await expect(provider.proposeChanges(context)).rejects.toThrow("proposals array");
   });
+});
+
+it("binds private notes to real sources, charges UTF-8 and protects edited notes during atomic merge",()=>{
+ const {transcript, memories}=setup();
+ transcript("own","global",["first","second"]);
+ transcript("foreign","alpha",["other"]);
+ const note={title:"好",content:"🦉",sourceMessageId:"own-0",requestId:"one"};
+ const save=(input:typeof note & {target?:{memoryId:string;expectedVersion:number};merge?:{memoryId:string;expectedVersion:number}[]})=>memories.saveNote(publicAccess,"own",0,input);
+ expect(()=>save({...note,sourceMessageId:"foreign-0"})).toThrow(/source/i);
+ const first=save(note);
+ expect(first.quota).toMatchObject({count:1,bytes:7});
+ expect(save(note)).toEqual(first);
+ expect(()=>save({...note,requestId:"big",content:"🦉".repeat(600)})).toThrow(/quota/i);
+ const next=save({...note,content:"abc",sourceMessageId:"own-1",requestId:"two"});
+ const target={memoryId:first.id,expectedVersion:1};
+ const merge=[{memoryId:next.id,expectedVersion:1}];
+ memories.updateMemory(publicAccess,next.id,1,{content:"protected"});
+ expect(()=>save({...note,requestId:"merge",target,merge})).toThrow();
+ expect(memories.getMemory(publicAccess,first.id)?.version).toBe(1);
+ memories.forgetNote(publicAccess,target);
+ expect(memories.noteQuota(publicAccess).count).toBe(1);
+ expect(()=>memories.forgetNote(publicAccess,{memoryId:next.id,expectedVersion:2})).toThrow();
+});
+
+it("applies the item quota to legacy Bot writes and distinguishes eviction from explicit erasure",()=>{
+  const {memories,transcript}=setup();
+  transcript("own","global",["User statement"]);
+  for(const editedBy of ["agent","dream"] as const)
+    expect(()=>memories.createMemory(publicAccess,{...privateMemory("global"),title:"title",content:"好".repeat(700),editedBy,type:"note"})).toThrow(/quota/i);
+  const note={title:"A",content:"User statement",sourceMessageId:"own-0",requestId:"one"};
+  const saved=memories.saveNote(publicAccess,"own",0,note);
+  memories.forgetNote(publicAccess,{memoryId:saved.id,expectedVersion:1});
+  const again=memories.saveNote(publicAccess,"own",0,{...note,requestId:"two"});
+  memories.deleteMemory(publicAccess,again.id,1);
+  expect(()=>memories.saveNote(publicAccess,"own",0,{...note,requestId:"three"})).toThrow(/forgotten/i);
+});
+
+it("merges over-limit notes by net bytes and keeps both sources eligible",()=>{
+ const {memories,transcript}=setup();
+ transcript("own","global",["A","B"]);
+ const save=(requestId:string,index:number,size:number)=>memories.saveNote(publicAccess,"own",0,
+   {title:"N",content:"a".repeat(size),sourceMessageId:"own-"+index,requestId});
+ const target={memoryId:save("a",0,100).id,expectedVersion:1};
+ const b={memoryId:save("b",1,400).id,expectedVersion:1};
+ const input={target,title:"N",content:"a".repeat(300),sourceMessageId:"own-0",requestId:"merge"};
+ for(const merge of [[target],[b,b]]) expect(()=>memories.saveNote(publicAccess,"own",0,{...input,merge})).toThrow(/duplicate/i);
+ for(let i=0;i<34;i++) memories.createMemory(publicAccess,{...privateMemory("global"),type:"note",title:"N",content:"z".repeat(2000),editedBy:"user"});
+ const merged=memories.saveNote(publicAccess,"own",0,{...input,merge:[b]});
+ expect(merged.quota.bytes).toBeGreaterThan(65536);
+ expect(memories.getMemory(publicAccess,merged.id)?.sources).toHaveLength(2);
+ expect(memories.saveNote(publicAccess,"own",0,{...input,requestId:"reuse",target:{...target,expectedVersion:2},sourceMessageId:"own-1"}).version).toBe(3);
 });

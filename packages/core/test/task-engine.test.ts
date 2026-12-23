@@ -283,7 +283,7 @@ describe("TaskEngine", () => {
     Object.assign(driver, { steer });
     const create = driver.createSession.bind(driver);
     vi.spyOn(driver, "createSession").mockImplementation(async config => ({
-      ...await create(config), supportsDeferredSteer: config.deferSteer && outcome !== "unsupported",
+      ...await create(config), supportsSteer: outcome !== "unsupported",
     }));
     const original = driver.prompt.bind(driver);
     const prompt = vi.spyOn(driver, "prompt").mockImplementationOnce(async (id, input) => {
@@ -341,7 +341,7 @@ describe("TaskEngine", () => {
     const create = driver.createSession.bind(driver);
     const opening = vi.spyOn(driver, "createSession").mockImplementation(async config => {
       await release.promise;
-      return { ...await create(config), supportsDeferredSteer: config.deferSteer };
+      return { ...await create(config), supportsSteer: true };
     });
     const steer = vi.fn<NonNullable<AgentProvider["steer"]>>().mockResolvedValue(undefined);
     Object.assign(driver, { steer });

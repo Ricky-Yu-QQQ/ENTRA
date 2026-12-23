@@ -1,3 +1,4 @@
+import { inputScope, UserInputs } from "./user-inputs.js";
 import type { ReviewSelection } from "./local-review.js";
 import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
@@ -62,11 +63,12 @@ export interface RunMcpContext {
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
+  connectorFence?: () => () => boolean;
   requestConnectorApproval(request: LocalApproval, signal: AbortSignal, remember?: () => void): Promise<boolean>;
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
-  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm", reviews?:ReviewSelection[]): {messageId:string};
+  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm", reviews?:ReviewSelection[], intent?:"progress"|"attention"|"result"): {messageId:string};
   publishChannel?(id:string,content:string): {messageId:string};
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
@@ -75,6 +77,7 @@ export interface RunMcpContext {
 
 interface RunMcpBinding {
   server: NonNullable<SessionConfig["mcpServers"]>[number];
+  catalog?(): Promise<{version:string;connectors:string}>;
   revoke(): void;
 }
 
@@ -82,7 +85,7 @@ export interface ExecutionCoordinatorOptions {
   worktrees?: boolean;
   userId?: string;
   promptComposer?: Pick<PromptComposer, "compose">;
-  memoryService?: Pick<MemoryService, "listMemories">;
+  memoryService?: Pick<MemoryService, "listMemories"> & Partial<Pick<MemoryService, "autonomousIds">>;
   loadAuthoritativeProjectRules?: (workspacePath: string) => string;
   dreamAgent?: Pick<DreamAgent, "run">;
   onDreamError?: (error: unknown) => void;
@@ -91,6 +94,7 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   checkNativeAction?: (run: TaskRun) => void;
+  toolCatalogVersion?: () => string;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
   permissionMode?: (id: string) => SessionConfig["permissionMode"];
   runtimeConnectorsAsk?: (providerId: string) => boolean;
@@ -179,6 +183,8 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
+  backgroundInput?: boolean;
+  preempted?: "preempted_by_user" | "preempted_by_immediate";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -194,6 +200,7 @@ interface Execution {
   closing?: Promise<void>;
   submitted?: boolean;
   recall?: PromptMemory[];
+  profileDelivery?: { ids:string; hash:string };
   recallChanged?: boolean;
   contextFull?: boolean;
   historyScope?: { key: string; floor: number };
@@ -424,6 +431,10 @@ export class ConversationService {
     this.execution.expireTaskRun(runId, leaseOwner, status);
   }
 
+  yieldForImmediate(runId:string) {
+    return this.execution.yieldForImmediate(runId);
+  }
+
   cancelTaskRun(runId: string): Promise<boolean> {
     return this.execution.cancelRun(runId);
   }
@@ -456,6 +467,7 @@ export class ConversationService {
 }
 
 export class ExecutionCoordinator {
+  private readonly userInputs: UserInputs;
   private readonly active = new Map<string, Execution>();
   private readonly closing = new Map<string, Promise<void>>();
   private readonly reprocessing = new Set<string>();
@@ -465,7 +477,7 @@ export class ExecutionCoordinator {
   private readonly artifacts: RunArtifacts;
   private readonly history: RunHistory;
   private readonly compactions: ThreadCompactions;
-  private readonly memoryService: Pick<MemoryService, "listMemories">;
+  private readonly memoryService: Pick<MemoryService, "listMemories"> & Partial<Pick<MemoryService, "autonomousIds">>;
   private readonly userId: string;
   private readonly skills: SkillEngine;
   private readonly ownsSkills: boolean;
@@ -490,7 +502,7 @@ export class ExecutionCoordinator {
         const id = this.database.getConversation(threadId)?.activeRunId;
         const current = id && this.active.get(id);
         if (!current || current.run.taskId !== taskId || !current.channelDelivery || current.channelSteerDeclined ||
-            !current.handle?.supportsDeferredSteer || !current.provider.steer || !current.historyScope ||
+            !current.handle?.supportsSteer || !current.provider.steer || !current.historyScope ||
             !this.canUseRun(current, current.historyScope.key, true)) return;
         return current.provider.steer(current.handle.id, { runId: current.run.id, text }).catch(error => {
           // A refused input keeps its queue position. A later message or a late
@@ -500,7 +512,20 @@ export class ExecutionCoordinator {
         });
       };
     }
+    this.userInputs = new UserInputs(database.sqlite);
     database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS prompt_snapshots(
+        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        prefix_hash TEXT NOT NULL, rules_hash TEXT NOT NULL, profile_ids TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS delivered_profiles(
+        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        session TEXT NOT NULL, hash TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS message_notifications(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
+      CREATE TABLE IF NOT EXISTS notification_attempts(
+        message_id TEXT NOT NULL REFERENCES message_notifications(message_id) ON DELETE CASCADE,
+        device TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(message_id,device));
       CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         epoch INTEGER NOT NULL,
@@ -608,6 +633,8 @@ export class ExecutionCoordinator {
       if (this.database.getThread(current.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       if (this.database.getTaskRun(runId)) throw new ServiceError(409, "This run ID has already been used.");
+      this.userInputs.record(current.id,runId);
+      this.userInputs.bind(task.id,inputScope(this.database,current.id));
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
       const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
@@ -761,6 +788,10 @@ export class ExecutionCoordinator {
         throw new ServiceError(409, "This message request ID has already been used");
       }
       if (queued && queuedTask && !priorMessage) return queueReceipt(queuedTask);
+      // A queued prompt may already be running by the time its HTTP receipt is retried.
+      // A separate run with the reservation as its task is not a native steer.
+      if (queuedTask && priorMessage?.runId && this.database.getTaskRun(priorMessage.runId)?.taskId===requestId)
+        return queueReceipt(queuedTask);
       if (priorRun) return { runId: priorRun.id, taskId: priorRun.taskId, conversationId };
       const run = this.database.getTaskRun(priorMessage?.runId ?? "");
       if (!run || priorMessage?.role !== "user") throw new ServiceError(409, "This message request ID has already been used");
@@ -777,10 +808,11 @@ export class ExecutionCoordinator {
     const mode = options.followUpMode;
     const kind = this.database.getThread(conversationId)?.kind;
     const workspace = kind === "side";
-    // Only a deferred background session may accept the first user input.
-    // Once accepted, this is a user turn and subsequent messages keep FIFO order.
-    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsDeferredSteer &&
-      !active.acceptedMainInput && !active.formal?.final && !waiting().some(task => queuedPrompt(task));
+    // Explicit queue requests and already queued messages preserve FIFO.
+    // A pending approval on a user turn is not an invitation to steer its answer.
+    const mainCanSteer = kind === "main" && mode !== "queue" && active?.handle?.supportsSteer &&
+      (active.backgroundInput && !active.acceptedMainInput || this.database.getTaskRun(active.run.id)?.status !== "WAITING_APPROVAL") &&
+      !active.formal?.final && !waiting().some(task => queuedPrompt(task));
     const queueOnly = (kind === "main" && !mainCanSteer) ||
       (workspace && (mode === "queue" || (!mode && !!this.workspacePromptTask(conversation, options))));
     // Explicit steering can refine the active turn even with later tasks already queued.
@@ -799,6 +831,7 @@ export class ExecutionCoordinator {
         steerUnsupported: (workspace || !queueOnly) && active && (!active.provider.steer || active.handle?.supportsSteer === false) ? true : undefined, replyToMessageId: replyTo?.message.id,
         replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
       };
+      this.userInputs.record(conversationId,requestId);
       const task = this.options.enqueueChatPrompt(current, content, {
         id: requestId, checkpointJson: JSON.stringify(meta), createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
       });
@@ -807,7 +840,17 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    if (queueOnly) return enqueue(attachments());
+    const preemptForUser = async <T>(receipt:T, rejected=false) => {
+      // A text follow-up cannot implicitly dismiss a human decision.
+      if (active && this.database.getTaskRun(active.run.id)?.status === "WAITING_APPROVAL") return receipt;
+      if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
+          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || (active.backgroundInput && !active.acceptedMainInput))) {
+        active.preempted = "preempted_by_user";
+        await this.cancelRun(active.run.id);
+      }
+      return receipt;
+    };
+    if (queueOnly) return preemptForUser(enqueue(attachments()));
     if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
@@ -824,12 +867,15 @@ export class ExecutionCoordinator {
         type:"chat-prompt", artifacts:files, replyToMessageId:replyTo?.message.id,
         replyToPart:replyTo?.part, replyToContent:replyTo?.message.content.slice(0,4000),
       };
-      const reservation = this.database.upsertTask(TaskSchema.parse({
+      const reservation = this.database.transaction(() => {
+        this.userInputs.record(conversationId,requestId);
+        return this.database.upsertTask(TaskSchema.parse({
         id:requestId, agentId:conversation.agentId, conversationId, title:conversation.title,
         description:content, source:"chat", attemptCount:0, createdAt:now, ...queuedTask,
         status:"FAILED", errorMessage:"Steer delivery unconfirmed", updatedAt:now,
         checkpointJson:JSON.stringify({...checkpoint,pendingSteer:active.run.id}),
-      }));
+        }));
+      });
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
@@ -864,19 +910,17 @@ export class ExecutionCoordinator {
             });
             append(runEvent(active.run, "message_added", { message }, now));
           });
-          // A deferred steer can arrive halfway through a native item. Keep its
-          // remaining deltas on the original bubble, including buffered events.
           if (mainCanSteer) {
             active.acceptedMainInput = true;
             active.pendingDispatchInput = requestId;
-          } else if (!active.handle.supportsDeferredSteer) active.replyBoundary = requestId;
+          } else active.replyBoundary = requestId;
           return { requestId, runId: active.run.id, taskId: active.run.taskId, conversationId, delivery: "steered" };
         }
       } finally {
         active.steerEvents = undefined;
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return this.journal.commit(append => {
+      return preemptForUser(this.journal.commit(append => {
         const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
           updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
         append(taskUpdatedEvent(saved));
@@ -887,9 +931,9 @@ export class ExecutionCoordinator {
         if (!this.database.getConversation(conversationId)?.activeRunId)
           this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
         return queueReceipt(saved);
-      });
+      }),true);
     }
-    return enqueue(attachments());
+    return preemptForUser(enqueue(attachments()));
   }
 
   private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
@@ -918,6 +962,7 @@ export class ExecutionCoordinator {
           this.active.has(run.id)) {
         throw new ServiceError(409, "The task run has no available claim");
       }
+      this.userInputs.bind(run.taskId,inputScope(this.database,conversation.id));
       const queued = queuedPrompt(current);
       const content = current.description.trim() ? current.description : queued ? "See the attached files." : current.title;
       const replyTo = this.queuedReplyContext(conversation, queued);
@@ -1123,14 +1168,50 @@ export class ExecutionCoordinator {
     }
   }
 
-  async steerTask(taskId: string, requestId: string, message: string): Promise<string | undefined> {
+  // Different senders must never share a steer payload or a pending approval.
+  async yieldForImmediate(runId:string) {
+    const active=this.active.get(runId);
+    if(!active || active.preempted || active.acceptedMainInput || active.channelDelivery ||
+      active.formal?.final || active.cancellation || active.completion) return;
+    const {run}=active;
+    const task=this.database.getTask(run.taskId);
+    const current=this.database.getTaskRun(runId);
+    if(!task || task.attemptCount>=task.maxAttempts || current?.status!=="RUNNING" ||
+      current.traceSteps?.some(step=>step.kind==="tool" || step.kind==="command") ||
+      this.database.hasUserPrompt(run) || this.database.listExternalActions(run.taskId).length ||
+      this.database.queuedTurns({conversationId:run.conversationId}).some(item=>queuedPrompt(item)) ||
+      (!active.assistantRequest && this.options.workspaceInteraction?.(run)?.kind!=="received")) return;
+    active.preempted="preempted_by_immediate";
+    await this.cancelRun(run.id);
+  }
+
+  async steerTask(taskId: string, requestId: string, message: string, immediate = false): Promise<string | undefined> {
     const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
-    if (!execution?.handle || execution.handle.supportsSteer === false || !execution.provider.steer || !execution.historyScope ||
+    if (!execution) return;
+    const canInterrupt = () => execution.backgroundInput && !execution.acceptedMainInput &&
+      !execution.formal?.final && !execution.cancellation && !execution.completion &&
+      !this.database.hasUserPrompt(execution.run) &&
+      !this.database.queuedTurns({conversationId:execution.run.conversationId}).some(item => queuedPrompt(item));
+    const preempt = async () => {
+      if (immediate && canInterrupt()) {
+        execution.preempted = "preempted_by_immediate";
+        await this.cancelRun(execution.run.id);
+      }
+      return undefined;
+    };
+    if (immediate && !canInterrupt()) return;
+    if (!execution.handle || execution.handle.supportsSteer === false || !execution.provider.steer) return preempt();
+    if (!execution.historyScope ||
         !this.canUseRun(execution, execution.historyScope.key, true)) return;
-    await execution.provider.steer(execution.handle.id, {
+    try {
+      await execution.provider.steer(execution.handle.id, {
       runId: execution.run.id,
       text: `Update to the active task. Before the next affected action, apply the new constraint and acknowledge what changed. Report actions already completed. Do not repeat work.\n${encodePromptData({ requestId, message })}`,
-    });
+      });
+    } catch (error) {
+      if (immediate && error instanceof SteerUnavailableError) return preempt();
+      throw error;
+    }
     return execution.run.id;
   }
 
@@ -1292,7 +1373,12 @@ export class ExecutionCoordinator {
         && this.database.getProvider(provider.id)?.capabilities.supportsResume;
       const validateRepository = (path: string) => this.agents.getWorkspacePath(agent, path);
       if (this.options.worktrees !== false) {
-        if (resumable && saved.worktreePath) {
+        // A cancelled session may still own the working copy. Reopen the files
+        // only under the same permissions, never the interrupted native thread.
+        const cancelledCopy = knownSession && saved.status==="invalid" && !saved.supportsResume &&
+          this.database.sqlite.prepare("SELECT 1 FROM task_runs WHERE conversation_id=? AND session_id=? AND status='CANCELLED' LIMIT 1")
+            .get(conversation.id,saved.id);
+        if ((resumable || cancelledCopy) && saved?.worktreePath) {
           execution.worktree = await openWorktree(this.agents.files, workspacePath, validateRepository, saved.worktreePath)
             .catch(() => undefined);
           if (execution.worktree) execution.previousSessionId = saved.id;
@@ -1305,70 +1391,11 @@ export class ExecutionCoordinator {
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
       const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
-      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
-      const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
-      const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
-      // Native forks require the source prefix. Branch-specific instructions and MCP
-      // capabilities still come from the destination workspace on every turn.
-      const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
-        ? this.database.getThread(thread.parentThreadId)?.kind : thread?.kind;
-      const composeInput = {
-        conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
-        sessionSections: sessionPromptSections(agent, !!bindLocalTools, prefixKind), maxSessionBytes: sessionPromptBudget,
-        agentIdentity: promptAgentProfile(agent),
-        authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
-          ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
-        userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
-        userInput: content,
-      };
-      const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
-      const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
-      const epoch = conversation.compactionEpoch
-        + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
-      const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
-      this.database.transaction(() => {
-        if (epoch !== conversation.compactionEpoch) {
-          const current = this.database.getConversation(conversation.id)!;
-          this.database.upsertConversation({ ...current, compactionEpoch: epoch });
-        }
-        if (!canResume) {
-          if (saved && saved.status !== "closed") this.invalidateSession(saved);
-          this.database.sqlite.prepare(`
-            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(conversation_id) DO UPDATE SET
-              epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
-              prefix_hash = excluded.prefix_hash, history_after_seq = excluded.history_after_seq, session_id = NULL, recall = '[]'
-          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
-        }
-      });
-      const deferSteer = (thread?.kind === "side" && provider.id === "antigravity-acp") ||
-        (thread?.kind === "channel" && !!execution.channelDelivery && execution.channelDelivery.depth >= 0) ||
-        (thread?.kind === "main" && !!(
-          this.database.assistantReplyForTask(run.taskId) ||
-          (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
-          workspaceInbox?.request?.manual
-        ));
-      const config: SessionConfig = {
-        deferSteer,
-        beforeNativeAction: () => {
-          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
-          try {
-            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
-            return true;
-          } catch { return false; }
-        },
-        agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
-        worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
-        permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
-        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
-        disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
-      };
       const mountMcp = () => {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
-          publishUser: (content,kind,to,reviews)=>this.publishUser(execution,content,kind,to,reviews),
+          publishUser: (content,kind,to,reviews,intent)=>this.publishUser(execution,content,kind,to,reviews,intent),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!workspaceInbox?.request && (!execution.assistantRequest ||
@@ -1391,12 +1418,113 @@ export class ExecutionCoordinator {
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
+          connectorFence: () => {
+            const eligible = () => {
+              const scope = inputScope(this.database,run.conversationId);
+              return !execution.steerEvents && !execution.pendingDispatchInput &&
+                this.userInputs.permits(run.taskId,scope) &&
+                scope.every(conversationId => !this.chatSubmissions.has(conversationId) &&
+                  !this.database.queuedTurns({conversationId}).some(task => queuedPrompt(task)));
+            };
+            const granted = eligible();
+            return () => granted && this.canUseRun(execution,accessKey,true) &&
+              eligible();
+          },
           requestConnectorApproval: (request, signal, remember) => this.requestLocalApproval(execution, request, signal, undefined, remember),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);
           },
         });
         return execution.mcp ? [execution.mcp.server] : undefined;
+      };
+      let prepared=mountMcp();
+      const servers=()=>{
+        if (!prepared) return mountMcp();
+        const first=prepared;
+        prepared=undefined;
+        return first;
+      };
+      const inventory=await execution.mcp?.catalog?.();
+      if (!this.isActive(execution) || execution.cancellation) return;
+      if (!this.hasCurrentAccess(execution,accessKey)) throw new ServiceError(409,"Access changed during catalog discovery");
+      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
+      const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
+      const autonomous = this.memoryService.autonomousIds?.(agent.id);
+      const memories = budgetPromptMemories(authorized.filter(({ id,scope,type,editedBy }) =>
+        !(scope === "user.public" && type === "profile") &&
+        !(scope === "agent.private" && type === "note" && (editedBy === "dream" ||
+          autonomous?.has(id)))));
+      // Native forks require the source prefix. Branch-specific instructions and MCP
+      // capabilities still come from the destination workspace on every turn.
+      const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
+        ? this.database.getThread(thread.parentThreadId)?.kind : thread?.kind;
+      const composeInput = {
+        conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
+        sessionSections: sessionPromptSections(agent, !!bindLocalTools, prefixKind), maxSessionBytes: sessionPromptBudget,
+        agentIdentity: promptAgentProfile(agent),
+        authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
+          ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
+        userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
+        userInput: content,
+      };
+      const desired = composePromptPrefix(composeInput);
+      const catalog=this.options.toolCatalogVersion?.();
+      const ruleHash=composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
+      // A branch mounts its own role-specific tools. It may inherit the parent
+      // prefix only under the same rules, protocol and connector surface.
+      const forkKey=[ruleHash,catalog,inventory?.connectors].filter(Boolean).join(":");
+      const rules=inventory ? forkKey+":"+inventory.version : forkKey;
+      const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
+      const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
+      const activeIds = new Set(stable.map(item=>item.id));
+      const previousIds = snapshot ? JSON.parse(String(snapshot.profile_ids)) as string[] : [];
+      // A changed access boundary, rule or removed source always rebuilds.
+      const overlay = resumable && snapshot?.prefix_hash === baseline.prefix_hash &&
+        snapshot.rules_hash === rules && previousIds.every(id=>activeIds.has(id));
+      const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
+      const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
+      execution.profileDelivery={ids:profileIds,hash:desired.prefixHash};
+      const compatibleCatalog = !catalog && !inventory || snapshot?.rules_hash===rules;
+      const samePrefix = !!compatibleCatalog && sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
+      const epoch = conversation.compactionEpoch
+        + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
+      const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
+      this.database.transaction(() => {
+        if (epoch !== conversation.compactionEpoch) {
+          const current = this.database.getConversation(conversation.id)!;
+          this.database.upsertConversation({ ...current, compactionEpoch: epoch });
+        }
+        if (!canResume) {
+          if (saved && saved.status !== "closed") this.invalidateSession(saved);
+          this.database.sqlite.prepare("INSERT OR REPLACE INTO prompt_snapshots VALUES(?,?,?,?)")
+            .run(conversation.id,prefixHash,rules,profileIds);
+          this.database.sqlite.prepare(`
+            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+              epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
+              prefix_hash = excluded.prefix_hash, history_after_seq = excluded.history_after_seq, session_id = NULL, recall = '[]'
+          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
+        }
+      });
+      execution.backgroundInput = (thread?.kind === "main" && !!(
+          this.database.assistantReplyForTask(run.taskId) ||
+          (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
+          workspaceInbox?.request?.manual
+        ));
+      const config: SessionConfig = {
+        beforeNativeAction: () => {
+          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+          try {
+            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
+            return true;
+          } catch { return false; }
+        },
+        agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
+        worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+        permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
+        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
+        disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
       };
       let handle: AgentSessionHandle | undefined;
       if (canResume) {
@@ -1410,7 +1538,7 @@ export class ExecutionCoordinator {
         execution.run = reserved;
         try {
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
-          handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: mountMcp() });
+          handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: servers() });
         } catch (error) {
           // A failed catalog lookup says nothing about the lifetime of the native session.
           if (provider.id === "antigravity-acp" && !(error instanceof Error &&
@@ -1419,19 +1547,22 @@ export class ExecutionCoordinator {
         }
       }
       const resumed = handle !== undefined;
-      const fork = initialBranch && localNative && provider.forkSession
+      const fork = initialBranch && localNative && provider.forkSession &&
+        (!catalog && !inventory || this.database.sqlite.prepare(
+          "SELECT 1 FROM prompt_snapshots WHERE conversation=? AND (rules_hash=? OR rules_hash LIKE ?)"
+        ).get(thread.parentThreadId!,forkKey,forkKey+":%"))
         ? this.branchForkPoint(thread, execution, agent, accessKey, prefixHash) : undefined;
       let forked = false;
       if (!handle && fork && provider.forkSession && this.isActive(execution) && !execution.cancellation) {
         try {
-          handle = await provider.forkSession(fork.point, { ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
+          handle = await provider.forkSession(fork.point, { ...config, sessionId: randomUUID(), mcpServers: servers() });
           forked = true;
         } catch {
           // A native session may have expired or the runtime may lack an exact fork. The snapshot remains available.
         }
       }
       if (!handle && this.isActive(execution) && !execution.cancellation) {
-        handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
+        handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: servers() });
       }
       if (!handle) return;
       execution.handle = handle;
@@ -1484,19 +1615,22 @@ export class ExecutionCoordinator {
         userInput, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       execution.inboxReplyIds = inbox?.deliveredReplyIds;
+      const delivered = resumed && this.database.sqlite.prepare(
+        "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
+      const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
+        ...composeInput, preferenceDelta, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
       execution.recall = memories;
-      execution.recallChanged = JSON.stringify(memories) !== JSON.stringify(previousMemories);
+      execution.recallChanged = preferenceDelta || JSON.stringify(memories) !== JSON.stringify(previousMemories);
       const text = resumed || forked || (baseline && !sameAccess) ? prompt.userInput
         : this.history.recover(run, prompt.userInput, historyAfterSeq, sameAccess || !baseline, inbox?.deliveredReplyIds,
           this.compactions.read(run.conversationId, accessKey, historyAfterSeq));
       execution.submitted = true;
       await provider.prompt(sessionHandle.id, { text, runId: run.id, ...(files?.images.length ? { attachments: files.images } : {}) });
-      if (execution.channelDelivery && !execution.channelSteerDeclined && sessionHandle.supportsDeferredSteer)
+      if (execution.channelDelivery && !execution.channelSteerDeclined && sessionHandle.supportsSteer)
         this.options.channels?.memberReady(run, execution.channelDelivery.channelId);
       this.options.assistantMessaging?.recordInput(run, execution.assistantRequest, inbox?.deliveredReplyIds);
     } catch (error) {
@@ -1562,7 +1696,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm", reviews?: ReviewSelection[]) {
+  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm", reviews?: ReviewSelection[], intent?: "progress"|"attention"|"result") {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
     if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
@@ -1602,6 +1736,10 @@ export class ExecutionCoordinator {
     const message = this.journal.commit(append=>{
       const message=this.database.upsertMessage({id:streamed?.messageId ?? randomUUID(),conversationId:target.id,runId:to?null:run.id,
         role:"assistant",content,createdAt:streamed?.position.createdAt ?? now,replyToMessageId:notice?.id});
+      if (kind !== "ack" && (intent || kind === "final")) {
+        this.database.sqlite.prepare("INSERT OR IGNORE INTO message_notifications(message_id,intent) VALUES(?,?)")
+          .run(message.id,intent ?? "result");
+      }
       if (notice) this.options.assistantMessaging!.recordReport(notice.id,message,append,execution.inboxReplyIds,reviews);
       append({id:randomUUID(),type:"message_added",conversationId:target.id,createdAt:now,payload:{message}});
       return message;
@@ -1877,7 +2015,7 @@ export class ExecutionCoordinator {
     if (!this.isActive(execution)) return;
     const { type } = outcome;
     const error = type === "run_failed" ? outcome.error : undefined;
-    const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
+    const stopReason = type === "run_finished" ? outcome.stopReason : type==="run_cancelled" ? execution.preempted : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
@@ -1931,14 +2069,19 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      this.options.assistantMessaging?.settle(savedTask, append);
+      if (status==="CANCELLED" && execution.preempted &&
+          ((execution.assistantRequest && savedTask.source==="chat") || this.options.workspaceInteraction?.(run)?.kind==="received") && !execution.channelDelivery && !execution.formal?.final &&
+          !this.database.listExternalActions(savedTask.id).length) {
+        const deferred = this.database.upsertTask({...savedTask,status:"QUEUED",errorMessage:null});
+        append(taskUpdatedEvent(deferred,run.id));
+      } else this.options.assistantMessaging?.settle(savedTask, append);
       this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
-      const compact = status === "COMPLETED" && execution.contextFull;
+      // A full window is telemetry, not evidence that the native session is unusable.
       if (conversation.activeRunId === run.id) {
         this.database.upsertConversation({
-          ...conversation, activeRunId: null, compactionEpoch: conversation.compactionEpoch + Number(!!compact), updatedAt: now,
+          ...conversation, activeRunId: null, updatedAt: now,
         });
       }
       archiveCompletedThread(this.database, savedTask, append);
@@ -1954,13 +2097,21 @@ export class ExecutionCoordinator {
         }
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
-      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume && !compact &&
-        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
-          (status === "CANCELLED" && execution.submitted === true && !execution.recallChanged));
+      const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume &&
+        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent));
+      const retainCopy = status==="CANCELLED" && !!session && !!session.worktreePath &&
+        execution.submitted === true && !execution.recallChanged;
       if (session) {
         const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
-        this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
-        if (keepSession && !agyModelFailure(run.providerId, error)) {
+        this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now,
+          ...(status==="CANCELLED"?{supportsResume:false}:{}) });
+        if ((keepSession || retainCopy) && !agyModelFailure(run.providerId, error)) {
+          if (execution.profileDelivery && status==="COMPLETED") {
+            this.database.sqlite.prepare("INSERT OR REPLACE INTO delivered_profiles VALUES(?,?,?)")
+              .run(run.conversationId,session.id,execution.profileDelivery.hash);
+            this.database.sqlite.prepare("UPDATE prompt_snapshots SET profile_ids=? WHERE conversation=?")
+              .run(execution.profileDelivery.ids,run.conversationId);
+          }
           this.database.sqlite.prepare(`
             UPDATE cognition_prompt_baselines SET session_id = ?, recall = ?
             WHERE conversation_id = ? AND epoch = ?
@@ -1976,7 +2127,7 @@ export class ExecutionCoordinator {
         this.active.delete(run.id);
         for (const request of execution.localApprovals?.values() ?? []) request.resolve(false);
         execution.settled?.();
-        this.closeSession(execution, keepSession);
+        this.closeSession(execution, keepSession || retainCopy);
         try {
           if (type !== "run_cancelled") this.skills.extractCandidatesFromRun(run.id);
         } catch (error) {
@@ -1989,6 +2140,38 @@ export class ExecutionCoordinator {
         }
       });
     });
+  }
+
+  async compactIdle(runId:string, through:number, signal:AbortSignal) {
+    const db=this.database;
+    const run=db.getTaskRun(runId);
+    if (!run?.sessionId || run.status!=="COMPLETED" || run.providerId!=="codex-app-server" || this.stopping) return;
+    const id=run.conversationId;
+    const conversation=db.getConversation(id);
+    const session=db.getAgentSession(run.sessionId);
+    if (!conversation || conversation.activeRunId || !session || session.status!=="idle" || !session.supportsResume ||
+        session.agentId!==conversation.agentId || conversation.compactionEpoch!==session.compactionEpoch ||
+        db.latestMessageSeq(id)!==through || this.chatSubmissions.has(id) || db.queuedTurns({agentId:run.agentId}).length ||
+        db.listRoutines(run.agentId).some(r=>r.enabled && r.nextRunAt && Date.parse(r.nextRunAt)<=Date.now()+60000) ||
+        db.sqlite.prepare("SELECT 1 FROM tasks WHERE agent_id=? AND (status='RUNNING' OR status LIKE 'WAITING_%')").get(run.agentId) ||
+        db.sqlite.prepare("SELECT 1 FROM background_waits WHERE conversation_id=? AND state='waiting'").get(id)) return;
+    const {agent,workspacePath}=this.checkPrompt(conversation,"compact");
+    const access=this.accessKey(agent,conversation,workspacePath);
+    const current=()=>db.sqlite.prepare(`SELECT system_prompt FROM cognition_prompt_baselines
+      WHERE conversation_id=? AND access_key=? AND session_id=? AND epoch=?`).get(id,access,session.id,session.compactionEpoch)?.system_prompt;
+    const systemPrompt=current();
+    if (typeof systemPrompt!=="string" || agent.providerId!==run.providerId || db.getProvider(agent.providerId)?.isolationMode==="l3-docker") return;
+    const {provider,home}=this.agents.getAgentProvider(agent,conversation.projectId,access);
+    if (!provider.compactIdle || home!==session.isolatedHomeDir) return;
+    signal.throwIfAborted();
+    // If interrupted between dispatch and confirmation, rebuild from durable
+    // messages. A foreground turn must never resume a half-compacted thread.
+    db.upsertAgentSession({...session,status:"invalid",updatedAt:new Date().toISOString()});
+    const receipt=await provider.compactIdle(session.externalSessionId,{agentId:agent.id,workspacePath,
+      worktreePath:session.worktreePath,modelName:agent.modelName,systemPrompt},signal);
+    if(signal.aborted || this.stopping || current()!==systemPrompt || db.getConversation(id)?.activeRunId || db.latestMessageSeq(id)!==through) return;
+    db.upsertAgentSession({...session,status:"idle",updatedAt:new Date().toISOString()});
+    return receipt;
   }
 
   private scheduleCompaction(execution: Execution, underPressure: boolean): void {

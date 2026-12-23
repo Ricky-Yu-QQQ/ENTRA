@@ -1,6 +1,7 @@
+import { MemoryRuntimePicker } from "./memory-runtime-picker";
 import { Match, Show, Switch, createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
-import { AgentAvatarDesignSchema, AgentAvatarSchema, isGrayAvatarTint, WorkspaceHostIdSchema, type AgentAvatar } from "@entra/contracts";
+import { ConversationRuntimeSchema, type ConversationRuntime, AgentAvatarDesignSchema, AgentAvatarSchema, isGrayAvatarTint, WorkspaceHostIdSchema, type AgentAvatar } from "@entra/contracts";
 import { ApiError, api, apiAt, requestId } from "./api";
 import { read, save, t } from "./preferences";
 import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
@@ -16,6 +17,7 @@ type Draft = {
   color: AgentAvatar;
   design: StudioDesign;
   hostId: string;
+  memoryRuntime?: ConversationRuntime|null;
   runtime: RuntimeSelection;
   requestId: string;
   greetingLanguage: string;
@@ -27,6 +29,7 @@ function loadDraft(key: string): Draft {
   try { saved = JSON.parse(read(key) ?? "{}") ?? {}; } catch { /* Ignore malformed preferences. */ }
   const string = (value: unknown) => typeof value === "string" ? value : "";
   return {
+    memoryRuntime: ConversationRuntimeSchema.nullish().safeParse(saved.memoryRuntime).data,
     hostId: WorkspaceHostIdSchema.safeParse(saved.hostId).data ?? "",
     requestId: string(saved.requestId),
     greetingLanguage: string(saved.greetingLanguage),
@@ -111,7 +114,7 @@ export function CreateAgentPane(p: {
     const previous = draft.requestId;
     const greetingLanguage = draft.greetingLanguage || t("zh-CN", "en");
     const id = previous || requestId();
-    const input = { name, providerId, modelName, avatarId: draft.color, avatarDesign: draft.design,
+    const input = { name, providerId, modelName, memoryRuntime: hostId ? undefined : draft.memoryRuntime, avatarId: draft.color, avatarDesign: draft.design,
       reasoningEffort: reasoningEffort || undefined, greetingLanguage };
     setBusy(true);
     setError("");
@@ -152,6 +155,7 @@ export function CreateAgentPane(p: {
               change={(hostId) => { if (hostId !== draft.hostId) update({ hostId, runtime: { ...emptyRuntime } }); }} />
           </div>
           <Show when={!draft.hostId}>
+            <MemoryRuntimePicker value={draft.memoryRuntime} change={memoryRuntime=>update({memoryRuntime})} disabled={locked()} report={p.w.report}/>
             <RuntimeModelPicker runtimes={p.w.providers()} catalog={p.w.runtimeCatalog} value={draft.runtime}
               change={(runtime) => update({ runtime })} manage={p.manage} disabled={busy()} />
           </Show>

@@ -76,3 +76,16 @@ it("rejects an overlong brief before trimming in MCP",()=>{
  expect(conditionalInputs.start_task.safeParse(input).success).toBe(false)
  expect(conditionalInputs.start_task.safeParse({...input,description:input.description.trim()}).success).toBe(true)
 })
+
+it("versions only stable tool definitions and freezes each mounted inventory", async ()=>{
+ const {RunToolMetrics}=await import("../src/run-tool-metrics.js");
+ const tools=[{name:"alpha",description:"One",inputSchema:{type:"object"}},{name:"beta",description:"Two",inputSchema:{}}];
+ const m=new RunToolMetrics();
+ const first=m.catalog(tools);
+ const second=m.catalog([...tools].reverse());
+ expect(second).toEqual(first);
+ expect(first.toolCatalogVersion).toMatch(/^[0-9a-f]{64}$/);
+ expect(new RunToolMetrics().catalog([...tools].reverse()).toolCatalogVersion).toBe(first.toolCatalogVersion);
+ expect(new RunToolMetrics().catalog([{...tools[0],description:"Changed"}]).toolCatalogVersion).not.toBe(first.toolCatalogVersion);
+ expect(m.catalog([]).tools).toEqual(tools);
+});

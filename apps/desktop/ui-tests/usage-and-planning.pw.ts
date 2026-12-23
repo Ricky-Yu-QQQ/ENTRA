@@ -582,8 +582,36 @@ test("keeps Bot planning records usable after missing or failed detail requests"
   await page.route(taskPath, route => route.fulfill({ status: 503, json: { message: "任务暂不可用" } }), { times: 1 });
   await action(/巡检任务/u).click();
   await expect(panel.getByRole("alert")).toContainText("任务暂不可用");
+  await page.route(taskPath,async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),externalActions:[
+      {actionId:"one",canCheck:true,kind:"gmail_send",phase:"unknown",version:1,canRetry:false,lastCheckedAt:null},
+      {actionId:"two",kind:"github_write_issue",phase:"confirmed",version:2,canRetry:false,lastCheckedAt:null},
+    ],peerUsage:{partial:false,inputTokens:25,outputTokens:6,coveredInput:25,cacheRate:0.8,
+      runs:[{id:"other",host:"remote",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,input:25,output:6,cachedInput:20}]},
+      usage:{partial:true,inputTokens:100,outputTokens:42,cacheRate:0.5,coveredInput:80,
+      runs:[{id:"run",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,role:"execute",input:100,output:42,cachedInput:40}]}}});
+  },{times:1});
   await action("重试").click();
   await expect(panel.locator(".context-record")).toContainText("核实发布进度");
+  await expect(panel).toContainText("结果未知，待核实");
+  await expect(panel).toContainText("github_write_issue · 已确认");
+  await expect(action("批准")).toHaveCount(0);
+  await panel.locator("summary").filter({hasText:"本机用量"}).click();
+  await expect(panel).toContainText("缓存命中率 50.0%");
+  await expect(panel).toContainText("100 / 40 / 42");
+  await panel.locator("summary").filter({hasText:"远端用量"}).click();
+  await expect(panel).toContainText("25 / 20 / 6");
+  const checks: unknown[]=[];
+  await page.route(taskPath+"/check-action",route=>{
+    checks.push(route.request().postDataJSON());
+    return route.fulfill({json:{actionId:"one",kind:"gmail_send",phase:"confirmed",version:2,canRetry:false,lastCheckedAt:new Date().toISOString()}});
+  });
+  await expect(action("只读核实")).toHaveCount(1);
+  await page.screenshot({path:"build/check-action.png"});
+  await action("只读核实").click();
+  await expect.poll(()=>checks).toEqual([{actionId:"one",version:1}]);
+  await expect(action("只读核实")).toHaveCount(0);
   await action("返回列表").click();
   await action("返回助手资料").click();
   await action("自动化").click();

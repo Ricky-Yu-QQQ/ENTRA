@@ -157,14 +157,31 @@ lines.on("line", report(({ id, method, params, result }) => {
       interval.unref();
       break;
     }
+    case "thread/compact/start":
+      assert.equal(params.threadId,threadId);
+      reply(id,{});
+      notify("item/completed",{threadId:"other",turnId:"wrong",item:{type:"contextCompaction"}});
+      notify("item/completed",{threadId,turnId:"paid",item:{type:"contextCompaction"}});
+      notify("turn/completed",{threadId,turn:{id:"paid",status:"completed"}});
+      break;
     case "thread/start":
     case "thread/resume":
       assert.ok(initialized);
       assert.equal(params.cwd, process.cwd());
+      if(params.model==="idle-compaction") {
+        assert.equal(method,"thread/resume");
+        assert.equal(params.sandbox,"read-only");
+        assert.equal(params.approvalPolicy,"never");
+        assert.equal(params.config.mcp_servers,undefined);
+        assert.equal(params.config.features.apps,false);
+        threadId=params.threadId;
+        reply(id,{thread:{id:threadId}});
+        break;
+      }
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
-          !process.env.EXPECT_DENIED && params.config.apps._default.default_tools_approval_mode === "writes" ? false : undefined);
+          undefined);
         threadId = params.threadId || "test-" + process.pid;
         reply(id, { thread: { id: threadId } });
         break;
@@ -243,6 +260,12 @@ lines.on("line", report(({ id, method, params, result }) => {
         command("item/commandExecution/requestApproval", "approve", { ...base(), itemId: "shell", command: "git status",
           availableDecisions: ["accept", "decline", "cancel", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git"] } }] });
         return;
+      }
+      if (text === "late-precompact") {
+        usage(30, 8, 4);
+        update("item/completed",{item:{type:"contextCompaction",id:"compact"}});
+        usage(5, 1, 1);
+        totals = { inputTokens:0,cachedInputTokens:0,outputTokens:0 };
       }
       if (text === "image") assert.equal(params.input[1].url, "data:image/png;base64,AA==");
       usage(10, 2, 3);
@@ -907,6 +930,9 @@ describe("Codex app-server", () => {
     await driver.prompt(session.id, { text: "image", runId: "next", attachments: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
     await stream.next("run_finished", "next");
     expect(stream.metrics("next")).toMatchObject({ contextWindow: 1000, contextUsed: 13, inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+    await driver.prompt(session.id,{text:"late-precompact",runId:"reset"});
+    await stream.next("run_finished","reset");
+    expect(stream.metrics("reset")).toMatchObject({inputTokens:45,outputTokens:8});
     expect(stream.terminals("first")).toHaveLength(1);
   });
 
@@ -929,25 +955,52 @@ describe("Codex app-server", () => {
   });
 
   it.each(["codex/0.179.0","codex/0.178.0","codex/0.171.0","codex/9.0.0","unknown"])(
-    "defaults to deferred steering when requested and resets it on resume (%s)", async userAgent => {
+    "uses immediate steering across resume (%s)", async userAgent => {
       const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });
-      expect(initial.supportsDeferredSteer).toBe(false);
-      const background = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: true,
+      expect(initial.supportsSteer).toBe(true);
+      const background = await driver.resume(initial.id, { workspacePath: workspace,
         askRuntimeConnectors: true });
-      expect(background.supportsDeferredSteer).toBe(true);
-      const user = await driver.resume(initial.id, { workspacePath: workspace, deferSteer: false, askRuntimeConnectors: false });
-      expect(user.supportsDeferredSteer).toBe(false);
+      expect(background).not.toHaveProperty("supportsDeferredSteer");
+      expect(background.supportsSteer).toBe(true);
+      const user = await driver.resume(initial.id, { workspacePath: workspace,  askRuntimeConnectors: false });
+      expect(user.supportsSteer).toBe(true);
     },
   );
 
-  it("can disable deferred Codex steering without disabling active steering", async()=>{
-    vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:deferred:0.178.0");
+  it("waits for a confirmed idle compaction on the expected native thread",async()=>{
+    const options=await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.180.0"}});
+    const driver=keep(new CodexAppServerDriver(options));
+    const run=(signal:AbortSignal)=>driver.compactIdle("original-thread",{workspacePath:workspace,modelName:"idle-compaction"},signal);
+    await expect(run(new AbortController().signal)).resolves.toEqual({turnId:"paid"});
+    await expect(run(AbortSignal.abort())).rejects.toThrow();
+  });
+
+  it("interrupts idle compaction after the RPC acknowledgement without waiting for a receipt", async()=>{
+    const driver=keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const stop=new AbortController();
+    const close=vi.fn(async()=>{});
+    const request=vi.fn(async(method:string)=>{
+      if(method==="thread/resume")return {thread:{id:"original"}};
+      if(method==="thread/compact/start")queueMicrotask(()=>stop.abort());
+      return {};
+    });
+    const connect=vi.spyOn(driver as never,"connect").mockResolvedValue({rpc:{request,close},cwd:workspace} as never);
+    const pending=driver.compactIdle("original",{workspacePath:root,worktreePath:workspace,
+      systemPrompt:"Frozen",projectInstructions:"Rules"},stop.signal);
+    await expect(Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve("hung"),400))])).rejects.toThrow();
+    expect(close).toHaveBeenCalled();
+    expect(connect.mock.calls[0][0]).toBe(workspace);
+    expect(request).toHaveBeenCalledWith("thread/resume",expect.objectContaining({developerInstructions:"Frozen\n\nRules",cwd:workspace}));
+  });
+
+  it("can disable Codex steering by version", async()=>{
+    vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:active:0.178.0");
     const options = await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.178.0",EXPECT_DENIED:"1"}});
     const driver = keep(new CodexAppServerDriver(options));
-    const session=await driver.createSession({workspacePath:workspace,deferSteer:true,askRuntimeConnectors:true});
-    expect(session).toMatchObject({supportsSteer:true,supportsDeferredSteer:false});
+    const session=await driver.createSession({workspacePath:workspace,askRuntimeConnectors:true});
+    expect(session).toMatchObject({supportsSteer:false});
   });
 
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
@@ -1109,7 +1162,7 @@ describe("Antigravity ACP handoff", () => {
   async function running(version = "1.6.1") {
     vi.stubEnv("PATH", root);
     const driver = keep(new AntigravityAcpDriver(await fakeOptions("acp", { providerEnv: { AGY_FIXTURE: version } })));
-    const session = await driver.createSession({ workspacePath: workspace, deferSteer: true });
+    const session = await driver.createSession({ workspacePath: workspace });
     const events = await track(driver, session.id);
     await driver.prompt(session.id, { runId: "original", text: "begin" });
     await events.next("tool_call");
@@ -1119,7 +1172,7 @@ describe("Antigravity ACP handoff", () => {
 
   it.each(["1.5.30", "1.5.32", "1.6.1", "9.0.0", "unknown"])("keeps one open tool and one reply across successive prompts on %s", async version => {
     const { events, append, session } = await running(version);
-    expect(session.supportsDeferredSteer).toBe(true);
+    expect(session.supportsSteer).toBe(true);
     await append("middle ");
     await vi.waitFor(() => expect(events.text("original")).toBe("first middle "));
     expect(events.terminals("original")).toHaveLength(0);

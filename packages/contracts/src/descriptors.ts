@@ -120,6 +120,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "providerId", type: "String" },
       { name: "modelName", type: "String", nullable: true },
       { name: "workspaceRuntime", type: "ConversationRuntimeModel", nullable: true },
+      { name: "memoryRuntime", type: "ConversationRuntimeModel", nullable: true },
       { name: "avatarId", type: "String", nullable: true },
       { name: "avatarDesign", type: "AgentAvatarDesign", nullable: true },
       { name: "reasoningEffort", type: "String", nullable: true },
@@ -136,6 +137,7 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
   {
     name: "TraceMetrics",
     fields: [
+      { name: "usagePartial", type: "bool", nullable: true },
       { name: "contextUsed", type: "int", nullable: true },
       { name: "contextWindow", type: "int", nullable: true },
       { name: "ttftMs", type: "double" },

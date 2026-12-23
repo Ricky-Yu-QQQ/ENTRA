@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AssistantMessaging } from "@entra/core";
+import { AssistantMessaging, UserInputs } from "@entra/core";
 import { CodexAppServerDriver } from "@entra/providers";
 import { EntraDatabase } from "@entra/storage";
 import { expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
     let app = createEntraServer(fixture.options);
     const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
     const inputs = new Map<string, string>();
+    const allowedWrites:boolean[]=[];
     const side = Promise.withResolvers<void>();
     const hold = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
@@ -31,6 +32,10 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
     const prompt = CodexAppServerDriver.prototype.prompt;
     const stub = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (session, input) {
       inputs.set(input.runId, input.text);
+      if (input.text.includes("Recovered after reboot")) {
+        const context=mounts.mock.calls.find(([ctx])=>ctx.run.id===input.runId)?.[0];
+        if (context?.connectorFence) allowedWrites.push(context.connectorFence()());
+      }
       if (mode === "cancel wait" && input.text.includes('"body":"Parallel check Beta"')) await second.promise;
       if (input.text.includes('"body":"Parallel check ')) await release.promise;
       if (input.text.includes('"body":"Verify inventory"')) await side.promise;
@@ -42,7 +47,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(response.statusCode, response.body).toBe(status);
       return response.json();
     }
-    async function callTool(runId: string, name: string, args: object, schemas = false) {
+    async function callTool(runId: string, name: string, args: object, schemas = false, checkDelivery = false) {
       const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
       const server = mounts.mock.results[index]?.value?.server;
       if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
@@ -52,6 +57,12 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (checkDelivery) {
+        for (const name of ["update_task","message_workspace"]) {
+          const tool=result.tools.find((item:{name:string})=>item.name===name);
+          expect(tool?.description).toMatch(/deliveryMode.*normal.*immediate.*requestId.*retr/i);
+        }
+      }
       if (schemas) return Object.fromEntries(result.tools.map((t: { name: string; inputSchema: object }) => [t.name, t.inputSchema]));
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
@@ -90,7 +101,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect.soft(await tool("wait_for",{condition:"timer",timeout:10})).toMatchObject({isError:true});
       expect.soft(await tool("remember",{title:"inventory",content:"user preference"})).toMatchObject({isError:true});
       if (mode === "automatic") {
-        const tools = await callTool(origin, "", {}, true);
+        const tools = await callTool(origin, "", {}, true, true);
         expect(Object.keys(tools.start_task.properties).sort()).toEqual(
           ["artifactIds", "dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
         expect(tools.start_task.additionalProperties).toBe(false);
@@ -211,10 +222,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(links[1]).toBeTruthy();
         expect(links[1]).toBe(links[2]);
       });
-      const combined = reports().find(report => report.includes("Alpha evidence END"))!;
+      const combined = reports().find(report => report.includes("Parallel check Alpha"))!;
       if (mode === "wait_for all") expect(combined).toContain("Combine parallel evidence");
       for (const { taskId } of parallel) expect(combined).toContain(taskId);
-      for (const label of ["Alpha", "Beta"]) expect(combined.split(label + " evidence END")).toHaveLength(2);
+      expect(Buffer.byteLength(combined)).toBeLessThan(32000);
+      expect(combined).not.toContain("evidence END");
       const results = JSON.parse(combined.split("<workspace_results>\n")[1].split("\n</workspace_results>")[0]);
       for (const label of ["Alpha","Beta"]) {
         const item = results.find((row: {title:string}) => row.title === label);
@@ -223,8 +235,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         const original = (await api("GET", "/api/conversations/" + item.threadId + "/messages")).messages.find((row: {id:string}) => row.id===item.messageId);
         expect(original?.content.length).toBe(32000);
         expect(original.content).toBe(expected);
-        expect(item?.body?.length).toBe(32000);
-        expect(item.body).toBe(expected);
+        expect(item.body).toBeUndefined();
+        expect(item.fullAnswerBytes).toBe(Buffer.byteLength(expected));
         expect(item.request).toBe("Parallel check " + label);
         expect(item.messageId).toBeTruthy();
       }
@@ -240,12 +252,21 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         }
         expect(db.getTask(cancelled.waitId)).toBeUndefined();
         expect(db.getTask(group.waitId)).toBeUndefined();
+        if (mode!=="automatic") {
+          const wait=db.sqlite.prepare("SELECT conversation_id FROM background_waits WHERE id=?").get(pending.waitId)!;
+          new UserInputs(db.sqlite).record(String(wait.conversation_id),"later-user-correction");
+          if (mode==="cancel wait") {
+            // A pre-upgrade timer carries no authorization snapshot.
+            db.sqlite.prepare("DELETE FROM write_authorizations WHERE task=?").run(pending.waitId);
+          }
+        }
         db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);
       } finally { db.close(); }
       app = createEntraServer(fixture.options);
       await app.ready();
       await vi.waitFor(() => expect([...inputs.values()].filter(text => text.includes("Recovered after reboot"))).toHaveLength(1), { timeout: 6000 });
       await idle();
+      expect(allowedWrites).toEqual([mode==="automatic"]);
       expect(wakes()).toHaveLength(1);
     } finally {
       second.resolve();

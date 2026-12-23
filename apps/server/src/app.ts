@@ -1,3 +1,8 @@
+import {deliveryDecision,deliveryInput} from "./notification-delivery.js";
+import { NativeMemory } from "./runtime-dream-provider.js";
+import { actionSummary, checkExternalAction } from "./external-write.js";
+import { IdleJobScheduler } from "./idle-jobs.js";
+import { taskLedger } from "@entra/core";
 import { privateWork } from "./private-work.js";
 import { firstReceipt } from "./first-receipt.js";
 import { sendArtifact } from "./execution-files.js";
@@ -46,6 +51,7 @@ import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeR
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 import { createLinkPreview } from "./link-preview.js";
+import { localCatalogVersion } from "./local-run-tools.js";
 import { LocalRunMcp } from "./local-mcp.js";
 import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
@@ -60,6 +66,7 @@ import { shareDot, revision } from "./dot-mcp/workspace.js";
 import { DotBridge } from "./dot-mcp/bridge.js";
 
 export interface EntraServerOptions {
+  startupSignal?: AbortSignal;
   dotMcp?: DotConfig;
   /** In-process transport used by integration tests. */
   externalChat?: DotBridge;
@@ -75,6 +82,9 @@ export interface EntraServerOptions {
   port?: number;
   tailscale?: TailscaleService;
   dreamProvider?: DreamModelProvider;
+  /** Only adapters independently verified for isolated, tool-free execution may register here. */
+  allowIdleCompaction?:()=>boolean;
+  memoryAdapters?: ReadonlyMap<string,(runtime:z.infer<typeof ConversationRuntimeSchema>,signal:AbortSignal)=>DreamModelProvider>;
   dreamOnRunFinished?: boolean;
   dreamIntervalMs?: number;
   routinePollIntervalMs?: number;
@@ -102,6 +112,7 @@ const createAgentBody = z.object({
   providerId: z.string().min(1),
   modelName: ModelNameSchema.nullish(),
   workspaceRuntime: ConversationRuntimeSchema.nullish(),
+  memoryRuntime: ConversationRuntimeSchema.nullish(),
   avatarId: AgentAvatarSchema.nullish(),
   avatarDesign: AgentAvatarDesignSchema.nullish(),
   reasoningEffort: ReasoningEffortSchema.nullish(),
@@ -112,7 +123,7 @@ const createAgentBody = z.object({
   greetingLanguage: z.enum(["zh-CN", "en"]).optional(),
 });
 const workspaceAgentCreationBody = createAgentBody.pick({
-  workspaceRuntime: true, providerId: true, avatarId: true, avatarDesign: true, reasoningEffort: true,
+  memoryRuntime:true, workspaceRuntime: true, providerId: true, avatarId: true, avatarDesign: true, reasoningEffort: true,
 }).extend({
   name: createAgentBody.shape.name.max(100),
   requestId: z.string().uuid().transform((id) => id.toLowerCase()),
@@ -292,6 +303,8 @@ function isWebPath(url: string): boolean {
 
 export function createEntraServer(options: EntraServerOptions = {}): FastifyInstance {
   const app = Fastify({
+    // Startup owns the deadline so a timed-out hook cannot outlive its database.
+    pluginTimeout: 180_000,
     routerOptions: { maxParamLength: 193 },
     logger: options.logger ? {
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
@@ -353,8 +366,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     const address = app.server.address();
     return address && typeof address === "object" ? address.port : options.port || 3192;
   };
-  const refreshTailscale = async () => {
-    const status = await tailscale.getStatus(getPort());
+  const refreshTailscale = async (probeSignal?:AbortSignal) => {
+    const status = await tailscale.getStatus(getPort(),probeSignal);
+    probeSignal?.throwIfAborted();
     auth.updateTailnetHosts(status.tailnetIp, status.magicDns);
     return status;
   };
@@ -376,6 +390,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let execution: ExecutionCoordinator | undefined;
   let journal: A2uiActionJournal;
   let agents: AgentService;
+  let nativeMemory: NativeMemory;
+  const nativeEnabled = !options.memoryAdapters && process.platform === "darwin" &&
+    !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1");
+  const memoryProviders = new Set(options.memoryAdapters?.keys() ?? (nativeEnabled ? ["codex-app-server"] : []));
+  const summaries = new Map<string,AbortController>();
+  function memoryProvider(runtime:z.infer<typeof ConversationRuntimeSchema>, stop:AbortSignal, agent:string, thread:string) {
+    return options.memoryAdapters ? options.memoryAdapters.get(runtime.providerId)?.(runtime,stop)
+      : nativeEnabled ? nativeMemory.provider(runtime,stop,agent,thread) : undefined;
+  }
   const listBots = () => agents.listAgents().filter(a => a.providerId !== dotProviderId || a.id === dotId);
   let conversations: ConversationService;
   let assistantMessaging: AssistantMessaging;
@@ -404,6 +427,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let localMcp: LocalRunMcp | undefined;
   let connectors: ConnectorService | undefined;
   let dream: DreamAgent;
+  let idleJobs: IdleJobScheduler | undefined;
+  const allowCompact=options.allowIdleCompaction ?? (()=>process.env.ENTRA_EXPERIMENTAL_IDLE_COMPACTION==="1");
+  const compactRuns=new Map<string,string>();
+  const compacting=new Set<Promise<void>>();
   let dreamTimer: NodeJS.Timeout | undefined;
   const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
   const dreamRequests = new Map<string, { run: AuditedDreamRun; completion: Promise<AuditedDreamRun> }>();
@@ -438,7 +465,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const queueDream = (input: DreamRunInput) => {
     if (agents.getAgent(input.agentId).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own memory");
     const key = JSON.stringify([input.userId, input.agentId, agents.getAgent(input.agentId).projectId,
-      input.conversationId, input.trigger, input.since, input.scope]);
+      input.conversationId, input.trigger, input.since, input.scope, input.range?.afterSeq, input.range?.throughSeq]);
     const existing = dreamRequests.get(key);
     if (existing) return existing;
     const run = dream.startRun(input);
@@ -454,7 +481,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     void completion.then(remove, remove);
     return job;
   };
-  const runDream = async (input: DreamRunInput) => queueDream(input).completion;
   const logDreamError = (err: unknown) => { app.log.warn({ err }, "Background Dream run failed"); };
 
   // Admin and paired devices are credentials for the same local workspace user.
@@ -471,13 +497,30 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     return context;
   };
 
+  const startupAt = performance.now();
+  const lifecycle = new AbortController();
+  const signal = options.startupSignal ? AbortSignal.any([lifecycle.signal, options.startupSignal]) : lifecycle.signal;
   app.addHook("onReady", async () => {
+    const start = performance.now();
+    const phase = (name: string) => {
+      signal.throwIfAborted();
+      files.reportStartupPhase(name);
+      app.log.info({phase: name, elapsedMs: Math.round(performance.now() - start)}, "Daemon startup");
+    };
+    let deadline: NodeJS.Timeout | undefined;
     files.acquireDaemonLock();
     try {
+      phase("opening");
       const token = localDebug ? undefined : options.authToken ?? process.env.ENTRA_LOCAL_TOKEN ?? loadLocalToken(files.dataDir);
       const allowedHosts = options.allowedHosts ?? (process.env.ENTRA_ALLOWED_HOSTS ?? "")
         .split(",").map((host) => host.trim()).filter(Boolean);
-      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"), {files});
+      database = new EntraDatabase(join(files.dataDir, "entra.sqlite"), {files, onPhase: phase});
+      phase("services");
+      deadline = setTimeout(() => lifecycle.abort(new Error("Daemon service initialization timed out")), 60_000);
+      const cancelled = new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+      });
+      void cancelled.catch(() => undefined);
       pairing = new PairingService(database, files.dataDir);
       auth = new LocalAuth(token, allowedHosts, (deviceToken) => {
         const meshId = workspaceHosts?.mobileDeviceId(deviceToken);
@@ -487,6 +530,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
       agents = createAgentService(database, files, { ...options, acpProviders });
+      nativeMemory = new NativeMemory(agents,database,signal);
       runnerUpdates = new RunnerUpdates(files, agents, !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1"), options.runnerFetch);
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
@@ -530,20 +574,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         runtimeConnectorsDisabled: (providerId) => integrations.runtimeDisabled(providerId),
         workspaceInbox: (run, floor) => workspaceDelegations.inbox(run, floor),
         workspaceInteraction: (run) => workspaceDelegations.incomingInteraction(run),
-        summarizeThread: provider instanceof OpenAICompatibleDreamProvider ? (input) => provider.summarizeThread(input) : undefined,
+        summarizeThread: async (input,thread) => {
+          const conversation = database!.getConversation(thread);
+          if (!conversation || privacy.hidden(thread) || conversation.activeRunId) return;
+          const agent = database!.getAgent(conversation.agentId);
+          if (!agent || agent.providerId === dotProviderId) return;
+          const runtime = agent.memoryRuntime;
+          if (!runtime) {
+            if (database!.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
+            return provider instanceof OpenAICompatibleDreamProvider ? provider.summarizeThread(input) : undefined;
+          }
+          if (!memoryProviders.has(runtime.providerId) || dreamJobs.has(agent.id)) return;
+          const controller = new AbortController();
+          summaries.set(thread,controller);
+          try {
+            const stop = AbortSignal.any([controller.signal,signal]);
+            const adapter = memoryProvider(runtime,stop,agent.id,thread);
+            const result = await adapter?.summarizeThread?.(input);
+            if (!stop.aborted && !privacy.hidden(thread)) return result;
+          } finally { summaries.delete(thread); }
+        },
         checkNativeAction: run => firstReceipt(database!,run).check(),
+        toolCatalogVersion: () => localCatalogVersion,
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant
             ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
           waits, workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
-            (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message),
+            (...args) => execution!.steerTask(...args),
             () => execution!.beforeDispatch(context.run),
             () => execution!.endHandoff(context.run.id)),
           channelTools: channels.tools(context.run),
         }),
-        dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
         isTrackedTask: (task) => tasks.isTrackedTask(task),
         enqueueChatPrompt: (conversation, description, options) => tasks.createTask({
@@ -561,6 +624,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         : workspaceDelegations.acceptMail(route.peer,route.scope.slice(5),route.target,body,bound,data);
       waits = new BackgroundWaits(database, journal, assistantMessaging, tasks, workspaceDelegations, integrations);
       await mcp.listen();
+      phase("runners");
       if (options.dotMcp) {
         if (localDebug || dot) throw Error("Dot MCP requires an authenticated daemon and a dedicated listener");
         dot = createDotBridge(files.dataDir, options.dotMcp);
@@ -586,14 +650,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const dockerCommands = new Set(["docker", ...acpProviders.flatMap(({ docker }) =>
         docker?.dockerCommand ? [docker.dockerCommand] : [])]);
       const reconcile = Promise.all([...dockerCommands].map((dockerCommand) =>
-        new DockerSandboxExecutor({ dockerCommand }).reconcileContainers().catch((error: unknown) =>
-          app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
+        new DockerSandboxExecutor({ dockerCommand }).reconcileContainers(signal).catch((error: unknown) =>
+          !signal.aborted && app.log.warn({ err: error, dockerCommand }, "Could not reconcile Docker sandbox containers"))));
       const started = performance.now();
-      await Promise.all([agents.initialize((profile) => {
+      await Promise.race([cancelled, Promise.all([agents.initialize((profile) => {
+        if (signal.aborted) return;
         app.log.info({ runnerId: profile.id, phase: "background", status: profile.status,
           diagnostic: profile.diagnostic, elapsedMs: Math.round(performance.now() - started) }, "Runner startup check completed");
         publishResource("workspace_updated", {});
-      }), refreshTailscale(), reconcile]);
+      }), refreshTailscale(signal), reconcile])]);
+      signal.throwIfAborted();
+      phase("activation");
       for (const { id, diagnostic } of agents.listProviders()) {
         if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
           elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
@@ -608,6 +675,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       if (options.dotMcp && dot) {
         const address = await dot.mcp.listen({ host: "127.0.0.1", port: options.dotMcp.port });
+        signal.throwIfAborted();
         app.log.info({ address }, "Dot MCP listening");
       }
       if (!worker?.mesh) dot?.resumeDeliveries();
@@ -615,14 +683,101 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       tasks.drainQueued();
       tasks.startLeaseRecovery();
       waits.start();
+      database.sqlite.exec(`CREATE TABLE IF NOT EXISTS memory_runtime_settings(
+        agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, revision INTEGER NOT NULL DEFAULT 1)`);
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
-      if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
-        dreamTimer = setInterval(() => {
-          for (const { id: agentId, providerId } of agents.listAgents()) {
-            if (providerId === dotProviderId || dreamJobs.has(agentId)) continue;
-            void runDream({ userId: localUserId, agentId, trigger: "schedule" }).catch(logDreamError);
+      const idleMs = Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647
+        ? dreamIntervalMs : dreamOnRunFinished || memoryProviders.size || allowCompact() ? 60_000 : 0;
+      if (idleMs && (options.dreamProvider || baseURL || memoryProviders.size || allowCompact())) {
+        const db = database;
+        const jobs = idleJobs = new IdleJobScheduler(db.sqlite,allowCompact);
+        db.sqlite.exec(`CREATE TABLE IF NOT EXISTS native_compactions(
+          run TEXT PRIMARY KEY, state TEXT NOT NULL, turn TEXT, started INTEGER NOT NULL);
+          UPDATE native_compactions SET state='interrupted' WHERE state='requested'`);
+        jobs.establishBaseline();
+        const unsubscribe = journal.subscribe(event => {
+          if (!event.conversationId || signal.aborted) return;
+          if (event.type === "run_started") { jobs.cancel(event.conversationId); compactRuns.delete(event.conversationId); summaries.get(event.conversationId)?.abort(); }
+          if (!["run_finished","run_cancelled","run_failed"].includes(event.type)) return;
+          const conversation = db.getConversation(event.conversationId);
+          if (!conversation || privacy.hidden(conversation.id)) return;
+          const agent=db.getAgent(conversation.agentId);
+          if (!agent || agent.providerId===dotProviderId) return;
+          if (event.type==="run_finished" && event.runId && allowCompact()) {
+            const run=db.getTaskRun(event.runId);
+            const metrics=run?.traceMetrics;
+            if(run?.providerId==="codex-app-server" && run.sessionId && metrics && !metrics.usagePartial &&
+                jobs.scheduleCompaction({conversationId:conversation.id,agentId:agent.id,throughSeq:db.latestMessageSeq(conversation.id),
+                  used:metrics.contextUsed??0,window:metrics.contextWindow??0,
+                  alreadyCompacted:!!run.traceSteps?.some(s=>s.label==="contextCompaction")},Date.now())) {
+              compactRuns.set(conversation.id,run.id);
+            }
           }
-        }, dreamIntervalMs).unref();
+          if (agent.memoryRuntime ? !memoryProviders.has(agent.memoryRuntime.providerId)
+            : !(options.dreamProvider || baseURL) || db.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
+          jobs.register({agentId: conversation.agentId, conversationId: conversation.id, purpose: "memory",
+            throughSeq: db.latestMessageSeq(conversation.id), dueAt: Date.now()+idleMs});
+        });
+        signal.addEventListener("abort", unsubscribe, {once:true});
+        dreamTimer = setInterval(() => {
+          if (signal.aborted) return;
+          if(!allowCompact()) {
+            for(const id of compactRuns.keys()) jobs.cancel(id,"compact");
+            compactRuns.clear();
+          }
+          const job = jobs.claimDue(Date.now());
+          if (!job) return;
+          const {agentId,conversationId} = job;
+          if(job.purpose==="compact"){
+            const run=compactRuns.get(conversationId);
+            if(!run || !allowCompact() || privacy.hidden(conversationId) || summaries.has(conversationId) ||
+              !db.sqlite.prepare("INSERT OR IGNORE INTO native_compactions VALUES(?,'requested',NULL,?)").run(run,Date.now()).changes){
+              compactRuns.delete(conversationId);
+              jobs.finish(job);
+              return;
+            }
+            const operation=execution!.compactIdle(run,job.throughSeq,job.signal).then(receipt=>{
+              db.sqlite.prepare("UPDATE native_compactions SET state=?,turn=? WHERE run=?")
+                .run(receipt?"completed":job.signal.aborted?"interrupted":"skipped",receipt?.turnId??null,run);
+            },()=>{
+              db.sqlite.prepare("UPDATE native_compactions SET state=? WHERE run=?").run(job.signal.aborted?"interrupted":"unconfirmed",run);
+            }).finally(()=>{
+              if(compactRuns.get(conversationId)===run)compactRuns.delete(conversationId);
+              jobs.finish(job);
+              compacting.delete(operation);
+            });
+            compacting.add(operation);
+            return;
+          }
+          const runtime = db.getAgent(agentId)?.memoryRuntime;
+          const adapter = runtime && memoryProviders.has(runtime.providerId);
+          const revision = () => db.sqlite.prepare("SELECT revision FROM memory_runtime_settings WHERE agent=?").get(agentId)?.revision;
+          const expected = revision();
+          if (runtime ? !adapter : expected || !(options.dreamProvider || baseURL)) {
+            jobs.cancel(conversationId,"memory");
+            return;
+          }
+          const available = () => !job.signal.aborted && !signal.aborted && revision() === expected &&
+            db.getAgent(agentId)?.providerId !== dotProviderId && db.getConversation(conversationId)?.agentId === agentId &&
+            !db.getConversation(conversationId)?.activeRunId && !privacy.hidden(conversationId);
+          if (!available() || dreamJobs.has(agentId)) {
+            jobs.finish(job, Date.now()+idleMs);
+            return;
+          }
+          void Promise.resolve().then(async () => {
+            if (!available()) throw new Error("Memory lease superseded");
+            if (runtime) await validateRuntimeModel(agents,runtime);
+            if (!available()) throw new Error("Memory lease superseded");
+            const backgroundProvider = runtime && adapter ? memoryProvider(runtime,job.signal,agentId,conversationId) : undefined;
+            if (runtime && !backgroundProvider) throw new Error("Missing memory runtime");
+            return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider,
+            range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
+          }).completion;
+          }).catch(error => {
+            jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
+            if (!job.signal.aborted) logDreamError(error);
+          });
+        }, Math.min(idleMs, 5000)).unref();
       }
       const routinePollIntervalMs = options.routinePollIntervalMs ?? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 60_000);
       if (Number.isSafeInteger(routinePollIntervalMs) && routinePollIntervalMs > 0 && routinePollIntervalMs <= 2_147_483_647) {
@@ -633,68 +788,81 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (edgeRelay.getStatus().enabled) {
         edgeRelay.start(new EdgeRelayDispatcher(database, tasks, routines, options.edgeRelayTaskMap ?? readEdgeRelayTaskMap()));
       }
+      phase("ready");
     } catch (error) {
-      await agents?.stopStartupChecks();
-      connectors?.close();
-      mail?.stop();
-    await workspaceHosts?.stop();
-      await workspaceDelegations?.stop();
-      tasks?.stop();
-      skills?.stop();
-      try {
-        link?.stop();
-        await dot?.close();
-        waits?.stop();
-        await localMcp?.close().catch(() => undefined);
-        database?.close();
-        database = undefined;
-      } finally {
-        files.releaseDaemonLock();
-      }
+      lifecycle.abort(error);
+      await closeResources().catch(cause => app.log.error({err: cause}, "Startup cleanup failed"));
       throw error;
+    } finally {
+      clearTimeout(deadline);
     }
   });
   app.addHook("onListen", async () => {
+    if (signal.aborted) return;
     if (!localDebug) workspaceHosts.listening();
+    app.log.info({phase:"listening",elapsedMs:Math.round(performance.now()-startupAt)}, "Daemon listening");
   });
-  app.addHook("preClose", async () => {
-    mail?.stop();
-    await workspaceHosts?.stop();
-    await workspaceDelegations?.stop();
-  });
-  app.addHook("onClose", async () => {
-    waits?.stop();
-    peers?.stop();
-    channels?.stop();
-    await login?.close();
-    link?.stop();
-    await dot?.close();
-    await agents?.stopStartupChecks();
-    connectors?.close();
-    await edgeRelay.stop();
-    clearInterval(dreamTimer);
+  let stopping: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
+  function stopIngress() {
+    lifecycle.abort();
+    return stopping ??= (async () => {
+      const failures: unknown[] = [];
+      for (const close of [() => mail?.stop(), () => workspaceHosts?.stop(), () => workspaceDelegations?.stop()]) {
+        try { await close(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw failures[0];
+    })();
+  }
+  function closeResources() {
+    return closing ??= shutdown();
+  }
+  // onClose observes the same promise and reports the original failure after releasing the lock.
+  app.addHook("preClose", async () => stopIngress().catch(() => undefined));
+  app.addHook("onClose", async () => closeResources());
+  async function shutdown() {
+    // Do not leave the lock or database open if one subsystem fails to stop.
+    const failures: unknown[] = [];
+    const stop = async (operation: () => unknown) => {
+      try { await operation(); } catch (error) { failures.push(error); }
+    };
     try {
-      await runnerUpdates?.close();
-      await routines?.stop();
-      tasks?.stop();
-      const shutdown = await Promise.allSettled([execution?.shutdown(), localMcp?.close(), tailscale.close(), agents?.stopRunnerLogins()]);
+      clearInterval(dreamTimer);
+      idleJobs?.stop();
+      await Promise.allSettled(compacting);
+      await stop(stopIngress);
+      await stop(() => waits?.stop());
+      await stop(() => peers?.stop());
+      await stop(() => channels?.stop());
+      await stop(() => login?.close());
+      await stop(() => link?.stop());
+      await stop(() => dot?.close());
+      await stop(() => agents?.stopStartupChecks());
+      await stop(() => connectors?.close());
+      await stop(() => edgeRelay.stop());
+      await stop(() => runnerUpdates?.close());
+      await stop(() => routines?.stop());
+      await stop(() => tasks?.stop());
+      await Promise.all([
+        stop(() => execution?.shutdown()), stop(() => localMcp?.close()),
+        stop(() => tailscale.close()), stop(() => agents?.stopRunnerLogins()),
+      ]);
       await Promise.allSettled(dreamJobs.values());
       try {
         if (database) skills?.flushMirrors();
       } catch (error) {
         app.log.error({ err: error }, "Could not flush skill mirrors at shutdown");
       }
-      const failure = shutdown.find((result) => result.status === "rejected");
-      if (failure) throw failure.reason;
+      if (failures.length) throw failures[0];
     } finally {
-      skills?.stop();
       try {
+        await stop(() => skills?.stop());
         database?.close();
       } finally {
         files.releaseDaemonLock();
       }
     }
-  });
+  }
 
   app.addHook("onRequest", async (request, reply) => {
     auth.guard(request, getPort());
@@ -1274,6 +1442,42 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return agents.runnerLogin(id);
       },
     });
+    routes.get("/api/conversations/:id/notifications", request => {
+      const { id } = z.object({id:z.string().min(1)}).parse(request.params);
+      if (privacy.hidden(id)) throw new ServiceError(404,"Conversation unavailable");
+      const items = database!.sqlite.prepare(`SELECT n.message_id AS messageId,n.intent,n.version,m.seq
+        FROM message_notifications n JOIN messages m ON m.id=n.message_id
+        WHERE m.conversation_id=? AND n.read_at IS NULL ORDER BY m.seq DESC LIMIT 100`).all(id);
+      return {items};
+    });
+    routes.post("/api/conversations/:id/notifications/delivery", request=>{
+      const {id}=parseBody(idParams,request.params);
+      if(privacy.hidden(id))throw new ServiceError(404,"Conversation unavailable");
+      const actor=request.authPrincipal?.kind==="device"?request.authPrincipal.deviceId:"user";
+      return deliveryDecision(database!.sqlite,id,actor,parseBody(deliveryInput,request.body));
+    });
+    routes.post("/api/conversations/:id/notifications/read", request => {
+      const { id } = z.object({id:z.string().min(1)}).parse(request.params);
+      const { messageId } = z.object({messageId:z.string().min(1).max(256)}).strict().parse(request.body);
+      if (privacy.hidden(id) || database!.getMessage(messageId)?.conversationId !== id)
+        throw new ServiceError(404,"Message unavailable");
+      return journal.commit(append => {
+        const db = database!.sqlite;
+        const now = new Date().toISOString();
+        const changed = db.prepare(`UPDATE message_notifications SET read_at=?,version=version+1
+          WHERE read_at IS NULL AND message_id IN (
+            SELECT id FROM messages WHERE conversation_id=? AND seq<=(
+              SELECT m.seq FROM messages m JOIN message_notifications n ON n.message_id=m.id
+              WHERE m.id=? AND m.conversation_id=?
+            )
+          )`).run(now,id,messageId,id);
+        const item = db.prepare("SELECT version,read_at AS readAt FROM message_notifications WHERE message_id=?").get(messageId);
+        if (!item) throw new ServiceError(404,"Notification unavailable");
+        if (changed.changes) append({id:randomUUID(),type:"workspace_updated",conversationId:id,
+          payload:{ notification:{messageId,...item} },createdAt:now});
+        return item;
+      });
+    });
     routes.get("/api/conversations/:id/usage", request => {
       const { id } = parseBody(idParams, request.params);
       if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");
@@ -1285,6 +1489,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       end.setUTCHours(24, 0, 0, 0);
       const start = new Date(end.getTime() - Number(days) * 86400000);
       return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
+        background: nativeMemory.usage(start.getTime(),end.getTime(),id=>privacy.hidden(id)),
         usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
     });
     routes.get("/api/agents", () => ({ agents: listBots() }));
@@ -1309,9 +1514,15 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!owner) throw new ServiceError(404, "Record was not found");
       return { agentId: owner };
     });
+    async function validateMemoryRuntime(runtime: z.infer<typeof ConversationRuntimeSchema>) {
+      if (!memoryProviders.has(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
+      await validateRuntimeModel(agents,runtime);
+      if (nativeEnabled && !await nativeMemory.available()) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
+    }
     function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
       if (isGrayAvatarTint(input.avatarDesign?.tint)) throw new ServiceError(400, "Gray is reserved for offline Bots.");
       const agent = agents.createAgent(input);
+      if (input.memoryRuntime !== undefined) database!.sqlite.prepare("INSERT INTO memory_runtime_settings(agent) VALUES(?)").run(agent.id);
       if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
       if (!greetingLanguage) return { agent };
       const conversation = conversations.createConversation(agent.id, agent.name);
@@ -1331,6 +1542,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       await validateRuntimeModel(agents, input);
       if (input.workspaceRuntime) await validateRuntimeModel(agents, input.workspaceRuntime);
+      if (input.memoryRuntime) await validateMemoryRuntime(input.memoryRuntime);
       return reply.code(201).send(journal.commit((append) => createAgentWithGreeting(input, append)));
     });
 
@@ -1350,6 +1562,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (existing) return existing;
       await validateRuntimeModel(agents, input);
       if (input.workspaceRuntime) await validateRuntimeModel(agents, input.workspaceRuntime);
+      if (input.memoryRuntime) await validateMemoryRuntime(input.memoryRuntime);
       const result = journal.commit((append) => {
         // Another attempt may have committed while the target runtime was listing its models.
         const existing = replay();
@@ -1382,6 +1595,32 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
     });
 
+    routes.get("/api/memory-runtimes", async () => {
+      const models = [];
+      for (const providerId of memoryProviders) {
+        if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
+        if (nativeEnabled && !await nativeMemory.available()) continue;
+        for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
+          models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
+        }
+      }
+      return {models};
+    });
+    routes.patch("/api/agents/:id/memory-runtime", async request => {
+      const { id } = parseBody(idParams,request.params);
+      const {runtime} = parseBody(z.object({runtime:ConversationRuntimeSchema.nullable()}).strict(),request.body);
+      if (runtime) await validateMemoryRuntime(runtime);
+      return journal.commit(append => {
+        const agent = agents.setMemoryRuntime(id,runtime);
+        database!.sqlite.prepare(`INSERT INTO memory_runtime_settings(agent) VALUES(?)
+          ON CONFLICT(agent) DO UPDATE SET revision=revision+1`).run(id);
+        idleJobs?.resetMemoryBaseline(id);
+        for (const [thread,controller] of summaries) if (database!.getConversation(thread)?.agentId === id) controller.abort();
+        append({id:randomUUID(),type:"workspace_updated",payload:{},createdAt:agent.updatedAt});
+        return {agent};
+      });
+    });
+
     routes.patch("/api/agents/:id/workspace-runtime", async (request) => {
       const { id } = parseBody(idParams, request.params);
       const runtime = parseBody(ConversationRuntimeSchema, request.body);
@@ -1409,12 +1648,22 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       }
       return { tasks: tasks.listTasks({...filter,status:filter.status}, view).filter(t=>!privacy.hidden(t.id)) };
     });
+    routes.post("/api/tasks/:id/check-action",async request=>{
+      const {id}=parseBody(idParams,request.params);
+      const {actionId,version}=parseBody(z.object({actionId:z.string().uuid(),version:z.number().int().positive()}).strict(),request.body);
+      const action=database!.getExternalAction(actionId);
+      if (!action?.taskId || privacy.hidden(action.taskId) || !tasks.taskExecutions(id).some(item=>item.id===action.taskId))
+        throw new ServiceError(404,"Action unavailable");
+      return checkExternalAction(database!,connectors!,action.id,version);
+    });
     routes.get("/api/tasks/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
       const messages = assistantMessaging.taskMessages(task);
-      return { task, input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
+      const externalActions = work.filter(item=>!privacy.hidden(item.id)).flatMap(item=>
+        database!.listExternalActions(item.id).filter(row=>row.idempotencyKey.startsWith("connector:")).map(actionSummary));
+      return { task, externalActions, peerUsage: workspaceDelegations.usageFor(id), usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
@@ -1714,7 +1963,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return {
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
           ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
-          ...(query.replies === "1" ? { replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
+          ...(query.replies === "1" ? {
+            notifications: Object.fromEntries(database!.sqlite.prepare(`SELECT m.conversation_id AS thread,
+              n.message_id AS messageId,n.intent,n.version,n.read_at AS readAt,max(m.seq) AS seq
+              FROM message_notifications n JOIN messages m ON m.id=n.message_id GROUP BY m.conversation_id`).all()
+              .filter(row=>!internal.has(row.thread) && !privacy.hidden(String(row.thread)))
+              .map(row=>[row.thread,{messageId:row.messageId,seq:row.seq,version:row.version,intent:row.intent,read:!!row.readAt}])),
+            replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
         };

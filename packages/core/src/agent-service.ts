@@ -10,7 +10,7 @@ import { installedSkillIds } from "@entra/cognition";
 import type { Agent, ProviderCapabilities, ProviderProfile, RunnerLogin, RunnerQuota, RuntimeModel } from "@entra/contracts";
 import {
   AcpDriver, AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, ProviderRegistry, SimulatedProviderDriver,
-  ensureIsolatedHome, hostRunnerHome, isExecutable, protectedHostPaths, RunnerStartupError,
+  ensureIsolatedHome, hostRunnerHome, isExecutable, resolveRunnerExecutable, protectedHostPaths, RunnerStartupError,
   type AgentProvider, type AntigravityLogin, type DeviceLogin, type StdioProviderOptions,
 } from "@entra/providers";
 import type { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -27,6 +27,7 @@ export interface CreateAgentInput {
   providerId: string;
   modelName?: Agent["modelName"];
   workspaceRuntime?: Agent["workspaceRuntime"];
+  memoryRuntime?: Agent["memoryRuntime"];
   avatarId?: Agent["avatarId"];
   avatarDesign?: Agent["avatarDesign"];
   reasoningEffort?: Agent["reasoningEffort"];
@@ -415,7 +416,7 @@ export class AgentService {
     const now = new Date().toISOString();
     return withSkillIds(this.database.upsertAgent({
       id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: "",
-      workspaceRuntime: input.workspaceRuntime,
+      workspaceRuntime: input.workspaceRuntime, memoryRuntime: input.memoryRuntime ?? null,
       modelName: input.modelName ?? null, avatarId: input.avatarId ?? null,
       avatarDesign: input.avatarDesign ?? null, reasoningEffort: input.reasoningEffort ?? null,
       workspacePath, memoryScopes,
@@ -432,6 +433,12 @@ export class AgentService {
         ...agent, ...changes, updatedAt: new Date().toISOString(),
       }), skillIds);
     });
+  }
+
+  setMemoryRuntime(id: string, memoryRuntime: Agent["memoryRuntime"]) {
+    const { skillIds, ...agent } = this.getAgent(id);
+    if (agent.providerId === dotProviderId) throw new ServiceError(409,"Dot manages its own memory");
+    return withSkillIds(this.database.upsertAgent({...agent,memoryRuntime,updatedAt:new Date().toISOString()}),skillIds);
   }
 
   setWorkspaceRuntime(id: string, runtime: NonNullable<Agent["workspaceRuntime"]>): AgentWithSkills {
@@ -577,6 +584,10 @@ export class AgentService {
         clearTimeout(timer);
       }
     }));
+    if (this.startupStop.signal.aborted) {
+      await Promise.allSettled(pending.values());
+      return;
+    }
     this.database.transaction(() => {
       for (const profile of initialized) this.database.upsertProvider(profile);
       if (previousRoots.size) {
@@ -694,6 +705,18 @@ export class AgentService {
       const diagnostic = error instanceof RunnerStartupError ? error.diagnostic : "startup_failed";
       return { ...profile, isolatedHomeDir, status: "unavailable", diagnostic, executableSource: null, updatedAt };
     }
+  }
+
+  isolatedCodexLogin() {
+    const profile = this.database.getProvider("codex-app-server");
+    if (this.simulatedProviders || profile?.kind !== "codex-app-server" || profile.status !== "ready") return;
+    const directory = this.files.resolvePath("homes", runnerDirectory(profile) + "/.profile");
+    const file = profile.isolationMode === "host" ? this.localAuthFile(profile.kind) : join(directory, "auth.json");
+    if (!file) return;
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info || !isRunnerAuthFile(info)) return;
+    const executable = resolveRunnerExecutable(profile.command, directory, process.env.PATH, "codex", false);
+    return { command: realpathSync(executable.command), snapshot: () => authorizationSnapshot(readRunnerAuth(file), profile.kind) };
   }
 
   private copySessionAuth(profileHome: string, destination: string, kind: ProviderProfile["kind"]): void {

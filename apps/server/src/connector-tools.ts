@@ -1,3 +1,4 @@
+import { connectorOperationId, externalWrite, writeRequestHint } from "./external-write.js";
 import { createHash } from "node:crypto";
 import { ConnectorRepositorySchema, repositoryAccess, type GitHubOperation, type ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
@@ -21,7 +22,7 @@ const line = z.string().trim().min(1).max(240).regex(/^[^\r\n]+$/u);
 const description = z.string().trim().min(1).max(4000);
 const readOnly = { readOnlyHint: true, openWorldHint: true };
 export type Reply = (work: () => unknown | Promise<unknown>) => Promise<CallToolResult>;
-export type Call = { id: string; kind: ConnectorKind; tool: string; signal: AbortSignal; repository?: string };
+export type Call = { requestId?:string; id: string; kind: ConnectorKind; tool: string; signal: AbortSignal; repository?: string };
 export type Delivery = { localOnly?: boolean; valid?: () => boolean; summary: string; exact: string; path: string; body?: unknown; method?: string;
   verify?: () => Promise<void>; result?: (value: unknown) => unknown; execute?: (authorized: () => boolean) => Promise<unknown> };
 
@@ -39,7 +40,7 @@ function githubOperation(call: Call, delivery: Delivery): GitHubOperation | unde
 function encode(value: string) { return encodeURIComponent(value); }
 
 export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpContext, service: ConnectorService, reply: Reply,
-  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean, beforeWrite?: () => void) {
+  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean, beforeWrite?: () => void, database?: import("@entra/storage").EntraDatabase) {
   const { agentId, id: runId } = context.run;
   const permitted = service.forBot(agentId);
   if (!permitted.length) return;
@@ -61,6 +62,8 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
   }
   async function write(call: Call, delivery: Delivery) {
     beforeWrite?.();
+    const current = context.connectorFence?.();
+    if (current && !current()) throw new ServiceError(409,"Process the latest user input before writing.");
     service.authorize(agentId, call.id, call.kind, !delivery.localOnly, call.repository);
     const entry = permitted.find(({ account }) => account.id === call.id);
     if (!entry) throw new ServiceError(403, "This connector account is not available.");
@@ -80,12 +83,14 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     if (policy === "deny" || (call.tool === "github_create_repository" && grant.githubAccess)) {
       throw new ServiceError(403, "This operation is not allowed in this repository.");
     }
-    const authorized = () => context.authorize(true) && (delivery.valid?.() ?? true) && service.forBot(agentId).some(item => item.grant === grant);
+    const authorized = () => (!current || current()) && context.authorize(true) && (delivery.valid?.() ?? true) && service.forBot(agentId).some(item => item.grant === grant);
     if (!authorized()) throw new ServiceError(409, "The grant changed. Try again.");
     const identity = call.kind === "github" ? " · " + (grant.githubIdentity === "bot" ? "GitHub App [bot]" : "GitHub user") : "";
     const key = createHash("sha256").update(JSON.stringify([call.id, call.tool, call.repository, delivery.path, delivery.body, delivery.method, delivery.exact, identity])).digest("hex");
+    const operationId=connectorOperationId(agentId,key,call.requestId);
+    const attemptKey=operationId+":"+key;
     const attempts = context.connectorWrites;
-    const existing = attempts.get(key);
+    const existing = attempts.get(attemptKey);
     if (existing) return existing;
     const action = track(call, async () => {
       if (delivery.verify) {
@@ -110,6 +115,19 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       }, call.signal, remember);
       if (!approved || !authorized()) throw new ServiceError(403, "The connector operation was declined or cancelled.");
       if (delivery.verify && policy !== "auto") await delivery.verify();
+      if (!delivery.localOnly) await context.workspace?.verifyOrigin(context.run);
+      beforeWrite?.();
+      if (call.signal.aborted || !authorized()) throw new ServiceError(409, "Connector access changed.");
+      const merge = call.tool === "github_write_pull_request" && delivery.path.match(/\/pulls\/(\d+)\/merge$/u);
+      const sha = (delivery.body as {sha?:string}|undefined)?.sha;
+      const source = {agent:agentId,account:call.id};
+      const check = call.tool==="gmail_send" ? {...source,type:"gmail" as const} :
+        merge && call.repository && sha ? {...source,type:"merge" as const,repository:call.repository,number:Number(merge[1]),sha} : undefined;
+      if (database && check?.type==="gmail") {
+        const raw = Buffer.from((delivery.body as {raw:string}).raw,"base64url");
+        delivery.body={raw:Buffer.concat([Buffer.from("Message-ID: <"+operationId+"@entra.invalid>\r\n"),raw]).toString("base64url")};
+      }
+      const send = async () => {
       const value = delivery.execute ? await delivery.execute(authorized) : await service.request(agentId, call.id, call.kind, true, call.repository,
         delivery.path, delivery.body, call.signal, authorized, delivery.method);
       if (call.kind !== "github") return { sent: true };
@@ -117,10 +135,15 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       return operation && result && typeof result === "object" && !Array.isArray(result)
         ? { ...result, entraApproval: { operation, decision: policy === "auto" ? "automatic" : "approved" } }
         : result;
+      };
+      if (delivery.localOnly || !database) return send();
+      const taskId = context.run.taskId;
+      const requestId = operationId;
+      return externalWrite(database, {kind:call.tool,requestId,digest:key,taskId,check}, send);
     });
-    attempts.set(key, action);
+    attempts.set(attemptKey, action);
     if (delivery.localOnly) {
-      const clear = () => attempts.delete(key);
+      const clear = () => attempts.delete(attemptKey);
       void action.then(clear, clear);
     }
     return action;
@@ -160,10 +183,10 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       });
     }
     if (has("github", true)) {
-      const repo = { connectionId, repository: ConnectorRepositorySchema };
+      const repo = { requestId:z.string().uuid().optional(), connectionId, repository: ConnectorRepositorySchema };
       const tool = "github_write_issue";
       mcp.registerTool(tool, {
-        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository.",
+        description: "Create an issue, comment on an issue, or close an issue in a granted GitHub repository." + writeRequestHint,
         inputSchema: z.object({ ...repo, action: z.enum(["create", "comment", "close"]),
           number: issueNumber.optional(), title: line.optional(), body: description.optional() }).strict(),
         annotations: { openWorldHint: true, destructiveHint: true },
@@ -175,7 +198,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
         ]).parse(input);
         const { connectionId: id, repository, action } = args;
         const path = "/repos/" + repository + "/issues";
-        const call: Call = { kind: "github", id, repository, tool, signal };
+        const call: Call = { requestId:args.requestId,kind: "github", id, repository, tool, signal };
         if (action === "create") return write(call, { summary: "Create GitHub issue in " + repository,
           exact: args.title + (args.body ? "\n\n" + args.body : ""), path, body: { title: args.title, body: args.body } });
         const issue = repository + "#" + args.number;
@@ -221,12 +244,12 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     });
     if (!has(kind, true)) continue;
     mcp.registerTool(sendTool, {
-      description: "Send a plain-text " + label + " email from the assigned account.",
-      inputSchema: z.object({ connectionId, to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
+      description: "Send a plain-text " + label + " email from the assigned account." + writeRequestHint,
+      inputSchema: z.object({ connectionId, requestId:z.string().uuid().optional(), to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
       annotations: { openWorldHint: true, destructiveHint: true },
-    }, ({ connectionId: id, to, subject, body }, { signal }) => reply(() => {
+    }, ({ connectionId: id, requestId,to, subject, body }, { signal }) => reply(() => {
       const exact = to.join(", ") + "\n" + subject + "\n\n" + body;
-      const call: Call = { id, kind, tool: sendTool, signal };
+      const call: Call = { id, kind, requestId,tool: sendTool, signal };
       if (gmail) {
         const subjectHeader = mimeSubject(subject);
         const text = Buffer.from(body).toString("base64").match(/.{1,76}/gu)?.join("\r\n");

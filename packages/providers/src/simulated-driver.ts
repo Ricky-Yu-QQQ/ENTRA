@@ -146,7 +146,9 @@ export class SimulatedProviderDriver implements AgentProvider {
   private async simulate(session: SimulatedSession, run: SimulatedRun, text: string): Promise<TerminalEvent> {
     const signal = run.controller.signal;
     const tick = () => delay(this.options.tokenDelayMs ?? 18, undefined, { signal });
-    const matches = (word: string) => text.toLowerCase().includes(word);
+    // Restoring an old approval request must never trigger a second approval.
+    const current = text.split("</conversation_recovery>\n\nCurrent user request:\n").at(-1)!;
+    const matches = (word: string) => (word==="approval"?current:text).toLowerCase().includes(word);
     const inputTokens = 24 + (text.match(/\S+/gu)?.length ?? 0);
     const cachedInputTokens = session.turns++ > 0 ? 24 : 0;
     let outputTokens = 0;

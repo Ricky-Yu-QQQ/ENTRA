@@ -34,6 +34,7 @@ const cursor = z.object({
 }).strict();
 
 const getRoutes = [
+  /^conversations\/[\w.-]+\/notifications$/u,
   /^(?:execution|runtime)\/capabilities$/u,
   /^channels(?:\/[\w.-]+)?$/u,
   /^usage$/u,
@@ -51,13 +52,14 @@ const getRoutes = [
   /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
+  /^conversations\/[\w.-]+\/notifications\/(?:read|delivery)$/u,
   /^message-files$/u,
   /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
   /^channels\/[\w.-]+\/(?:messages|retry|stop)$/u,
   /^agents\/workspace-create$/u,
   /^conversations(?:\/[\w.-]+\/(?:prompt|resolve-steer|withdraw-queued|steer-queued|cancel|side-threads|a2ui-action))?$/u,
   /^conversations\/[\w.-]+\/messages\/[\w.-]+\/reprocess$/u,
-  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry|updates))?$/u,
+  /^tasks(?:\/[\w.-]+\/(?:start|cancel|resume|retry|updates|check-action))?$/u,
   /^(?:outcomes|routines(?:\/[\w.-]+\/trigger)?)$/u,
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,

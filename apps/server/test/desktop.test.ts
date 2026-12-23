@@ -230,7 +230,7 @@ it("reserves gray avatars for offline state on both creation routes without reje
 
 it("uses persisted workspace models for concurrent prompts and scheduled turns", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-workspace-runtime-"));
-  const fixture = await nativeRunnerFixture(root, { supportsForks: true });
+  const fixture = await nativeRunnerFixture(root, { supportsForks: true, antigravity:true });
   const providerId = "codex-app-server";
   const held = Promise.withResolvers<void>();
   const driver = CodexAppServerDriver.prototype;
@@ -262,6 +262,11 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const profile = join(fixture.dataDir, "homes", providerId, ".profile");
     await mkdir(profile, { recursive: true });
     await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await fixture.install("agy");
+    await writeFile(join(root,"bin","agy.fixture"),'{"fixture":true}');
+    const agyProfile = join(fixture.dataDir,"homes","antigravity-acp",".profile");
+    await mkdir(join(agyProfile,".data"),{recursive:true});
+    await writeFile(join(agyProfile,"auth.json"),'{"fixture":true}',{mode:0o600});
     const grokProfile = join(fixture.dataDir, "homes", "grok-acp", ".profile");
     await mkdir(grokProfile, { recursive: true });
     await writeFile(join(grokProfile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
@@ -273,6 +278,10 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const independent = await workspace("Independent");
     const inherited = await workspace("Inherited");
     expect(agent.workspaceRuntime).toEqual({ ...deep, reasoningEffort: "high" });
+    expect(agent.memoryRuntime).toBeNull();
+    const memoryPath = "agents/"+agent.id+"/memory-runtime";
+    await api("PATCH",memoryPath,409,{runtime:fast});
+    expect((await api("PATCH",memoryPath,200,{runtime:null})).agent.memoryRuntime).toBeNull();
     expect(inherited.runtimeOverride).toEqual(agent.workspaceRuntime);
     await change(inherited.id, null);
     await change(main.id, deep, 409);
@@ -314,6 +323,12 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
       id: independent.id, runtimeOverride: expect.objectContaining(fast),
     }));
     expect((await finish(await start(independent.id, "Resume the saved independent ledger."))).sessionId).toBe(second.sessionId);
+    const archivePath = `conversations/${independent.id}/archive`;
+    expect((await api("PATCH",archivePath,200,{archived:true})).thread.archivedAt).toBeTruthy();
+    expect((await api("PATCH",archivePath,200,{archived:false})).thread.archivedAt).toBeNull();
+    const reopened = await finish(await start(independent.id,"Continue the reopened independent ledger."));
+    expect(reopened.sessionId).toBe(second.sessionId);
+    expect(wire.mock.calls.filter(([method])=>method==="turn/start").at(-1)?.[1]?.effort).toBeUndefined();
     const { messages } = await api("GET", `conversations/${independent.id}/messages`);
     const { conversation: branch } = await api("POST", `conversations/${independent.id}/side-threads`, 201, {
       title: "Inherited branch", branchMessageId: messages.at(-1).id,
@@ -343,6 +358,30 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const resumedInput = prompts.mock.calls.find(([, input]) => input.runId === resumed.id)?.[1].text;
     expect(resumedInput).toContain("Keep the independent ledger green.");
     expect(resumedInput).not.toContain("inherited ledger blue");
+    const retryWorkspace=await workspace("Failed then resumed");
+    await change(retryWorkspace.id,{...deep,reasoningEffort:"high"});
+    const failedId=await start(retryWorkspace.id,"Fixture failed reply: Model unavailable on this host");
+    await vi.waitFor(async()=>{
+      const {run}=await api("GET","runs/"+failedId+"/trace");
+      expect(run.status).toBe("FAILED");
+      const stored=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      try{expect(stored.getTask(run.taskId)?.errorMessage).toContain("Model unavailable");}finally{stored.close()}
+    },{timeout:4000});
+    const retryFrom=wire.mock.calls.length;
+    const retried=await finish(await start(retryWorkspace.id,"Retry the saved selection."));
+    expect(retried.providerId).toBe(providerId);
+    expect(wire.mock.calls.slice(retryFrom)).toContainEqual(["turn/start",expect.objectContaining({effort:"high"})]);
+    expect((await api("GET","conversations")).conversations).toContainEqual(expect.objectContaining({
+      id:retryWorkspace.id,runtimeOverride:expect.objectContaining({...deep,reasoningEffort:"high"})
+    }));
+    const agy = {providerId:"antigravity-acp",modelName:"gemini-4-hydrogen",reasoningEffort:"high"};
+    await api("PATCH",defaults,200,agy);
+    const third = await workspace("Third runtime");
+    expect(third.runtimeOverride).toMatchObject(agy);
+    const from = wire.mock.calls.length;
+    expect(await finish(await start(third.id,"Check the installation."))).toMatchObject({providerId:agy.providerId});
+    expect(wire.mock.calls.slice(from)).toContainEqual(["session/set_config_option",expect.objectContaining({value:agy.modelName})]);
+    expect((await api("GET","conversations")).conversations).toContainEqual(expect.objectContaining({id:independent.id,runtimeOverride:null}));
   } finally {
     held.resolve();
     await app.close();
@@ -487,6 +526,13 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const names = await callTool(worker[0], "", {});
       expect.soft(names).not.toContain("send_to_agent");
       expect(names).not.toContain("report_workspace_progress");
+      expect(names).toContain("set_result_summary");
+      const releaseBrief = {requestId:randomUUID(),taskId:work.taskId,revision:1,conclusion:"Release verified"};
+      expect(await callTool(worker[0],"set_result_summary",{...releaseBrief,revision:9})).toMatchObject({isError:true});
+      expect(await callTool(worker[0],"set_result_summary",{...releaseBrief,conclusion:"中".repeat(1500)})).toMatchObject({isError:true});
+      const staged = await callTool(worker[0],"set_result_summary",releaseBrief);
+      expect(staged).toMatchObject({staged:true});
+      expect(await callTool(worker[0],"set_result_summary",releaseBrief)).toEqual(staged);
       expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
         expect(names).not.toContain(name);
@@ -524,15 +570,49 @@ it.each(["codex-app-server", "grok-acp"] as const)(
 
       const followUp = await send(main.id, "Send a note and archive when ready");
       expect(await callTool(followUp, "send_to_user", { kind: "ack", content: "I will pass along your note." })).toHaveProperty("messageId");
+      const progress = {requestId:randomUUID(),kind:"progress",content:"Check signature",notificationIntent:"attention"};
+      const earlier = await callTool(followUp,"send_to_user",{...progress,requestId:randomUUID(),content:"Earlier attention"});
+      expect(earlier).toHaveProperty("messageId");
+      const alertReceipt = await callTool(followUp,"send_to_user",progress);
+      expect(alertReceipt).toHaveProperty("messageId");
+      expect(await callTool(followUp,"send_to_user",progress)).toEqual(alertReceipt);
+      const notifications = "/api/conversations/"+main.id+"/notifications";
+      expect((await api("GET",notifications)).items).toContainEqual(expect.objectContaining({messageId:alertReceipt.messageId,intent:"attention",version:1}));
+      const notificationIndex = async () => (await api("GET","/api/conversations?replies=1")).notifications[main.id];
+      expect(await notificationIndex()).toMatchObject({messageId:alertReceipt.messageId,read:false});
+      const attempt = {messageId:alertReceipt.messageId,version:1,client:randomUUID(),mode:"standard",zone:"Asia/Shanghai"};
+      const claim = (extra={})=>api("POST",notifications+"/delivery",{...attempt,...extra});
+      expect(await claim({client:randomUUID(),mode:"quiet"})).toMatchObject({decision:"quiet"});
+      for(const [decision,settings] of [["dnd",{start:0,end:1440}],["foreground",{foreground:true}]] as const){
+        const client=randomUUID();
+        expect(await claim({client,...settings})).toMatchObject({decision});
+        expect(await claim({client})).toMatchObject({decision:"duplicate"});
+        expect(await notificationIndex()).toMatchObject({read:false});
+      }
+      expect(await claim({messageId:earlier.messageId})).toMatchObject({decision:"superseded"});
+      expect(await claim()).toMatchObject({decision:"deliver"});
+      expect(await claim()).toMatchObject({decision:"duplicate"});
+      expect(await claim({result:"shown"})).toMatchObject({decision:"shown"});
+      expect(await notificationIndex()).toMatchObject({read:false});
+      for (let i=0;i<2;i++) expect(await api("POST",notifications+"/read",{messageId:alertReceipt.messageId})).toMatchObject({version:2});
+      expect(await notificationIndex()).toMatchObject({messageId:alertReceipt.messageId,read:true});
+      expect(await claim({client:randomUUID()})).toMatchObject({decision:"stale"});
+      expect((await api("GET",notifications)).items.map((item:{messageId:string})=>item.messageId)).not.toContain(earlier.messageId);
+      expect(await api("POST",notifications+"/read",{messageId:earlier.messageId})).toMatchObject({version:2});
+      expect((await api("GET",notifications)).items.some((item:{messageId:string})=>item.messageId===alertReceipt.messageId)).toBe(false);
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
       if (providerId === "codex-app-server") {
         const steering = vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValue(undefined);
         try {
-          const correction = { taskId: work.taskId, message: "Combine before publishing" };
+          const correction = { requestId:randomUUID(),deliveryMode:"immediate",taskId: work.taskId, message: "Combine before publishing" };
           const receipt = await callTool(followUp, "update_task", correction);
           expect(receipt).toMatchObject({ delivery: "steered", runId: worker[0] });
           expect(await callTool(followUp, "update_task", correction)).toEqual(receipt);
+          expect(await callTool(followUp,"message_workspace",{...correction,threadId:work.threadId}))
+            .toMatchObject({taskId:receipt.executionId,trackedTaskId:work.taskId});
+          expect(await callTool(followUp,"message_workspace",{...correction,threadId:foreignSide.id})).toMatchObject({isError:true});
+          expect(await callTool(followUp,"update_task",{...correction,message:"changed"})).toMatchObject({isError:true});
           expect(steering).toHaveBeenCalledTimes(1);
           expect(steering.mock.calls[0][1].text).toContain(correction.message);
           expect(await state(receipt.executionId)).toBe("COMPLETED");
@@ -547,7 +627,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect(await state(lost.executionId)).toBe("FAILED");
         } finally { steering.mockRestore(); }
       }
-      const note = { threadId: work.threadId, message: "Check only the desktop packages" };
+      const note = { threadId: work.threadId, taskId:work.taskId,deliveryMode:"normal",message: "Check only the desktop packages" };
       const sendNote = async () => {
         if (providerId === "codex-app-server") return callTool(followUp, "message_workspace", note);
         const result = await callTool(followUp, "update_task", { taskId: work.taskId, message: note.message });
@@ -562,6 +642,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const cancelled = await callTool(followUp, "message_workspace", { threadId: work.threadId, message: "Check the mobile package" });
       await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
       expect(await state(cancelled.taskId)).toBe("CANCELLED");
+      expect(cancelled.trackedTaskId).toBeUndefined();
       const updated = (await history(main.id)).findLast(({ assistantInteraction, content }) => assistantInteraction?.workspaceActivity === "updated" && content.includes(note.message))!;
       expect((await history(main.id)).find(m => m.content.includes("Check the mobile package") &&
         m.assistantInteraction?.kind === "sent")?.assistantInteraction?.workspaceDelivery).toBe("recorded");
@@ -578,7 +659,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
         expect(activities).toHaveLength(providerId === "codex-app-server" ? 3 : 2);
-        expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
+        expect(activities.filter(m=>m.assistantInteraction?.workspaceActivity==="cancelled")).toHaveLength(1);
+        expect(activities.filter(m=>m.assistantInteraction?.workspaceActivity==="progress")).toHaveLength(activities.length-1);
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
       await waitForIdle(main.id);
@@ -617,7 +699,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const summary = summaryInputs()[0][1].text;
       expect(summary).not.toContain("COMPLETED · Verify the release artifacts");
       expect(summary).toContain("FAILED · Check only the desktop packages");
-      expect(summary).toContain("CANCELLED · Check the mobile package");
+      // A standalone workspace message must not change this task's result.
+      expect(summary).not.toContain("Check the mobile package");
       await waitForIdle(main.id);
       const detailPath = `/api/tasks/${work.taskId}`;
       const promptPath = `/api/conversations/${work.threadId}/prompt`;
@@ -644,7 +727,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         results: original.results,
       });
       const nextPrompt = {
-        content: "Continue with the second check", runId: randomUUID(), allowFollowUp: true, replyToMessageId: userMessage.id,
+        content: "Continue with the second check", runId: randomUUID(), allowFollowUp: true, followUpMode:"queue", replyToMessageId: userMessage.id,
       };
       const nextCheck = await api("POST", promptPath, nextPrompt, 202);
       expect(nextCheck).toMatchObject({ delivery: "queued" });
@@ -1087,7 +1170,9 @@ it.each([
     const prompt = driver.prompt;
     return vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
       inputs.set(input.runId, input.text);
-      const entry = [...hold].find(([text]) => input.text.includes(text));
+      // A role change can restore earlier requests, including already released holds.
+      const current=input.text.split("</conversation_recovery>").at(-1)!;
+      const entry = [...hold].find(([text]) => current.includes(text));
       if (entry) await entry[1].promise;
       await Reflect.apply(prompt, this, [sessionId, input]);
     });
@@ -1756,12 +1841,24 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
 
     const { runId, taskId } = await api("POST", `conversations/${conversation.id}/prompt`, { content: "Hold a fixture turn." }, 202);
     const inventory = await mcp("tools/list");
+    const snapshot=()=>{
+      const db=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      try {
+        const version=db.sqlite.prepare("SELECT version FROM tool_catalogs WHERE run_id=?").get(runId)?.version;
+        const rules=db.sqlite.prepare("SELECT rules_hash FROM prompt_snapshots WHERE conversation=?").get(conversation.id)?.rules_hash;
+        expect(version).toBeTruthy();
+        expect(String(rules)).toContain(String(version));
+      }finally{db.close()}
+    };
+    snapshot();
     const tools = inventory.tools.map(({ name }: { name: string }) => name);
     expect(tools).toContain("github_read_issues");
     expect(tools).not.toContain("github_write_issue");
     expect(tools).not.toContain("outlook_search");
     expect(tools).not.toContain("github_write_pull_request");
     expect(tools).not.toContain("github_git_push");
+    expect(inventory.tools.find((tool: {name:string}) => tool.name==="gmail_send")?.description)
+      .toMatch(/new UUID requestId.*reuse.*retr/i);
     const target = { connectionId: github.id, repository: "team/approved" };
     expect(await call("github_repository", { ...target, action: "file", path: "../secret" })).toMatchObject({ isError: true });
     expect(await call("github_repository", { ...target, action: "file", path: "src/main.ts" })).toMatchObject({ text: "hello" });
@@ -1875,6 +1972,16 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     const direct = { ...email, subject: "Automatic delivery" };
     expect(await Promise.all([call("gmail_send", direct), call("gmail_send", direct)])).toEqual([{ sent: true }, { sent: true }]);
     expect(requests.filter(r => r.path.endsWith("messages/send"))).toHaveLength(2);
+    const independent={...direct,requestId:randomUUID()};
+    expect(await call("gmail_send",independent)).toMatchObject({sent:true});
+    expect(await call("gmail_send",independent)).toMatchObject({sent:true});
+    expect(await call("gmail_send",{...independent,body:"changed"})).toMatchObject({isError:true});
+    expect(await call("gmail_send",{...direct,requestId:randomUUID()})).toMatchObject({sent:true});
+    expect(requests.filter(r=>r.path.endsWith("messages/send"))).toHaveLength(4);
+    const ids = requests.filter(r=>r.path.endsWith("messages/send")).map(r=>
+      Buffer.from(JSON.parse(String(r.body)).raw,"base64url").toString().split("\r\n")[0]);
+    expect(new Set(ids).size).toBe(4);
+    for(const id of ids) expect(id).toMatch(/^Message-ID: <[a-f0-9]{64}@entra\.invalid>$/u);
     const autoIssue = { ...target, action: "create", title: "Automatic issue" };
     expect(await call("github_write_issue", { ...autoIssue, repository: "team/reference" })).toMatchObject({ isError: true });
     expect(await call("github_write_issue", autoIssue)).toMatchObject({ number: 2 });
@@ -1930,6 +2037,18 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect((await api("GET", "connectors")).grants).toContainEqual(expect.objectContaining({ connectionId: gmail.id, autoApproveWrites: true }));
     await api("DELETE", "connectors/accounts/" + gmail.id, undefined, 204);
     expect((await api("GET", "connectors")).grants.some(({ connectionId }: { connectionId: string }) => connectionId === gmail.id)).toBe(false);
+    const next=async()=>{
+      const response=await api("POST","conversations/"+conversation.id+"/prompt",{content:"Check the available tools."},202);
+      return vi.waitFor(async()=>{
+        const {run}=await api("GET","runs/"+response.runId+"/trace");
+        expect(run.status).toBe("COMPLETED");
+        return run.sessionId;
+      },{timeout:4000});
+    };
+    const previous=(await api("GET","runs/"+runId+"/trace")).run.sessionId;
+    const changed=await next();
+    expect(changed).not.toBe(previous);
+    expect(await next()).toBe(changed);
   } finally {
     held.resolve();
     vi.restoreAllMocks();
@@ -2126,7 +2245,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await forgetting).toMatchObject(approved ? { forgotten: remembered.id } : { isError: true });
         await api("GET", preview, undefined, 404);
       }
-      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toEqual({ memories: [] });
+      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toMatchObject({ memories: [], quota: {count: expect.any(Number)} });
       const edited = await tool(second, "remember", { title: "Editable fixture", content: "Before the edit." });
       const stale = await requestForget(edited.id);
       const content = "Edited while approval was pending.";
@@ -2543,6 +2662,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const note = {target:{type:"agent",id:agents[0].id},artifactIds:[fileId],message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
+    expect(await tool("send_to_agent",{...note,priority:undefined,deliveryMode:"note"})).toMatchObject({status:"duplicate"});
+    await expect(tool("send_to_agent",{...note,deliveryMode:"immediate"})).rejects.toThrow();
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };
@@ -2598,6 +2719,10 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(outgoingChat.messages.map(({ content }) => content)).toEqual(incomingChat.messages.map(({ content }) => content));
     expect(outgoingChat.focusMessageId).toBe(result.id);
     expect(incomingChat.focusMessageId).toBe(received.id);
+    const remote = (await api(mac,"tasks/"+sourcePlan.taskId)).peerUsage;
+    expect(remote.runs.map((r:{id:string})=>r.id)).toContain(intake);
+    expect(remote.runs.length).toBe(new Set(remote.runs.map((r:{id:string})=>r.id)).size);
+    expect(JSON.stringify(remote)).not.toContain("Linux packages");
     // Only the requesting host may receive the automatic workspace result.
     // Polling task_status above already established completion and delivery.
     const assertPrivate = async () => {
@@ -2643,10 +2768,19 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const resumed = await waitTurn(continuation);
     expect(resumedInputs).toEqual([expect.stringContaining(result.id)]);
     expect((await api(mac, `runs/${resumed}/trace`)).run.conversationId).toBe(source.conversation.id);
-    const direct=await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts"}),resumed);
+    const direct=await tool("send_to_agent", {...botEnvelope({targetAgentId:botId,message:"Reply directly across hosts"}),urgency:"immediate"},resumed);
     expect(direct.status).toBe("delivered");
-    expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
+    expect(await tool("send_to_agent", {...botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),urgency:"immediate"},resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
+    const checkRemote=new EntraDatabase(join(linuxData,"entra.sqlite"));
+    try {
+      const task=checkRemote.getTaskRun(receiver)!.taskId;
+      const row=checkRemote.sqlite.prepare("SELECT * FROM automatic_dispatches WHERE dispatch_id=?").get(task);
+      expect(row).toMatchObject({immediate:1,claimed:1});
+      const incoming=JSON.parse(String(checkRemote.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id=?").get(task)!.request));
+      expect(incoming.dispatch).toMatchObject({dispatchId:direct.requestId,urgency:"immediate",parentEventId:resumed,causalChainId:row!.causal_chain_id});
+    } finally {checkRemote.close();}
+
     const handoffKey = '"body":"Investigate handoff"';
     const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
     expect(privateWork.taskId).toBeTruthy();
@@ -2663,6 +2797,14 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       lastSeq=page.events.at(-1).seq;
     }
     const workerId = await waitTurn(handoffKey);
+    const peerGuard=mounts.mock.calls.find(([ctx])=>ctx.run.id===workerId)![0];
+    await peerGuard.workspace!.verifyOrigin(peerGuard.run);
+    const sourceState=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try {
+      const {UserInputs}=await import("@entra/core");
+      new UserInputs(sourceState.sqlite).record(source.conversation.id,"fixture-revoke");
+    } finally {sourceState.close()}
+    await expect(peerGuard.workspace!.verifyOrigin(peerGuard.run)).rejects.toThrow(/authority/);
     const secret = "Secret decision for the requesting peer";
     expect(await tool("wake_parent",{reason:"needs_decision",message:secret},workerId)).toMatchObject({handedOff:true});
     turns.get(handoffKey)!.done.resolve();
@@ -2763,3 +2905,62 @@ function botEnvelope({targetAgentId, priority=true, ...body}: {
 }) {
   return {target:{type:"agent",id:targetAgentId},priority,...body};
 }
+
+it.each(["plain","memory"])("resident native idle compaction %s respects opt-in and restores the exact thread",async mode=>{
+  const root=await mkdtemp(join(tmpdir(),"entra-idle-native-"));
+  const fixture=await nativeRunnerFixture(root,{supportsForks:true});
+  const {IdleJobScheduler}=await import("../src/idle-jobs.js");
+  const schedule=IdleJobScheduler.prototype.scheduleCompaction;
+  const clock=vi.spyOn(IdleJobScheduler.prototype,"scheduleCompaction").mockImplementation(function(this:InstanceType<typeof IdleJobScheduler>,input,now){
+    return schedule.call(this,input,now-600001);
+  });
+  const wire=vi.spyOn(StdioRpc.prototype,"request");
+  let enabled=false;
+  const proposeChanges=vi.fn(async()=>[]);
+  const runtime={providerId:"codex-app-server",modelName:"codex-fast"};
+  const app=createEntraServer({...fixture.options,dreamIntervalMs:50,allowIdleCompaction:()=>enabled,
+    memoryAdapters:new Map([[runtime.providerId,()=>({proposeChanges})]])});
+  const api=async(path:string,payload?:object)=>{
+    const response=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
+    expect(response.statusCode,response.body).toBeLessThan(300);
+    return response.json();
+  };
+  try{
+    await fixture.install("codex");
+    const profile=join(fixture.dataDir,"homes","codex-app-server",".profile");
+    await mkdir(profile,{recursive:true});
+    await writeFile(join(profile,"auth.json"),'{"fixture":true}',{mode:0o600});
+    await app.ready();
+    const {conversation}=await api("agents",{providerId:"codex-app-server",modelName:"codex-fast",name:"Idle fixture",greetingLanguage:"en",memoryRuntime:mode==="memory"?runtime:null});
+    const ask=async(content:string)=>{
+      const {runId}=await api("conversations/"+conversation.id+"/prompt",{content});
+      return vi.waitFor(async()=>{
+        const {run}=await api("runs/"+runId+"/trace");
+        expect(run.status).toBe("COMPLETED");
+        return run;
+      },{timeout:5000});
+    };
+    const content="Fixture metered reply: "+JSON.stringify({inputTokens:150000,cachedInputTokens:120000,outputTokens:50,modelContextWindow:200000,reply:"Keep release-315.txt."});
+    const first=await ask(content);
+    if(mode==="memory")await vi.waitFor(()=>expect(proposeChanges).toHaveBeenCalled(),{timeout:4000});
+    expect(clock).not.toHaveBeenCalled();
+    enabled=true;
+    const second=await ask(content);
+    expect(second.sessionId).toBe(first.sessionId);
+    const db=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try{
+      await vi.waitFor(()=>expect(db.sqlite.prepare("SELECT state FROM native_compactions WHERE run=?").get(second.id)).toMatchObject({state:"completed"}),{timeout:4000});
+      const baseline=db.sqlite.prepare("SELECT system_prompt FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id);
+      const resume=wire.mock.calls.filter(([method])=>method==="thread/resume").at(-1)?.[1];
+      expect(resume?.developerInstructions).toBe(baseline?.system_prompt);
+      enabled=false;
+      const third=await ask("Fixture reply: Check release-315.txt again.");
+      expect(third.sessionId).toBe(first.sessionId);
+      if(mode==="plain")expect(proposeChanges).not.toHaveBeenCalled();
+      expect(wire.mock.calls.filter(([method])=>method==="thread/compact/start")).toHaveLength(1);
+      expect(db.listMessages(conversation.id).some(m=>m.content.includes("release-315.txt"))).toBe(true);
+    }finally{db.close()}
+  }finally{
+    await app.close();clock.mockRestore();wire.mockRestore();vi.unstubAllEnvs();await rm(root,{recursive:true,force:true});
+  }
+},15000);

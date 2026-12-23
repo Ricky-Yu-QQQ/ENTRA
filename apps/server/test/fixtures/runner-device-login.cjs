@@ -85,7 +85,6 @@ if (agyUsage) {
   let selectedEffort = agy ? "high" : "";
   let workspaceExecution, codexMcp, appApproval, runtimeMode;
   let heldForSteer;
-  let deferredSteer = false;
   let pendingApproval;
   let streamTimer;
   const grokModels = [
@@ -330,13 +329,20 @@ if (agyUsage) {
       case "thread/resume":
         selectedModel = params.model || "";
         runtimeMode = params.approvalPolicy + "/" + params.sandbox;
-        deferredSteer = params.config?.features?.instant_interrupt === false;
         appApproval = params.config?.apps?._default?.default_tools_approval_mode;
         workspaceExecution = params.developerInstructions?.includes("## Workspace execution");
         codexMcp = params.config?.mcp_servers?.entra;
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
         break;
+      case "thread/compact/start": {
+        if (runtimeMode!=="never/read-only" || codexMcp) return fail();
+        const turnId=randomUUID();
+        reply({});
+        notify("item/completed",{threadId:params.threadId,turnId,item:{type:"contextCompaction"}});
+        notify("turn/completed",{threadId:params.threadId,turn:{id:turnId,status:"completed"}});
+        break;
+      }
       case "thread/fork": {
         const index = readTurns(params.threadId).findIndex(({ id }) => id === params.lastTurnId);
         reply({ thread: { id: forkTurns(params.threadId, index) } });
@@ -729,6 +735,25 @@ if (agyUsage) {
           return call("send_to_user", { kind:"final", content, reviews }).then(() => complete(""))
             .catch(() => complete("核验失败"));
         };
+        if (results.includes("Parallel check Alpha") && codexMcp?.http_headers?.["x-entra-execution"] !== "2") {
+          void (async()=>{
+            const rows=JSON.parse(results);
+            for(const label of ["Alpha","Beta"]){
+              const row=rows.find(r=>r.request==="Parallel check "+label);
+              if(!row?.messageId || row.body || row.fullAnswerBytes<32000) throw Error("expected a bounded handoff");
+              let offset=0, text="";
+              do {
+                const page=await call("task_result",{taskId:row.taskId,revision:row.revision,messageId:row.messageId,offset});
+                if(page.page.offset!==offset || !page.result) throw Error("missing evidence");
+                text+=page.result;
+                offset=page.page.nextOffset;
+              }while(offset!==null);
+              if(text.length!==32000 || !text.endsWith(label+" evidence END\n"))throw Error("lost final evidence");
+            }
+            await acceptResults("两个工作台的结果均已核对。", ["Verify inventory","Resume inventory","Parallel check Alpha","Parallel check Beta"]);
+          })().catch(()=>complete("回报不完整。"));
+          break;
+        }
         if (results.includes("Verify inventory") && !results.includes("Alpha evidence END")) {
           void acceptResults("Inventory verified.", ["Verify inventory", "Resume inventory"]);
           break;
@@ -765,7 +790,7 @@ if (agyUsage) {
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
           notify("item/started", { ...scope, item: { ...tool, status: "inProgress" } });
           let pending;
-          if (deferredSteer) heldForSteer = { ...scope, complete: text => { pending = text; } };
+          heldForSteer = { ...scope, complete: text => { pending = text; } };
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;
@@ -841,11 +866,11 @@ if (agyUsage) {
         const interleavedUpdate = "交错验收的补充正文。";
         if (codexMcp && lines.includes("Fixture interleaved workspace")) {
           emitDelta("主聊天先发出的片段。", "before-assignment");
-          void acknowledge("我会安排交错验收。").then(() => assign({ title: "交错验收", description: interleavedTask })).then(({ threadId }) => {
+          void acknowledge("我会安排交错验收。").then(() => assign({ title: "交错验收", description: interleavedTask })).then(({ threadId, taskId }) => {
             emitDelta("主聊天下发后的片段。", "before-update");
             askForApproval("发送工作区补充", (result) => {
               if (result?.decision !== "accept") return complete("未发送补充。", "after-update");
-              void call("message_workspace", { threadId, message: interleavedUpdate })
+              void call("message_workspace", { threadId, taskId, deliveryMode:"normal", requestId:randomUUID(), message: interleavedUpdate })
                 .then(() => complete("主聊天补充后的片段。", "after-update"))
                 .catch(() => complete("无法发送工作区补充。", "after-update"));
             });

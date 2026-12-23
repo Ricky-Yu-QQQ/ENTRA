@@ -242,9 +242,9 @@ test("keeps the Bot in sync and the current step above the composer only while r
     nodes.map((node) => node.getAttribute("data-trick"))), { timeout: 8000 }).toEqual(Array(4).fill("twirl"));
   await composer.locator("textarea").fill("Fixture reply: 完成整理");
   await composer.getByRole("button", { name: "优先发送", exact: true }).click();
-  await expect(page.locator(".queued-chat-prompts")).toContainText("完成整理");
-  await composer.getByRole("button", { name: "停止生成", exact: true }).click();
   await expect(page.locator(".transcript article.assistant").last()).toContainText("完成整理");
+  await expect(page.locator(".queued-chat-prompts")).toHaveCount(0);
+  await expect(page.locator(".transcript article.user").filter({hasText:"完成整理"})).toHaveCount(1);
   await expect(activity).toHaveCount(0);
   await expect(header.locator(".avatar")).toHaveAttribute("data-state", "success");
   await expect(profile).toHaveAttribute("data-state", "success");

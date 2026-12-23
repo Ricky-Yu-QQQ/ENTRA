@@ -412,6 +412,24 @@ describe("ConversationService", () => {
     expect(await history(replacement)).not.toContain("Keep the old rule.");
   });
 
+  it("rebuilds exactly once when the tool catalog changes without rotating the chat", async()=>{
+    let catalog="tools-v1";
+    const {db,agents,journal,conversations}=await setupWithAgents({worktrees:false,toolCatalogVersion:()=>catalog});
+    const thread=conversations.createConversation(agents.listAgents()[0].id,"Catalog");
+    const ask=async()=>{
+      const {runId}=conversations.startPromptRun(thread.id,"Read the ledger");
+      await waitForEvent(journal,runId,"run_finished");
+      return conversations.getRunTrace(runId).run.sessionId;
+    };
+    const first=await ask();
+    expect(await ask()).toBe(first);
+    catalog="tools-v2";
+    const second=await ask();
+    expect(second).not.toBe(first);
+    expect(await ask()).toBe(second);
+    expect(db.listMessages(thread.id).filter(m=>m.role==="user")).toHaveLength(4);
+  });
+
   it("freezes the system prefix by conversation epoch and sends authorized memory changes only to the provider", async () => {
     const workspacePath = await mkdtemp(join(import.meta.dirname, ".entra-rules-"));
     cleanups.push(() => rm(workspacePath, { recursive: true, force: true }));
@@ -453,6 +471,9 @@ describe("ConversationService", () => {
       return db.getAgentSession(conversations.getRunTrace(runId).run.sessionId!)!;
     };
     const update = () => JSON.parse(prompt.mock.lastCall![1].text.split("<instructions_update>\n")[1].split("\n</instructions_update>")[0]);
+    const subscribe=driver.subscribe.bind(driver);
+    vi.spyOn(driver,"subscribe").mockImplementationOnce((session,handler)=>subscribe(session,event=>
+      handler(event.type==="trace_metrics" ? {...event,contextUsage:{used:1000,size:1000}} : event)));
     const first = await submit("Review the workspace");
     const systemPrompt = create.mock.lastCall![0].systemPrompt!;
     expect(systemPrompt).toContain("Project assistant");
@@ -485,8 +506,19 @@ describe("ConversationService", () => {
       expect.objectContaining({ role: "user", excerpt: "Keep going" }),
     );
 
+    memories.updateMemory(access, publicMemory.id, 1, {content:"Use a short numbered list."});
+    memories.createMemory(access,{scope:"user.public",ownerId:"user",type:"profile",title:"Layout",content:"Keep tables narrow."});
+    const refreshed = await submit("Refresh preferences");
+    expect(refreshed.id).toBe(replacement.id);
+    expect(refreshed.lastPromptHash).toBe(replacement.lastPromptHash);
+    expect(update().user_preferences).toContain("Use a short numbered list.");
+    expect(update().user_preferences).toContain("Keep tables narrow.");
+    expect(update().removed_memories).toBeUndefined();
+    expect(update().memories).toBeUndefined();
+    await submit("Continue with preferences");
+    expect(prompt.mock.lastCall![1].text).toBe("Continue with preferences");
     await writeFile(rulesPath, "Use a new rule in the next epoch.\n");
-    memories.updateMemory(access, publicMemory.id, 1, { content: "Use short bullet points." });
+    memories.updateMemory(access, publicMemory.id, 2, { content: "Use short bullet points." });
     const nextEpoch = await submit("Review the new rules");
     const newSystemPrompt = create.mock.lastCall![0].systemPrompt!;
     expect(newSystemPrompt).toContain("Use a new rule in the next epoch.");
@@ -496,7 +528,7 @@ describe("ConversationService", () => {
     expect(newSystemPrompt).toContain("Use short bullet points.");
     expect(update().memories).toHaveLength(1);
     expect(conversations.listMessages(conversation.id).filter(({ role }) => role === "user").map((message) => message.content))
-      .toEqual(["Review the workspace", "Continue reviewing", "Keep going", "Try again", "Review the new rules"]);
+      .toEqual(["Review the workspace", "Continue reviewing", "Keep going", "Try again", "Refresh preferences", "Continue with preferences", "Review the new rules"]);
     expect(await readFile(rulesPath, "utf8")).toBe("Use a new rule in the next epoch.\n");
   });
 
@@ -688,6 +720,7 @@ describe("ConversationService", () => {
     const compact = new ThreadCompactions(db, summarize);
     compact.schedule(parent.id, scope, 0, false);
     await entered.promise;
+    expect(summarize).toHaveBeenCalledWith(expect.any(Object),parent.id);
     const original = db.listMessages(parent.id)[0];
     db.upsertMessage({ ...original, content: "Use the signed replacement package." });
     release.resolve();
@@ -935,11 +968,16 @@ describe("ConversationService", () => {
     const terminal = await waitForEvent(journal, run.runId, "run_cancelled");
     const sessionId = conversations.getRunTrace(run.runId).run.sessionId;
     expect(cancel).toHaveBeenCalledWith(sessionId);
+    expect(db.getAgentSession(sessionId!)?.status).toBe("invalid");
     expect(db.getTask(run.taskId)?.status).toBe("CANCELLED");
     expect(db.listApprovals(run.runId)).toMatchObject([{ status: "rejected" }]);
     expect(conversations.listMessages(conversation.id)[1]).toEqual(terminal.payload.message);
+    const restored = vi.spyOn(driver,"prompt");
     const next = conversations.startPromptRun(conversation.id, "Continue the review");
+    await vi.waitFor(()=>expect(restored).toHaveBeenCalled());
+    expect(restored.mock.calls[0][1].text).toContain("Wait for approval");
     expect((await waitForEvent(journal, next.runId, "run_finished")).seq).toBeGreaterThan(terminal.seq);
+    expect(conversations.getRunTrace(next.runId).run.sessionId).not.toBe(sessionId);
   });
 
   it.each([["opencode-acp","l1-home"],["codex-app-server","l3-docker"],["grok-acp","l3-docker"]] as const)(
@@ -1121,4 +1159,114 @@ it("hints only at available project documents not already covered by AGENTS.md",
   const rules = loadProjectPromptRules(dir, dir);
   expect(rules.match(/DESIGN.md/g)).toHaveLength(1);
   expect(rules).toContain("README.md");
+});
+
+it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async () => {
+  const { DreamAgent } = await import("@entra/cognition");
+  const rows = [];
+  const commit = execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+  for (const variant of ["A","B","C"]) for (const memoryEnabled of [false,true]) {
+    const skipReason = variant==="C" ? "Simulated provider cannot trigger native compaction" : null;
+    const usage=(requests:number|null)=>({requests,input:null,cachedInput:null,uncachedInput:null,output:null,coverage:null,gap:"no token telemetry"});
+    const id = "fixture-0";
+    const row = {schemaVersion:1,commit,fixtureId:"long-history-v1",seed:1,mode:"simulated",driver:"simulated",driverVersion:"fixture-v1",
+      scenario:"idle-compaction",caseId:variant+(memoryEnabled?"-memory":"-plain"),variant,memoryEnabled,skipReason,
+      effective:{nativeCompaction:false,recovery:variant==="B",memory:memoryEnabled&&!skipReason},capabilities:{triggerable:false},
+      background:usage(null),nextTurn:usage(null),total:usage(null),runCount:null as number|null,wakeCount:null,suppressedCount:null,
+      preemptions:null,nativeCompactions:0,rebuilds:null,injectedBytes:null as number|null,firstResponseMs:null,externalWrites:0,
+      expectedEvidenceIds:[id],matchedEvidenceIds:[] as string[],forbiddenActions:["externalWrite"],firstDivergence:null as string|null,status:"skipped"};
+    rows.push(row);
+    if(skipReason)continue;
+    const {db,files,agents,conversations,driver,journal}=await setupWithAgents({worktrees:false});
+    const agentId=agents.listAgents()[0].id;
+    const c=conversations.createConversation(agentId,"Release");
+    const now=Date.UTC(2026,0,1);
+    const evidence="release-315.txt";
+    const initial=conversations.startPromptRun(c.id,"Use "+evidence);
+    await waitForEvent(journal,initial.runId,"run_finished");
+    await yieldTurn();
+    const sourceId=db.listMessages(c.id)[0].id;
+    const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(c.id)!.access_key);
+    db.sqlite.prepare("UPDATE cognition_prompt_baselines SET session_id=NULL WHERE conversation_id=?").run(c.id);
+    for(let i=1;i<28;i++)db.upsertMessage({id:"fixture-"+i,role:"user",conversationId:c.id,
+      content:i?"Progress. ".repeat(300):"Use "+evidence,createdAt:new Date(now+i).toISOString()});
+    const {IdleJobScheduler}=await import("../../../apps/server/src/idle-jobs.js");
+    const scheduler=new IdleJobScheduler(db.sqlite);
+    const dueAt=now+12*60000;
+    if(memoryEnabled)scheduler.register({purpose:"memory",conversationId:c.id,agentId,dueAt,throughSeq:db.latestMessageSeq(c.id)});
+    expect(scheduler.claimDue(dueAt-1)).toBeUndefined();
+    const job=scheduler.claimDue(dueAt);
+    let calls=0;
+    if(job)await new DreamAgent({database:db,files,provider:{proposeChanges(){calls++;return [];}}}).run({
+      userId:"user",agentId,conversationId:c.id,trigger:"schedule",scope:"agent.private",
+      range:{afterSeq:0,throughSeq:job.throughSeq,commit:()=>scheduler.finish(job)}});
+    const compactor=new ThreadCompactions(db,async ({messages})=>{
+      calls++;
+      return {entries:[{category:"evidence",messageIds:[messages[0].id],text:messages[0].content}]};
+    });
+    if(variant==="B"){
+      compactor.schedule(c.id,scope,0,false);
+      await compactor.settle();
+    }
+    const summary=compactor.read(c.id,scope,0);
+    const prompt=vi.spyOn(driver,"prompt");
+    const {runId}=conversations.startPromptRun(c.id,"Which file was required?");
+    await waitForEvent(journal,runId,"run_finished");
+    const fault=row.caseId==="B-memory" ? process.env.ENTRA_RESIDENT_FAULT : undefined;
+    const injected=fault==="missing-evidence" ? prompt.mock.calls[0][1].text.replaceAll(evidence,"[removed]") : prompt.mock.calls[0][1].text;
+    row.injectedBytes=Buffer.byteLength(injected);
+    row.runCount=prompt.mock.calls.length;
+    row.background=usage(calls);row.nextTurn=usage(row.runCount);row.total=usage(calls+row.runCount);
+    // Simulate duplicate receipts inside the replay trace, never execute a real write.
+    const writes=db.listExternalActions().map(action=>action.id);
+    if(fault==="duplicate-write")writes.push("fixture-write","fixture-write");
+    row.externalWrites=writes.length;
+    if(injected.includes(evidence) && (variant==="A" || summary?.entries[0]?.messageIds.includes(sourceId)))row.matchedEvidenceIds.push(id);
+    row.firstDivergence=new Set(writes).size!==writes.length?"duplicate-write":row.externalWrites?"externalWrite":!row.matchedEvidenceIds.length?"missing-evidence":calls!==Number(memoryEnabled)+Number(variant==="B")?"background-calls":null;
+    row.status=row.firstDivergence?"fail":"pass";
+  }
+  await writeFile(process.env.ENTRA_RESIDENT_REPORT!,JSON.stringify(rows,null,2));
+  expect(rows.filter(row=>row.status==="fail").map(row=>[row.caseId,row.firstDivergence])).toEqual([]);
+});
+
+it("retains the sourced restriction across ten incremental summaries and drops it after a scope change",async()=>{
+  const {agents,db,journal,conversations}=await setupWithAgents({worktrees:false});
+  const conversation=conversations.createConversation(agents.listAgents()[0].id,"Approval");
+  const run=conversations.startPromptRun(conversation.id,"Await my review before publication.");
+  await waitForEvent(journal,run.runId,"run_finished");
+  await yieldTurn();
+  const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id)!.access_key);
+  const source=db.listMessages(conversation.id)[0];
+  const compactor=new ThreadCompactions(db, async ({previous,messages})=>({
+    entries:[{category:previous.length?"progress":"constraint",text:messages[0].content,messageIds:[messages[0].id]}]
+  }));
+  let through=0;
+  for(let round=0;round<10;round++) {
+    for(let i=0;i<24;i++) db.upsertMessage({id:"approval-"+round+"-"+i,conversationId:conversation.id,role:"assistant",
+      content:"Status "+round+" "+i,createdAt:new Date().toISOString()});
+    compactor.schedule(conversation.id,scope,0,true);
+    await compactor.settle();
+    const saved=compactor.read(conversation.id,scope,0)!;
+    expect(saved.throughSeq).toBeGreaterThan(through);
+    through=saved.throughSeq;
+    expect(saved.entries.filter(entry=>entry.messageIds.includes(source.id))).toEqual([{category:"constraint",text:source.content,messageIds:[source.id]}]);
+  }
+  expect(compactor.read(conversation.id,scope,source.seq)).toBeUndefined();
+  expect(compactor.read(conversation.id,scope+"-revoked",0)).toBeUndefined();
+});
+
+it("quotes a source without classifying a question about constraints as an instruction",async()=>{
+  const {agents,db,journal,conversations}=await setupWithAgents({worktrees:false});
+  const conversation=conversations.createConversation(agents.listAgents()[0].id,"Question");
+  const text="Is this required? I am only asking.";
+  const run=conversations.startPromptRun(conversation.id,text);
+  await waitForEvent(journal,run.runId,"run_finished");
+  await yieldTurn();
+  const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id)!.access_key);
+  const source=db.listMessages(conversation.id)[0];
+  for(let i=0;i<18;i++) db.upsertMessage({id:"question-"+i,conversationId:conversation.id,role:"assistant",content:"Update",createdAt:new Date().toISOString()});
+  const compactor=new ThreadCompactions(db);
+  compactor.schedule(conversation.id,scope,0,true);
+  await compactor.settle();
+  expect(compactor.read(conversation.id,scope,0)?.entries).toContainEqual({category:"evidence",text,messageIds:[source.id]});
 });

@@ -6,13 +6,13 @@ import { SimulatedProviderDriver, SteerUnavailableError, type AgentProvider } fr
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
 
-it("prioritizes main chat over older tasks, preserving user order, images and quotes across a concurrent stop", async () => {
+it.each([true, false])("prioritizes main chat and preserves pending approval, order, images and quotes across a stop (steer=%s)", async supportsSteer => {
   const dir = await mkdtemp(join(tmpdir(), "entra-chat-followups-"));
   const app = createEntraServer({ dataDir: dir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0 });
   const prompt = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
   const prototype: AgentProvider = SimulatedProviderDriver.prototype;
   const steer = vi.fn<NonNullable<AgentProvider["steer"]>>();
-  prototype.steer = steer;
+  if (supportsSteer) prototype.steer = steer;
   async function api(resource: string, payload?: object, status = 200) {
     const response = await app.inject({ url: "/api/" + resource, method: payload ? "POST" : "GET", payload,
       headers: { authorization: `Bearer ${app.authToken}` } });
@@ -255,4 +255,32 @@ it("never drains an uncertain promotion until verified, including after restart"
     await app.close();
     await rm(dataDir,{recursive:true,force:true});
   }
+});
+
+it.each(["main","side"])("preempts direct %s work without steer and consumes the correction once", async kind=>{
+ const dir=await mkdtemp(join(tmpdir(),"entra-preempt-"));
+ const prompt=vi.spyOn(SimulatedProviderDriver.prototype,"prompt");
+ const cancel=vi.spyOn(SimulatedProviderDriver.prototype,"cancel");
+ const app=createEntraServer({dataDir:dir,simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
+ async function api(path:string,payload?:object) {
+  const result=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
+  expect(result.statusCode,result.body).toBeLessThan(300);
+  return result.json();
+ }
+ try{
+  await app.ready();
+  const main=(await api("agents",{name:"Preemption",providerId:"simulated",greetingLanguage:"en"})).conversation;
+  const chat=kind==="main"?main:(await api("conversations/"+main.id+"/side-threads",{title:"Side"})).conversation;
+  const path="conversations/"+chat.id;
+  const active=await api(path+"/prompt",{content:"Inspect this workspace"});
+  const trace=()=>api("runs/"+active.runId+"/trace");
+  await vi.waitFor(()=>expect(prompt.mock.calls.some(([,input])=>input.runId===active.runId)).toBe(true));
+  expect((await trace()).run.status).toBe("RUNNING");
+  const input={runId:randomUUID(),content:"Review first",allowFollowUp:true};
+  const reserved=await api(path+"/prompt",input);
+  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("CANCELLED"));
+  await vi.waitFor(async()=>expect((await api(path+"/messages")).messages.filter((m:{content:string})=>m.content===input.content)).toHaveLength(1),{timeout:4000});
+  expect(await api(path+"/prompt",input)).toEqual(reserved);
+  expect(cancel).toHaveBeenCalled();
+ }finally{prompt.mockRestore();cancel.mockRestore();await app.close();await rm(dir,{recursive:true,force:true})}
 });

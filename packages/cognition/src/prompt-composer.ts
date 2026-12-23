@@ -124,6 +124,7 @@ export interface ComposePromptInput {
   agentIdentity?: string;
   authoritativeProjectRules?: string;
   userPreferences?: string;
+  preferenceDelta?: boolean;
   manuals?: readonly InstructionManual[];
   workspaceRoot?: string;
   userInput: string;
@@ -216,7 +217,7 @@ export class PromptComposer {
     }
 
     const update: Record<string, unknown> = {};
-    if (input.userPreferences !== undefined && input.userPreferences !== prefix.userPreferences) {
+    if (input.userPreferences !== undefined && (input.preferenceDelta ?? (input.userPreferences !== prefix.userPreferences))) {
       update.user_preferences = input.userPreferences;
       prefix.userPreferences = input.userPreferences;
     }

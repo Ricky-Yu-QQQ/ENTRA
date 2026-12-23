@@ -1,3 +1,4 @@
+import { UsageCounter, type CounterSample } from "./runtime-capabilities.js";
 import { steerEnabled } from "./steer-policy.js";
 import { codexActions } from "./codex-actions.js";
 import { randomUUID } from "node:crypto";
@@ -33,11 +34,13 @@ function isCurrentChannelReply(input: unknown) {
 
 class CodexRun extends ProviderRun {
   context?: { contextWindow: number; contextUsed: number };
-  override metrics() { return { ...super.metrics(), ...this.context }; }
+  override metrics() { return { ...super.metrics(), ...this.context, ...(this.partial && { usagePartial: true }) }; }
   turnId?: string;
   started?: Promise<string>;
   interrupting?: Promise<void>;
-  baseline?: TokenUsage;
+  counter = new UsageCounter();
+  partial = false;
+  compacted = false;
   readonly messages = new Map<string, string>();
   readonly phases = new Map<string,"commentary"|"final_answer">();
   readonly channelReplies = new Set<string>();
@@ -46,7 +49,7 @@ class CodexRun extends ProviderRun {
 }
 
 interface CodexState {
-  total?: TokenUsage;
+  total?: CounterSample;
 }
 type CodexSession = LiveSession<CodexRun, CodexState>;
 
@@ -237,8 +240,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const instructions = [config.systemPrompt, config.projectInstructions,
       channelReply && "For a public channel reply in functions.exec, call tools.mcp__entra__send_to_user({content, kind:'final'}) directly when available. No tool list or history lookup is needed for a simple answer.",
     ].filter(Boolean).join("\n\n");
-    const supportsDeferredSteer = !!config.deferSteer &&
-      steerEnabled("codex-app-server", "deferred", this.versions.get(rpc));
     const mode = config.permissionMode;
     if (config.executionMcpApprovals && !(mode === "read-only" && config.disableRuntimeConnectors &&
       config.askRuntimeConnectors && config.mcpServers?.length === 1 && config.mcpServers[0].name === "entra" &&
@@ -270,7 +271,6 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
           default_tools_approval_mode: config.askRuntimeConnectors ? "writes" : "approve",
         } } }),
         features: { skip_host_skill_discovery: true, skill_search: false,
-          ...(supportsDeferredSteer && { instant_interrupt: false }),
           ...(config.disableRuntimeConnectors && { apps: false }) },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
@@ -294,9 +294,53 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       }
     }
     return {
-      externalId: id, supportsDeferredSteer, mcpServerNames: config.mcpServers?.map(({ name }) => name),
+      externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
       state: { total: externalId === undefined && !fork ? zeroUsage() : undefined },
     };
+  }
+
+  // Native compression is a separate operation. Never emulate it with a chat
+  // prompt or assume that an accepted RPC means the thread has been compacted.
+  async compactIdle(externalId:string, target:SessionConfig, signal:AbortSignal) {
+    signal.throwIfAborted();
+    const stop = AbortSignal.any([signal,AbortSignal.timeout(60_000)]);
+    const config:SessionConfig={workspacePath:target.workspacePath,worktreePath:target.worktreePath,
+      agentId:target.agentId,modelName:target.modelName,systemPrompt:target.systemPrompt,
+      projectInstructions:target.projectInstructions,permissionMode:"read-only",disableRuntimeConnectors:true};
+    const {rpc,cwd}=await this.connect(config.worktreePath ?? config.workspacePath,config,stop);
+    let abort!:()=>void;
+    const interrupted=new Promise<never>((_,reject)=>{abort=()=>reject(stop.reason);});
+    stop.addEventListener("abort",abort,{once:true});
+    try {
+      stop.throwIfAborted();
+      const session=await Promise.race([this.openNativeSession(rpc,config,cwd,externalId),interrupted]);
+      if(session.externalId!==externalId)throw Error("Unexpected native thread");
+      let resolve!:(receipt:{turnId:string})=>void, reject!:(error:Error)=>void;
+      const completed=new Promise<{turnId:string}>((accept,fail)=>{resolve=accept;reject=fail;});
+      const done={resolve,reject,promise:completed};
+      let turnId:string|undefined;
+      rpc.onNotification=(method,params)=>{
+        if(params.threadId!==externalId)return;
+        if(method==="item/completed" && record(params.item).type==="contextCompaction")
+          turnId=asString(params.turnId);
+        if(method==="turn/completed" && turnId && record(params.turn).id===turnId) {
+          if(record(params.turn).status==="completed")done.resolve({turnId});
+          else done.reject(Error("Native compaction did not complete"));
+        }
+      };
+      rpc.onRequest=()=>done.reject(Error("Unexpected interaction during native compaction"));
+      rpc.onDisconnect=()=>done.reject(Error("Native compaction interrupted"));
+      stop.throwIfAborted();
+      const [,receipt]=await Promise.race([
+        Promise.all([rpc.request("thread/compact/start",{threadId:externalId}),done.promise]),
+        interrupted,
+      ]);
+      stop.throwIfAborted();
+      return receipt;
+    } finally {
+      stop.removeEventListener("abort",abort);
+      await rpc.close();
+    }
   }
 
   async prompt(sessionId: string, input: AgentInput): Promise<void> {
@@ -304,7 +348,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const content = codexInput(input);
     const run = new CodexRun(input.runId);
     run.updateUsage(zeroUsage());
-    run.baseline = session.state.total;
+    run.counter = new UsageCounter(session.state.total);
     this.begin(session, run);
     run.started = session.rpc.request("turn/start", {
       threadId: session.handle.externalSessionId,
@@ -605,6 +649,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     } else if (type === "enteredReviewMode" || type === "exitedReviewMode") {
       if (completed) this.emit(session, run, { type: "mode_changed", mode: type === "enteredReviewMode" ? "review" : "default" });
     } else if (TOOL_ITEMS.has(type)) {
+      if (completed && type === "contextCompaction") run.compacted = true;
       const actions = codexActions(item);
       if (completed) {
         this.emit(session, run, { type: "tool_update", toolCallId: itemId, ...(actions && { actions }), status: toolStatus(item.status) ?? "completed",
@@ -624,9 +669,14 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const last = codexUsage(usage.last ?? usage);
     if (usage.total) {
       const total = codexUsage(usage.total);
-      run.baseline ??= usage.last ? difference(total, last) : zeroUsage();
-      session.state.total = total;
-      run.updateUsage(difference(total, run.baseline));
+      if (run.compacted && run.counter.previous && total.inputTokens < run.counter.previous.inputTokens) {
+        run.counter.reset();
+        run.compacted = false;
+      }
+      const { partial, ...snapshot } = run.counter.snapshot(total, usage.last ? last : undefined);
+      run.partial = partial;
+      session.state.total = run.counter.previous;
+      run.updateUsage(snapshot);
     } else {
       run.updateUsage(last);
     }
@@ -666,16 +716,8 @@ function zeroUsage(): TokenUsage {
   return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 }
 
-function codexUsage(value: unknown): TokenUsage {
+function codexUsage(value: unknown): CounterSample {
   const usage = record(value);
-  return { inputTokens: tokenCount(usage.inputTokens), cachedInputTokens: tokenCount(usage.cachedInputTokens),
+  return { inputTokens: tokenCount(usage.inputTokens), ...(typeof usage.cachedInputTokens === "number" && { cachedInputTokens: tokenCount(usage.cachedInputTokens) }),
     outputTokens: tokenCount(usage.outputTokens) };
-}
-
-function difference(total: TokenUsage, base: TokenUsage): TokenUsage {
-  return {
-    inputTokens: Math.max(0, total.inputTokens - base.inputTokens),
-    cachedInputTokens: Math.max(0, total.cachedInputTokens - base.cachedInputTokens),
-    outputTokens: Math.max(0, total.outputTokens - base.outputTokens),
-  };
 }

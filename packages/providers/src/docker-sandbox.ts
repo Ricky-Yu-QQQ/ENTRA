@@ -107,9 +107,9 @@ export class DockerSandboxExecutor {
     this.command = options.dockerCommand ?? "docker";
   }
 
-  async isAvailable(): Promise<boolean> {
+  async isAvailable(signal?:AbortSignal): Promise<boolean> {
     try {
-      await exec(this.command, ["info"], { env: this.cliEnv(), timeout: 3_000, killSignal: "SIGKILL" });
+      await exec(this.command, ["info"], { signal,env: this.cliEnv(), timeout: 3_000, killSignal: "SIGKILL" });
       return true;
     } catch {
       return false;
@@ -155,13 +155,14 @@ export class DockerSandboxExecutor {
     };
   }
 
-  async reconcileContainers(): Promise<void> {
-    if (!await this.isAvailable()) return;
+  async reconcileContainers(signal?:AbortSignal): Promise<void> {
+    if (!await this.isAvailable(signal)) return;
+    signal?.throwIfAborted();
     const output = await this.docker(["ps", "-a", "--no-trunc", "--filter", `label=${sandboxLabel}`,
-      "--format", `{{.ID}} {{.Label "${ownerLabel}"}}`]);
+      "--format", `{{.ID}} {{.Label "${ownerLabel}"}}`], signal);
     const stale = output.trim().split("\n").map((line) => line.trim().split(/\s+/u))
       .filter(([id, owner]) => containerIdPattern.test(id) && !ownerIsRunning(owner));
-    const results = await Promise.allSettled(stale.map(([id]) => this.remove(id, true)));
+    const results = await Promise.allSettled(stale.map(([id]) => this.remove(id, true,signal)));
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, "Could not reconcile Docker sandbox containers");
   }
@@ -188,24 +189,26 @@ export class DockerSandboxExecutor {
     };
   }
 
-  private async remove(target: string, knownId: boolean): Promise<void> {
+  private async remove(target: string, knownId: boolean,signal?:AbortSignal): Promise<void> {
     const filter = knownId ? `id=${target}` : `name=^/${target}$`;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const removed = await this.docker(["rm", "-f", target]).then(() => true, () => false);
-        const remaining = await this.docker(["ps", "-aq", "--filter", `label=${sandboxLabel}`, "--filter", filter]);
+        signal?.throwIfAborted();
+        const removed = await this.docker(["rm", "-f", target],signal).then(() => true, () => false);
+        const remaining = await this.docker(["ps", "-aq", "--filter", `label=${sandboxLabel}`, "--filter", filter],signal);
         // A killed docker run may have submitted a create request before writing its cidfile.
         if (!remaining.trim() && (removed || knownId || attempt === 2)) return;
       } catch {
         // A failed listing cannot establish that the container is gone.
       }
-      if (attempt < 2) await delay(100 * (attempt + 1));
+      signal?.throwIfAborted();
+      if (attempt < 2) await delay(100 * (attempt + 1),undefined,{signal});
     }
     throw new Error(`Could not verify removal of Docker sandbox container ${target}`);
   }
 
-  private async docker(args: string[]): Promise<string> {
-    return (await exec(this.command, args, {
+  private async docker(args: string[],signal?:AbortSignal): Promise<string> {
+    return (await exec(this.command, args, { signal,
       env: this.cliEnv(), timeout: 3_000, killSignal: "SIGKILL",
     })).stdout;
   }

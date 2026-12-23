@@ -67,7 +67,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     }
   }
 
-  protected steerEnabled(_capability: "active" | "deferred", _version?: string): boolean {
+  protected steerEnabled(_capability: "active", _version?: string): boolean {
     return false;
   }
 
@@ -91,7 +91,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       supportsSteer: this.steerEnabled("active", this.negotiated.get(rpc)?.version),
       supportsMcp: true,
       supportsMediaInput: record(agent.promptCapabilities).image === true,
-      reportsCacheMetrics: true,
+      reportsCacheMetrics: record(agent.sessionCapabilities).reportsCacheMetrics === true,
     };
   }
 
@@ -222,7 +222,6 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       }
     }
     return { externalId: id, models,
-      supportsDeferredSteer: !!config.deferSteer && this.steerEnabled("deferred", this.negotiated.get(rpc)?.version),
       mcpServerNames: mcpServers.map(({ name }) => name), state: {
       supportsImages: record(caps.promptCapabilities).image === true,
       promptInstructions: instructions && !this.grokCompatibility && !systemPrompt ? instructions : undefined,

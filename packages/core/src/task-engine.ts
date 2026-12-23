@@ -1,3 +1,6 @@
+import { inputScope, UserInputs } from "./user-inputs.js";
+import { DispatchChain } from "./dispatch-chain.js";
+import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
@@ -33,7 +36,7 @@ export interface TaskRunResult {
 
 export type TaskRunner = (context: TaskRunContext) => TaskRunResult | void | Promise<TaskRunResult | void>;
 
-type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun">;
+type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun"> & Partial<Pick<ConversationService,"yieldForImmediate">>;
 
 const leaseDurationMs = 5 * 60_000;
 const leasePollMs = 30_000;
@@ -45,12 +48,14 @@ const retryable = new Set<Task["status"]>(["FAILED", "CANCELLED", "WAITING_EXTER
 const terminal = new Set<Task["status"]>(["COMPLETED", "FAILED", "CANCELLED"]);
 
 export class TaskEngine {
+  private readonly chain: DispatchChain;
   private readonly executions = new Map<string, AbortController>();
   private readonly renewals = new Map<string, ReturnType<typeof setInterval>>();
   private recoveryTimer?: ReturnType<typeof setInterval>;
   private stopped = false;
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  private readonly inputs: UserInputs;
   constructor(
     private readonly database: EntraDatabase,
     private readonly journal: EventJournal,
@@ -60,7 +65,7 @@ export class TaskEngine {
     })),
     private readonly assistantMessaging?: AssistantMessaging,
     private readonly channels?: ChannelService,
-  ) {}
+  ) { this.chain = new DispatchChain(database.sqlite); this.inputs=new UserInputs(database.sqlite); }
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
@@ -88,6 +93,7 @@ export class TaskEngine {
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
       const task = this.saveTask(append, parsed.data, undefined, origin);
+      if (autoStart && task.conversationId) this.inputs.bind(task.id,inputScope(this.database,task.conversationId));
       if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
       if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
       return task;
@@ -460,7 +466,7 @@ export class TaskEngine {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
     const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      .sort((left, right) => Number(!!queuedPrompt(right)) - Number(!!queuedPrompt(left)) || this.chain.priority(right.id) - this.chain.priority(left.id) || left.createdAt.localeCompare(right.createdAt));
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
         this.startIfReady(task.id);
@@ -536,18 +542,32 @@ export class TaskEngine {
     if (this.stopped || this.reportTimers.has(id)) return;
     this.journal.commit((append) => {
       const task = this.database.getTask(id);
-      if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
-      if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      if (!task || task.status !== "QUEUED") return;
+      const pendingUser = !!task.conversationId && !queuedPrompt(task) &&
+        this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
+      const prerequisite=this.blocked(task);
+      const activeId=task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId;
+      if(activeId && !pendingUser && !prerequisite && this.chain.priority(task.id) &&
+          !this.assistantMessaging?.isRouting(task.id) && !this.database.findAssistantMessage({taskId:task.id})?.targetTaskId &&
+          typeof this.executor!=="function"){
+        const active=this.database.getTaskRun(activeId);
+        const executor=this.executor;
+        if(active && !this.chain.priority(active.taskId) && this.chain.available(task.id)){
+          this.database.afterCommit(()=>{
+            if(this.database.getTask(task.id)?.status==="QUEUED")
+              void executor.yieldForImmediate?.(activeId).catch(()=>{ /* Still queued for normal drain on release. */ });
+          });
+        }
+      }
+      if (continuationGate({
+        pendingUser, prerequisite,
+        active: !!(task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task),
+      }).decision !== "allow") return;
       const uncertain = this.assistantMessaging?.interruptedSteer(task);
       if (uncertain) {
         this.saveTask(append, { ...task, status: "FAILED", errorMessage: uncertain, updatedAt: new Date().toISOString() });
         return;
       }
-      // Both direct auto-start and queue draining come through here. A bot receipt can
-      // also have source "chat", so only an actual queued user prompt gets priority.
-      if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
-          this.database.queuedTurns({conversationId:task.conversationId})
-            .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {
         this.saveTask(append, { ...task, status: "CANCELLED", updatedAt: new Date().toISOString() });
@@ -555,6 +575,11 @@ export class TaskEngine {
       }
       if (task.attemptCount >= task.maxAttempts) {
         this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
+        return;
+      }
+      if (!queuedPrompt(task) && !this.chain.claim(task.id)) {
+        const reason = "Automatic dispatch limit reached. Awaiting user intervention.";
+        if (task.errorMessage !== reason) this.saveTask(append,{...task,errorMessage:reason,updatedAt:new Date().toISOString()});
         return;
       }
       this.claim(append, task);

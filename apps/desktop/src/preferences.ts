@@ -1,5 +1,19 @@
 import { createSignal } from "solid-js";
 
+export const [notificationMode, updateNotificationMode] = createSignal(read("notificationMode") ?? "quiet");
+export const [quietNight, updateQuietNight] = createSignal(read("quietNight") === "1");
+export function setNotificationMode(mode:string) {
+  updateNotificationMode(mode);
+  save("notificationMode",mode);
+  if (mode !== "quiet" && typeof Notification !== "undefined" && Notification.permission === "default") {
+    void Notification.requestPermission().catch(()=>{});
+  }
+}
+export function setQuietNight(on:boolean) {
+  updateQuietNight(on);
+  save("quietNight",on?"1":"0");
+}
+
 export function read(key: string) {
   try {
     return localStorage.getItem(`entra.${key}`);

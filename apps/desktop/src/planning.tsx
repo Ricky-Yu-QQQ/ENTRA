@@ -130,6 +130,11 @@ type TaskUpdate = TaskMessage & {
   kind?: "supplement" | "change" | "progress"; description: string; status?: TaskStatus; createdAt: string;
 };
 type TaskDetails = {
+  externalActions?: import("@entra/contracts").ExternalActionSummary[];
+  peerUsage?: TaskDetails["usage"];
+  usage?: { inputTokens: number; outputTokens: number; cacheRate: number | null; partial: boolean;
+    coveredInput: number; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
+      input: number | null; output: number | null; cachedInput: number | null}[] };
   task: Task; input?: TaskMessage; dispatch?: TaskMessage; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
   progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: (TaskResult & { status?: TaskStatus })[];
 };
@@ -275,6 +280,38 @@ export function AgentTasks(p: AgentSectionProps) {
                   <div class="detail-meta">
                     <State id={task().status} reviewPending={task().reviewPending} />
                   </div>
+                  <For each={current()?.externalActions}>{action => (
+                    <p class="detail-meta" title={action.actionId}>
+                      {action.kind} · {action.phase === "rejected" ? t("服务方已拒绝", "Rejected by provider") : action.phase === "confirmed" ? t("已确认", "Confirmed") :
+                        t("结果未知，待核实。请在服务端核对，勿重复操作。", "Unconfirmed. Check the provider before repeating the action.")}
+                      <Show when={action.lastCheckedAt}>
+                        {" · "}{t("核实时间", "Checked")} {new Date(action.lastCheckedAt!).toLocaleString()}
+                      </Show>
+                      <Show when={action.phase === "unknown" && action.canCheck}>
+                        {" "}<button disabled={disabled()} onClick={() => p.act(async () => {
+                          try {
+                            await api("tasks/" + encodeURIComponent(task().id) + "/check-action", "POST",
+                              {actionId: action.actionId, version: action.version});
+                          } finally { p.w.changed(); }
+                        })}>{t("只读核实", "Check status")}</button>
+                      </Show>
+                    </p>
+                  )}</For>
+                  <For each={["usage","peerUsage"] as const}>{key => (
+                  <Show when={current()?.[key]}>{usage => (
+                    <Show when={usage().runs.length}>
+                      <details class="detail-meta">
+                        <summary>{key==="peerUsage"?t("远端用量", "Remote usage"):t("本机用量", "Local usage")} · {usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().outputTokens.toLocaleString()} {t("输出", "out")}
+                          {usage().partial ? t("（部分数据）", " (partial)") : ""}</summary>
+                        <p>{t("缓存命中率", "Cache hit rate")} {usage().cacheRate == null ? "—" : (usage().cacheRate! * 100).toFixed(1) + "%"} · {t("覆盖输入", "Covered input")} {usage().coveredInput.toLocaleString()}</p>
+                        <For each={usage().runs}>{run => <p>
+                          {new Date(run.startedAt).toLocaleString()} · {run.providerId} · {run.role} #{run.attempt}
+                          <br />{t("输入 / 缓存 / 输出", "Input / cached / output")} {run.input ?? "—"} / {run.cachedInput ?? "—"} / {run.output ?? "—"}
+                        </p>}</For>
+                      </details>
+                    </Show>
+                  )}</Show>
+                  )}</For>
                   <Show when={task().errorMessage}>
                     <p class="error">{task().errorMessage}</p>
                   </Show>

@@ -1,3 +1,4 @@
+import { ProviderRejection } from "./external-write.js";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import {
   ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode,
@@ -569,6 +570,8 @@ export class ConnectorService {
       });
       if (!response.ok) {
         await response.body?.cancel();
+        if (method !== "GET" && [400,401,403,404,405,413,415,422].includes(response.status))
+          throw new ProviderRejection(response.status);
         throw new ServiceError(502, "The provider rejected the connector request (HTTP " + response.status + ").");
       }
       if (response.status === 202 || response.status === 204) return {} as T;

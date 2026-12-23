@@ -10,7 +10,7 @@ test.beforeEach(async ({ page, request }) => {
   await page.goto(`/#chat/${(await result.json()).conversation.id}`);
 });
 
-test("keeps an automatic summary intact across a deferred steer and preserves links at the end of long results", async ({ page }) => {
+test("keeps an automatic summary intact across an immediate steer and preserves links at the end of long results", async ({ page }) => {
   const editor = page.locator(".composer textarea");
   const feed = page.locator(".transcript");
   await editor.fill("Fixture Linux acceptance");
@@ -741,9 +741,11 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await history.click();
   await expect(editor).toBeEmpty();
   await editor.fill("Fixture reply: 大图打开时的实时追加");
+  const receipt = page.waitForResponse(response =>
+    response.request().method() === "POST" && response.url().endsWith("/prompt"));
   await followUp.click();
-  await expect(page.locator(".queued-chat-prompts")).toContainText("大图打开时的实时追加");
-  await page.getByRole("button", { name: "停止生成", exact: true }).click();
+  expect(await (await receipt).json()).toMatchObject({delivery:"steered"});
+  await expect(page.locator(".queued-chat-prompts")).toHaveCount(0);
   const newReply = page.locator(".transcript article.assistant").last();
   await expect(newReply).toContainText("大图打开时的实时追加");
   await expect(viewer.getByRole("img")).toBeVisible();

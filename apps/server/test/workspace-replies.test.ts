@@ -114,3 +114,45 @@ it("separates automatic return from local reports and audits an extra attempt wi
  expect(sqlite.prepare("SELECT body,status FROM workspace_reply_log WHERE task='in' AND origin='summary'").get()).toEqual({body:"automatic_return:unknown",status:"rejected"});
  }finally{sqlite.close()}
 });
+
+it("retrieves long delegated answers intact and refuses mixed revisions or revoked pairing", async () => {
+  const answer = "远".repeat(15999) + "🌱".repeat(10000) + "末尾证据";
+  let content = answer;
+  let paired = true;
+  let manual = false;
+  const db = {sqlite:{exec:()=>{},prepare:()=>({get:()=>undefined})}};
+  const assistants = {taskOutcome:()=>({content,status:"COMPLETED",artifacts:[]}),explicitReply:()=>manual};
+  const hosts = {id:"worker",connectorDirectory:()=>({workspace:"ws",peers:paired?[{id:"worker"}]:[]}),
+    call:vi.fn(async (_peer,action,data):Promise<unknown>=>service.handle({action,data},"sender"))};
+  const service: WorkspaceDelegations = new WorkspaceDelegations(db as never, {} as never, {} as never, {} as never,
+    assistants as never, {} as never, hosts as never, {} as never);
+  const task={id:"task",agentId:"worker"};
+  const link=Object.assign(service,{incomingTask:()=>task,incomingForRun:()=>undefined,usageSamples:()=>[],requirePeer:()=>"ws"}) as unknown as {
+    state(task:object):object;
+    localResult(entry:object,id:string,state:object):Promise<{content:string}>;
+  };
+  const snapshot=link.state(task);
+  const fetchAnswer=()=>link.localResult({targetHostId:"worker"},"8ef15b16-a120-46e3-8927-574853af28ab",snapshot);
+  expect((await fetchAnswer()).content===answer).toBe(true);
+  expect(hosts.call.mock.calls.length).toBeGreaterThan(1);
+  content+="updated";
+  await expect(fetchAnswer()).rejects.toThrow();
+  content=answer;
+  manual=true;
+  await expect(fetchAnswer()).rejects.toThrow();
+  manual=false;
+  content="🌱".repeat(1048576);
+  expect(link.state(task)).toMatchObject({answer:{size:4194304}});
+  content="远".repeat(15999)+"🌱"+content;
+  const oversized=link.state(task) as {answer?:unknown;content:string};
+  expect(oversized.answer).toBeUndefined();
+  expect(oversized.content.length).toBeLessThanOrEqual(16000);
+  expect(oversized.content).toContain("truncated");
+  expect(oversized.content).not.toContain("\ud83c");
+  manual=true;
+  expect(link.state(task)).toMatchObject({answer:undefined,content:undefined});
+  manual=false;
+  content=answer;
+  paired=false;
+  await expect(fetchAnswer()).rejects.toThrow("Pairing revoked");
+});

@@ -1,3 +1,4 @@
+import { DispatchChain } from "./dispatch-chain.js";
 import { type ReviewSelection, acceptLocalReport, preparePeerReport, stageLocalReview } from "./local-review.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -9,7 +10,7 @@ import {
   type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
-import type { ConversationService } from "./conversation-service.js";
+import { queuedPrompt, type ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent, workspaceInputMessageId } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunArtifacts } from "./run-workspace.js";
@@ -25,6 +26,7 @@ export function delivery(status: DeliveryStatus) {
 }
 
 export interface SendAssistantMessage {
+  urgency?: "note"|"normal"|"immediate";
   manual?: boolean;
   requestId?: string;
   targetAgentId: string;
@@ -63,10 +65,10 @@ export interface AssistantMessageTools {
   search(query: string, limit: number): { agents: Pick<Agent, "id" | "name" | "role">[] };
   send(input: SendAssistantMessage): AssistantMessageReceipt;
   startTask?(input: TaskStart): { taskId: string; threadId?: string };
-  updateTask?(taskId: string, message: string, artifactIds?:string[]): Promise<{ taskId: string; threadId?: string; executionId?: string; delivery?: string; runId?: string }>;
+  updateTask?(taskId: string, message: string, artifactIds?:string[], urgency?:"normal"|"immediate",requestId?:string,threadId?:string): Promise<{ taskId: string; threadId?: string; executionId?: string; delivery?: string; runId?: string }>;
   listWorkspaces?(): { threadId: string; title: string; archived: boolean }[];
   createWorkspace?(title: string, autoArchive?: boolean): { threadId: string; title: string };
-  messageWorkspace?(threadId: string, message: string, taskId?: string, artifactIds?:string[]): { taskId: string; threadId: string; trackedTaskId?: string };
+  messageWorkspace?(threadId: string, message: string, artifactIds?:string[], urgency?:"normal"|"immediate",requestId?:string): { taskId: string; threadId: string; trackedTaskId?: string };
   reopenWorkspace?(threadId: string): ConversationThread;
   archiveWorkspace?(threadId: string): ConversationThread;
   wakeParent?(message: string, reason: "needs_decision" | "blocked" | "contact_agent"): { handedOff: true };
@@ -93,7 +95,7 @@ type InboxItem = AssistantInboxItem;
 const steeringCheckpoint = JSON.stringify({ type: "pending-workspace-steer" });
 const unconfirmedSteer = "Delivery to the running task is unconfirmed. Check its result before retrying.";
 
-type SteerTask = (taskId: string, requestId: string, message: string) => Promise<string | undefined>;
+type SteerTask = (taskId: string, requestId: string, message: string, immediate?: boolean) => Promise<string | undefined>;
 
 export function interactionMessageId(conversationId: string, requestId: string, kind: "sent" | "received", sourceHost?: string): string {
   return createHash("sha256").update(JSON.stringify([conversationId, requestId, kind, sourceHost])).digest("hex");
@@ -117,6 +119,7 @@ function workspaceResultId(taskId: string, attempt?: number | null): string {
 }
 
 export class AssistantMessaging {
+  private readonly chain: DispatchChain;
   private readonly artifacts: RunArtifacts;
   private readonly routing = new Set<string>();
 
@@ -298,6 +301,10 @@ export class AssistantMessaging {
     private readonly files: LocalFileStore,
     private readonly respondToReply?: (reply: Message) => void,
   ) {
+    this.chain = new DispatchChain(database.sqlite);
+    database.sqlite.exec(`CREATE TABLE IF NOT EXISTS workspace_update_keys(
+      origin TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, draft INTEGER NOT NULL,
+      PRIMARY KEY(origin,request))`);
     this.artifacts = new RunArtifacts(files);
   }
 
@@ -381,6 +388,14 @@ export class AssistantMessaging {
         throw new ServiceError(404,"Attachment unavailable");
       return unique.map(id=>this.artifacts.read(id).artifact);
     };
+    const updateKey = (origin:string,request:string,task:string|null,thread:string|null,message:string,files:string[],mode="normal",draft=false) => {
+      const digest=createHash("sha256").update(JSON.stringify([task,thread,message,files,mode])).digest("hex");
+      const sql=this.database.sqlite;
+      const prior=sql.prepare("SELECT digest,draft FROM workspace_update_keys WHERE origin=? AND request=?").get(origin,request);
+      if(prior && prior.digest!==digest) throw new ServiceError(409,"Update requestId was already used with different content");
+      if(!prior)sql.prepare("INSERT INTO workspace_update_keys VALUES(?,?,?,?)").run(origin,request,digest,Number(draft));
+      return { key:createHash("sha256").update(JSON.stringify(["workspace-update",origin,request])).digest("hex"),draft:!!prior?.draft };
+    };
     const requested = (taskId: string) => {
       const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
       if (!task || task.agentId !== run.agentId || task.source !== "task" || this.database.isInternalTask(task.id) ||
@@ -455,10 +470,13 @@ export class AssistantMessaging {
           return this.queueOwnTask(run, sender, origin, target, task.description, keyFor("dispatch", taskId), tasks,
             { assigned, append, artifacts });
         })),
-        updateTask: async (taskId: string, message: string, ids?:string[]) => this.journal.commit(append => {
+        updateTask: async (taskId: string, message: string, ids?:string[], urgency?:"normal"|"immediate", requestId?:string, threadId?:string) => this.journal.commit(append => {
           const artifacts=selectFiles(ids);
           const { sender, origin } = this.requireOrigin(run);
           const task = requested(taskId);
+          if(threadId && task.conversationId!==threadId) throw new ServiceError(404,"The task was not found in this workspace.");
+          const stable=requestId ? updateKey(origin.id,requestId,taskId,null,message,artifacts.map(a=>a.id),urgency,task.status==="CREATED") : undefined;
+          if(stable?.draft) return () => ({taskId});
           if (task.status === "CREATED") {
             if(artifacts.length) throw new ServiceError(400,"Attach files when dispatching the draft");
             if (task.description !== message) {
@@ -471,7 +489,7 @@ export class AssistantMessaging {
           const activeTask = active ? this.database.getTaskRun(active)?.taskId : undefined;
           const running = activeTask && (activeTask === taskId ||
             this.database.findAssistantMessage({ taskId: activeTask })?.targetTaskId === taskId) ? active : undefined;
-          const dedupeKey = createHash("sha256").update(JSON.stringify(["update", running ?? run.id, taskId, message,...artifacts.map(a=>a.id)])).digest("hex");
+          const dedupeKey = stable?.key ?? createHash("sha256").update(JSON.stringify(["update", running ?? run.id, taskId, message,...(urgency==="immediate"?["immediate"]:[]),...artifacts.map(a=>a.id)])).digest("hex");
           const receipt = (executionId: string) => {
             const runId = this.database.findAssistantMessage({ taskId: executionId })?.steeredRunId;
             const saved = this.database.getTask(executionId);
@@ -485,8 +503,8 @@ export class AssistantMessaging {
           if (previous?.conversationId) return () => receipt(previous.id);
           if (!task.conversationId) throw new ServiceError(409, "Dispatch this task first.");
           const target = this.requireWorkspace(origin, task.conversationId);
-          const work = this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked: task, append, artifacts });
-          if (artifacts.length || !running || !steer) return () => receipt(work.taskId);
+          const work = this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked: task, append, artifacts, urgency });
+          if (urgency==="normal" || artifacts.length || !running || !steer) return () => receipt(work.taskId);
           const record = this.database.findAssistantMessage({ taskId: work.taskId })!;
           // Keep the transaction synchronous. The tool waits for the provider after commit.
           const done = new Promise<void>(resolve => {
@@ -517,26 +535,16 @@ export class AssistantMessaging {
             : conversations.createSideThread(origin.id, title, undefined, { id: threadId, workspaceOrigin: autoArchive ? "bot" : "user" }).conversation;
           return { threadId, title: target.title };
         }),
-        messageWorkspace: (threadId: string, message: string, taskId?: string, ids?:string[]) => this.journal.commit((append) => {
+        messageWorkspace: (threadId: string, message: string, ids?:string[], urgency?:"normal"|"immediate",requestId?:string) => this.journal.commit((append) => {
           const artifacts=selectFiles(ids);
           const { sender, origin } = this.requireOrigin(run);
-          const dedupeKey = createHash("sha256").update(JSON.stringify([run.id, threadId, message, "workspace-message",
-            ...(taskId ? [taskId] : []),...artifacts.map(a=>a.id)])).digest("hex");
-          const existing = this.taskForDelivery(dedupeKey);
-          if (existing) return { taskId: existing.id, threadId,
-            trackedTaskId: this.database.findAssistantMessage({ taskId: existing.id })?.targetTaskId ?? undefined };
           const target = this.requireWorkspace(origin, threadId);
-          const active = !taskId && this.isMainChat(sender.id, origin.id) && this.database.hasUserPrompt(run)
-            ? this.database.singleActiveWorkspaceTask(origin.id, target.id) : undefined;
-          const tracked = taskId ? requested(taskId) : active ? tasks.taskSummary(active) : undefined;
-          if (taskId) {
-            const link = this.database.findAssistantMessage({ taskId });
-            if (!tracked || tracked.source !== "task" || tracked.conversationId !== threadId || tracked.agentId !== sender.id ||
-                link?.targetTaskId || this.database.isInternalTask(taskId)) {
-              throw new ServiceError(404, "The task was not found in this workspace.");
-            }
-          }
-          return this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked, append, artifacts });
+          const files=artifacts.map(a=>a.id);
+          const dedupeKey = requestId ? updateKey(origin.id,requestId,null,threadId,message,files,urgency).key :
+            keyFor(threadId,message,"workspace-message",...(urgency==="immediate"?["immediate"]:[]),...files);
+          const existing = this.taskForDelivery(dedupeKey);
+          if (existing) return { taskId: existing.id, threadId };
+          return this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { append, artifacts, urgency });
         }),
         reopenWorkspace: (threadId: string) => {
           const { origin } = this.requireOrigin(run);
@@ -751,13 +759,15 @@ export class AssistantMessaging {
   private queueOwnTask(
     run: TaskRun, sender: Agent, origin: Conversation, target: Conversation, description: string, dedupeKey: string,
     tasks: Pick<TaskEngine, "createTask">,
-    { assigned, tracked, append, taskUpdateByUser, artifacts = [] }: {
+    { assigned, tracked, append, taskUpdateByUser, artifacts = [], urgency }: {
+      urgency?:"normal"|"immediate";
       artifacts?: ArtifactRef[];
       assigned?: Task; tracked?: Task; append?: AppendEvent; taskUpdateByUser?: boolean;
     },
   ) {
     const task = assigned ?? tasks.createTask({ agentId: sender.id, title: tracked?.title ?? target.title, description,
       conversationId: target.id, source: "chat", autoStart: true });
+    if (urgency) this.chain.link(task.id, run.taskId, urgency);
     const crossConversation = origin.id !== target.id;
     const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id, undefined, artifacts.map(a => a.id));
     const privateDispatch = crossConversation && this.peerOrigin(run.taskId, tracked?.id ?? task.id);
@@ -806,7 +816,7 @@ export class AssistantMessaging {
 
   private send(
     run: TaskRun, historyAfterSeq: number, { targetAgentId, message, priority, artifactIds = [], route,
-      taskId, expectsReply, sourceTaskId, requestId, manual }: SendAssistantMessage,
+      taskId, expectsReply, sourceTaskId, requestId, manual, urgency }: SendAssistantMessage,
     conversations: Pick<ConversationService, "createConversation">, tasks: Pick<TaskEngine, "createTask" | "drainQueued">,
     steer?: SteerTask,
   ): AssistantMessageReceipt {
@@ -819,13 +829,13 @@ export class AssistantMessaging {
       if (known) {
         const source=this.database.getTaskRun(known.senderRunId);
         if (source?.conversationId!==origin.id || source.agentId!==sender.id || known.recipientAgentId!==targetAgentId ||
-            known.body!==message || (!!manual!==this.manual(known.id) && this.external?.agentId!==targetAgentId) || known.route!==route || !!known.taskId!==priority ||
+            (known.taskId && this.chain.priority(known.taskId)!==Number(urgency==="immediate")) || known.body!==message || (!!manual!==this.manual(known.id) && this.external?.agentId!==targetAgentId) || known.route!==route || !!known.taskId!==priority ||
             known.expectsReply!==(expectsReply??priority) || JSON.stringify(known.artifactIds)!==JSON.stringify(selected) ||
             (known.targetTaskId??undefined)!==taskId) throw new ServiceError(409,"Conflicting Bot request ID");
         return {...this.receipt(known),duplicate:true};
       }
       const dedupeKey = createHash("sha256").update(JSON.stringify(
-        [requestId ? [origin.id,requestId] : run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(manual ? ["manual"] : []), ...(sourceTaskId ? [sourceTaskId] : [])],
+        [requestId ? [origin.id,requestId] : run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(urgency==="immediate" ? ["immediate"] : []), ...(manual ? ["manual"] : []), ...(sourceTaskId ? [sourceTaskId] : [])],
       )).digest("hex");
       const previous = this.database.findAssistantMessage({ dedupeKey });
       if (previous) return route === "task" ? this.receipt(previous) : { ...this.receipt(previous), duplicate: true };
@@ -867,6 +877,7 @@ export class AssistantMessaging {
       }, message, now, { artifacts, createdConversation: target });
       if (external && !priority) external.enqueue(record);
       if (target && task) {
+        if (!external) this.chain.link(task.id,run.taskId,urgency==="immediate" ? "immediate" : "normal");
         this.publishMessage(append, target, {
           requestId: record.id, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
           peerMessageId: interactionMessageId(origin.id, record.id, "sent"),
@@ -897,20 +908,24 @@ export class AssistantMessaging {
     tasks: Pick<TaskEngine, "drainQueued">, thread: Conversation, task: Task, record: AssistantMessageRecord, steer?: SteerTask, done?: () => void,
   ): void {
     this.database.afterCommit(() => {
-      const steers = steer && record.targetTaskId && !record.artifactIds.length;
+      const active = thread.activeRunId && this.database.getTaskRun(thread.activeRunId);
+      const urgentTarget = active && this.chain.priority(task.id) && !this.database.hasUserPrompt(active) &&
+        !this.database.queuedTurns({conversationId:thread.id}).some(item => queuedPrompt(item)) ? active.taskId : undefined;
+      const recipientTask = record.targetTaskId ?? urgentTarget;
+      const steers = steer && recipientTask && !record.artifactIds.length;
       if (steers) this.routing.add(task.id);
       setImmediate(() => {
         const forward = async () => {
-          if (!steer || !steers || !record.targetTaskId) return;
-          const workspace = record.route === "task";
+          if (!steer || !steers || !recipientTask) return;
+          const workspace = record.route === "task" || !!urgentTarget;
           if (workspace) {
             const queued = this.database.getTask(task.id);
-            if (queued?.status !== "QUEUED") return;
+            if (queued?.status !== "QUEUED" || (urgentTarget && !this.chain.claim(task.id))) return;
             this.database.upsertTask({ ...queued, checkpointJson: steeringCheckpoint });
           }
           let runId: string | undefined;
           try {
-            runId = await steer(record.targetTaskId, record.id, record.body);
+            runId = await steer(recipientTask, record.id, record.body, !!urgentTarget);
           } catch (error) {
             if (!workspace) throw error;
             if (!(error instanceof SteerUnavailableError)) {
@@ -1079,6 +1094,7 @@ export class AssistantMessaging {
         .all(run.taskId, conversation.id, historyAfterSeq);
       if (results.length) {
         const deliveredReplyIds = new Set<string>();
+        let inlineBytes=8192;
         const reports = results.flatMap(row => {
           const item = this.workspaceNoticeForTask(String(row.message_id), true);
           if (!item || item.conversationId !== conversation.id) return [];
@@ -1089,6 +1105,26 @@ export class AssistantMessaging {
           const {peerTask: _peerTask, ...result} = JSON.parse(String(row.result));
           const review = this.database.unified && this.database.sqlite.prepare(
             "SELECT n.task_id,n.revision FROM review_notices n JOIN business_tasks b ON b.id=n.task_id AND n.revision=b.revision AND b.status='FOR_REVIEW' WHERE n.notice_id=?").get(item.id);
+          if (review && result.body && result.runId && this.database.sqlite.prepare(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staged_results'").get()) {
+            const staged = this.database.sqlite.prepare(`SELECT s.summary FROM staged_results s JOIN work_results w
+              ON w.task_id=s.task_id AND w.revision=s.revision AND w.run_id=s.run_id
+              WHERE s.run_id=? AND s.task_id=? AND s.revision=? AND w.message_id=?`)
+              .get(result.runId, String(review.task_id), Number(review.revision), result.messageId);
+            if (staged) {
+              result.summary = JSON.parse(String(staged.summary));
+              result.fullAnswerBytes = Buffer.byteLength(result.body);
+              delete result.body;
+            }
+          }
+          if (review && typeof result.body==="string" && result.messageId) {
+            const bytes=Buffer.byteLength(result.body);
+            if (bytes>Math.min(4096,inlineBytes)) {
+              result.fullAnswerBytes=bytes;
+              result.read="task_result(taskId, revision, messageId, offset=0)";
+              delete result.body;
+            } else inlineBytes-=bytes;
+          }
           return [{ taskId: review ? review.task_id : link.taskId, revision: review ? review.revision : undefined, title: link.taskTitle, threadId: link.peerConversationId,
             messageId: link.peerMessageId, status: link.workspaceActivity, ...result }];
         });
