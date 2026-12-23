@@ -230,7 +230,7 @@ it("reserves gray avatars for offline state on both creation routes without reje
 
 it("uses persisted workspace models for concurrent prompts and scheduled turns", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-workspace-runtime-"));
-  const fixture = await nativeRunnerFixture(root, { supportsForks: true });
+  const fixture = await nativeRunnerFixture(root, { supportsForks: true, antigravity:true });
   const providerId = "codex-app-server";
   const held = Promise.withResolvers<void>();
   const driver = CodexAppServerDriver.prototype;
@@ -262,6 +262,11 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const profile = join(fixture.dataDir, "homes", providerId, ".profile");
     await mkdir(profile, { recursive: true });
     await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await fixture.install("agy");
+    await writeFile(join(root,"bin","agy.fixture"),'{"fixture":true}');
+    const agyProfile = join(fixture.dataDir,"homes","antigravity-acp",".profile");
+    await mkdir(join(agyProfile,".data"),{recursive:true});
+    await writeFile(join(agyProfile,"auth.json"),'{"fixture":true}',{mode:0o600});
     const grokProfile = join(fixture.dataDir, "homes", "grok-acp", ".profile");
     await mkdir(grokProfile, { recursive: true });
     await writeFile(join(grokProfile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
@@ -347,6 +352,14 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const resumedInput = prompts.mock.calls.find(([, input]) => input.runId === resumed.id)?.[1].text;
     expect(resumedInput).toContain("Keep the independent ledger green.");
     expect(resumedInput).not.toContain("inherited ledger blue");
+    const agy = {providerId:"antigravity-acp",modelName:"gemini-4-hydrogen",reasoningEffort:"high"};
+    await api("PATCH",defaults,200,agy);
+    const third = await workspace("Third runtime");
+    expect(third.runtimeOverride).toMatchObject(agy);
+    const from = wire.mock.calls.length;
+    expect(await finish(await start(third.id,"Check the installation."))).toMatchObject({providerId:agy.providerId});
+    expect(wire.mock.calls.slice(from)).toContainEqual(["session/set_config_option",expect.objectContaining({value:agy.modelName})]);
+    expect((await api("GET","conversations")).conversations).toContainEqual(expect.objectContaining({id:independent.id,runtimeOverride:null}));
   } finally {
     held.resolve();
     await app.close();
