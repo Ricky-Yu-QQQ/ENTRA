@@ -741,9 +741,11 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await history.click();
   await expect(editor).toBeEmpty();
   await editor.fill("Fixture reply: 大图打开时的实时追加");
+  const receipt = page.waitForResponse(response =>
+    response.request().method() === "POST" && response.url().endsWith("/prompt"));
   await followUp.click();
-  await expect(page.locator(".queued-chat-prompts")).toContainText("大图打开时的实时追加");
-  await page.getByRole("button", { name: "停止生成", exact: true }).click();
+  expect(await (await receipt).json()).toMatchObject({delivery:"steered"});
+  await expect(page.locator(".queued-chat-prompts")).toHaveCount(0);
   const newReply = page.locator(".transcript article.assistant").last();
   await expect(newReply).toContainText("大图打开时的实时追加");
   await expect(viewer.getByRole("img")).toBeVisible();
