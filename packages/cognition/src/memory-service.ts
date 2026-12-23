@@ -7,7 +7,7 @@ import {
 import {
   EntraDatabase, LocalFileStore, MemoryVersionConflictError as StorageVersionConflictError, type MemoryFilter,
 } from "@entra/storage";
-import { recordMemoryForget } from "./memory-forget.js";
+import { dreamForgetMarkers, recordMemoryForget } from "./memory-forget.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -54,6 +54,11 @@ export class MemoryService {
       promptInjectedBytes: null, hint: count >= 150 || bytes >= 49152 ? "Merge or forget low-value private notes." : undefined };
   }
 
+  autonomousIds(agent: string) {
+    return new Set(this.database.sqlite.prepare("SELECT DISTINCT memory_id FROM private_note_requests WHERE agent=?")
+      .all(agent).map(row=>String(row.memory_id)));
+  }
+
   isAutonomous(context: MemoryAccessContext, id: string) {
     const note = this.getMemory(context, id);
     return note?.ownerId === context.agentId && note?.scope === "agent.private" && note.editedBy === "agent" &&
@@ -83,6 +88,8 @@ export class MemoryService {
         if (prior.digest !== digest) throw new MemoryAccessError("Request ID conflict");
         return JSON.parse(String(prior.result)) as {id:string;version:number;created:boolean;quota:ReturnType<MemoryService["noteQuota"]>};
       }
+      const forgotten = dreamForgetMarkers(this.database,agent,{scope:"agent.private",ownerId:agent});
+      if (forgotten.messages.has(message.id) || forgotten.hasContent(content)) throw new MemoryAccessError("Forgotten source");
       const before = this.noteQuota(context);
       if (Buffer.byteLength(title + content) > before.maxItemBytes) throw new MemoryAccessError("Item exceeds quota: 2048 bytes");
       if (merge.length && !target) throw new MemoryAccessError("Merge requires a target");
@@ -152,10 +159,21 @@ export class MemoryService {
       .slice(0, filter.limit);
   }
 
+  private enforceCapacity(context: MemoryAccessContext, item: CreateMemoryInput, old?: MemoryItem) {
+    if (item.scope !== "agent.private" || item.type !== "note" || !item.editedBy || item.editedBy==="user") return;
+    const quota = this.noteQuota({...context,agentId:item.ownerId});
+    const bytes = Buffer.byteLength(item.title + item.content);
+    const previous = old?.type==="note" ? Buffer.byteLength(old.title+old.content) : 0;
+    if (bytes > quota.maxItemBytes || (old?.type !== "note" && quota.count >= quota.maxCount) ||
+        (bytes>previous && quota.bytes+bytes-previous>quota.maxBytes))
+      throw new MemoryAccessError("Memory quota exceeded. Merge or forget lower-value notes first. "+JSON.stringify(quota));
+  }
+
   createMemory(context: MemoryAccessContext, input: CreateMemoryInput): MemoryItem {
     return this.database.transaction(() => {
       if (!this.canAccess(context, input)) throw new MemoryAccessError("Memory scope or owner is outside the caller's access");
       const now = new Date().toISOString();
+      this.enforceCapacity(context,input);
       const id = input.id ?? randomUUID();
       const memory = this.database.createMemory(MemoryItemSchema.parse({
         id, scope: input.scope, ownerId: input.ownerId, type: input.type, title: input.title, content: input.content,
@@ -180,6 +198,7 @@ export class MemoryService {
         confidence: input.confidence ?? previous.confidence,
         sources: input.sources === undefined ? previous.sources : this.citations(id, input.sources, now),
       });
+      this.enforceCapacity(context,next,previous);
       const memory = this.database.updateMemory(id, expectedVersion, {
         editedBy, updatedAt: now, type: next.type, title: next.title, content: next.content,
         confidence: next.confidence, sources: input.sources === undefined ? undefined : next.sources,
@@ -194,7 +213,7 @@ export class MemoryService {
       const editor = EditedBySchema.parse(editedBy);
       const previous = this.requireWritableMemory(context, id, expectedVersion, editor);
       this.database.deleteMemory(id, expectedVersion);
-      // The agent tool calls this only after the user approves the deletion.
+      // Protect forgotten sources against delayed proposals and subsequent extraction.
       if (editor !== "dream") recordMemoryForget(this.database, previous);
       this.queueMirror(previous);
     });

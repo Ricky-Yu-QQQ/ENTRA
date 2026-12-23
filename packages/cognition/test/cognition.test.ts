@@ -817,3 +817,14 @@ it("binds private notes to real sources, charges UTF-8 and protects edited notes
  expect(memories.noteQuota(publicAccess).count).toBe(1);
  expect(()=>memories.forgetNote(publicAccess,{memoryId:next.id,expectedVersion:2})).toThrow();
 });
+
+it("applies the item quota to legacy Bot writes and never restores evicted evidence",()=>{
+  const {memories,transcript}=setup();
+  transcript("own","global",["User statement"]);
+  for(const editedBy of ["agent","dream"] as const)
+    expect(()=>memories.createMemory(publicAccess,{...privateMemory("global"),title:"title",content:"好".repeat(700),editedBy,type:"note"})).toThrow(/quota/i);
+  const note={title:"A",content:"User statement",sourceMessageId:"own-0",requestId:"one"};
+  const saved=memories.saveNote(publicAccess,"own",0,note);
+  memories.forgetNote(publicAccess,{memoryId:saved.id,expectedVersion:1});
+  expect(()=>memories.saveNote(publicAccess,"own",0,{...note,requestId:"two"})).toThrow(/forgotten/i);
+});

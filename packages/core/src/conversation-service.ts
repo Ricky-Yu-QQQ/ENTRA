@@ -84,7 +84,7 @@ export interface ExecutionCoordinatorOptions {
   worktrees?: boolean;
   userId?: string;
   promptComposer?: Pick<PromptComposer, "compose">;
-  memoryService?: Pick<MemoryService, "listMemories">;
+  memoryService?: Pick<MemoryService, "listMemories"> & Partial<Pick<MemoryService, "autonomousIds">>;
   loadAuthoritativeProjectRules?: (workspacePath: string) => string;
   dreamAgent?: Pick<DreamAgent, "run">;
   onDreamError?: (error: unknown) => void;
@@ -470,7 +470,7 @@ export class ExecutionCoordinator {
   private readonly artifacts: RunArtifacts;
   private readonly history: RunHistory;
   private readonly compactions: ThreadCompactions;
-  private readonly memoryService: Pick<MemoryService, "listMemories">;
+  private readonly memoryService: Pick<MemoryService, "listMemories"> & Partial<Pick<MemoryService, "autonomousIds">>;
   private readonly userId: string;
   private readonly skills: SkillEngine;
   private readonly ownsSkills: boolean;
@@ -1330,7 +1330,11 @@ export class ExecutionCoordinator {
       const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
       const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
       const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
-      const memories = budgetPromptMemories(authorized.filter(({ scope, type }) => scope !== "user.public" || type !== "profile"));
+      const autonomous = this.memoryService.autonomousIds?.(agent.id);
+      const memories = budgetPromptMemories(authorized.filter(({ id,scope,type,editedBy }) =>
+        !(scope === "user.public" && type === "profile") &&
+        !(scope === "agent.private" && type === "note" && (editedBy === "dream" ||
+          autonomous?.has(id)))));
       // Native forks require the source prefix. Branch-specific instructions and MCP
       // capabilities still come from the destination workspace on every turn.
       const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
