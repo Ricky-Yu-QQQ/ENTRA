@@ -1,3 +1,4 @@
+import { externalWrite } from "./external-write.js";
 import { createHash } from "node:crypto";
 import { ConnectorRepositorySchema, repositoryAccess, type GitHubOperation, type ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
@@ -39,7 +40,7 @@ function githubOperation(call: Call, delivery: Delivery): GitHubOperation | unde
 function encode(value: string) { return encodeURIComponent(value); }
 
 export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpContext, service: ConnectorService, reply: Reply,
-  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean, beforeWrite?: () => void) {
+  workspace?: string, visibleAttachment?: (messageId: string, artifactId: string) => boolean, beforeWrite?: () => void, database?: import("@entra/storage").EntraDatabase) {
   const { agentId, id: runId } = context.run;
   const permitted = service.forBot(agentId);
   if (!permitted.length) return;
@@ -110,6 +111,9 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       }, call.signal, remember);
       if (!approved || !authorized()) throw new ServiceError(403, "The connector operation was declined or cancelled.");
       if (delivery.verify && policy !== "auto") await delivery.verify();
+      beforeWrite?.();
+      if (call.signal.aborted || !authorized()) throw new ServiceError(409, "Connector access changed.");
+      const send = async () => {
       const value = delivery.execute ? await delivery.execute(authorized) : await service.request(agentId, call.id, call.kind, true, call.repository,
         delivery.path, delivery.body, call.signal, authorized, delivery.method);
       if (call.kind !== "github") return { sent: true };
@@ -117,6 +121,11 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       return operation && result && typeof result === "object" && !Array.isArray(result)
         ? { ...result, entraApproval: { operation, decision: policy === "auto" ? "automatic" : "approved" } }
         : result;
+      };
+      if (delivery.localOnly || !database) return send();
+      const taskId = context.run.taskId;
+      const requestId = createHash("sha256").update(JSON.stringify([agentId,taskId ?? runId,key])).digest("hex");
+      return externalWrite(database, {kind:call.tool,requestId,digest:key,taskId}, send);
     });
     attempts.set(key, action);
     if (delivery.localOnly) {

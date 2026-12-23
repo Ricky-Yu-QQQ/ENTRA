@@ -120,7 +120,7 @@ export function createRunToolServer(
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
         message.artifacts.some(item => item.id === artifactId) &&
         !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId);
-    }, receiptGate.check);
+    }, receiptGate.check, database);
 
   mcp.registerTool("history_search", {
     description: "Search your own accessible history. Supply a nonblank query (1–300 characters). Default current thread. For several threads use scope and nextOffset. For one thread use nextBeforeSeq. Pass threadId and message ID to history_read. Never redistribute private results. Limit: integer 1–12, default 5.",
