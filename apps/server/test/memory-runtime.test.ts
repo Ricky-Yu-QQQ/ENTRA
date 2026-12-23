@@ -84,6 +84,16 @@ it("lists only verified adapters and isolates automatic private memory by Bot", 
     await prompt(a.conversation.id, "after disable");
     await new Promise((resolve) => setTimeout(resolve, 240));
     expect(proposeChanges).toHaveBeenCalledOnce();
+    await request("PATCH", "agents/" + a.agent.id + "/memory-runtime", {
+      runtime,
+    });
+    await prompt(a.conversation.id, "after reactivation");
+    await vi.waitFor(() => expect(proposeChanges).toHaveBeenCalledTimes(2), {
+      timeout: 3000,
+    });
+    const batch = JSON.stringify(proposeChanges.mock.calls[1]);
+    expect(batch).toContain("after reactivation");
+    expect(batch).not.toContain("after disable");
   } finally {
     await app.close();
     vi.unstubAllEnvs();

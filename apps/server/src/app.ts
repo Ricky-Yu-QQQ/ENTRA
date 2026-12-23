@@ -676,7 +676,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             jobs.cancel(conversationId);
             return;
           }
-          const available = () => revision() === expected && !job.signal.aborted && !signal.aborted &&
+          const available = () => !job.signal.aborted && !signal.aborted && revision() === expected &&
             db.getAgent(agentId)?.providerId !== dotProviderId && db.getConversation(conversationId)?.agentId === agentId &&
             !db.getConversation(conversationId)?.activeRunId && !privacy.hidden(conversationId);
           if (!available() || dreamJobs.has(agentId)) {
@@ -1517,7 +1517,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         const agent = agents.setMemoryRuntime(id,runtime);
         database!.sqlite.prepare(`INSERT INTO memory_runtime_settings(agent) VALUES(?)
           ON CONFLICT(agent) DO UPDATE SET revision=revision+1`).run(id);
-        for (const c of database!.listConversations(id)) idleJobs?.cancel(c.id);
+        idleJobs?.resetMemoryBaseline(id);
         append({id:randomUUID(),type:"workspace_updated",payload:{},createdAt:agent.updatedAt});
         return {agent};
       });
