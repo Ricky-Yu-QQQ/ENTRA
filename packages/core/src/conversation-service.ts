@@ -835,6 +835,8 @@ export class ExecutionCoordinator {
       return queueReceipt(task);
     });
     const preemptForUser = async <T>(receipt:T, rejected=false) => {
+      // A text follow-up cannot implicitly dismiss a human decision.
+      if (active && this.database.getTaskRun(active.run.id)?.status === "WAITING_APPROVAL") return receipt;
       if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
           (rejected || !active.provider.steer || active.handle?.supportsSteer===false || (active.backgroundInput && !active.acceptedMainInput))) {
         active.preempted = "preempted_by_user";
