@@ -1,3 +1,4 @@
+import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
@@ -460,7 +461,7 @@ export class TaskEngine {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
     const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      .sort((left, right) => Number(!!queuedPrompt(right)) - Number(!!queuedPrompt(left)) || left.createdAt.localeCompare(right.createdAt));
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
         this.startIfReady(task.id);
@@ -536,18 +537,18 @@ export class TaskEngine {
     if (this.stopped || this.reportTimers.has(id)) return;
     this.journal.commit((append) => {
       const task = this.database.getTask(id);
-      if (!task || task.status !== "QUEUED" || this.blocked(task)) return;
-      if ((task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task)) return;
+      if (!task || task.status !== "QUEUED") return;
+      const pendingUser = !!task.conversationId && !queuedPrompt(task) &&
+        this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
+      if (continuationGate({
+        pendingUser, prerequisite: this.blocked(task),
+        active: !!(task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task),
+      }).decision !== "allow") return;
       const uncertain = this.assistantMessaging?.interruptedSteer(task);
       if (uncertain) {
         this.saveTask(append, { ...task, status: "FAILED", errorMessage: uncertain, updatedAt: new Date().toISOString() });
         return;
       }
-      // Both direct auto-start and queue draining come through here. A bot receipt can
-      // also have source "chat", so only an actual queued user prompt gets priority.
-      if (task.conversationId && !queuedPrompt(task) && this.database.getThread(task.conversationId)?.kind === "main" &&
-          this.database.queuedTurns({conversationId:task.conversationId})
-            .some(candidate => candidate.source === "chat" && queuedPrompt(candidate))) return;
       if (this.database.assistantReplyForTask(task.id) && (this.database.getAgent(task.agentId)?.status === "paused" ||
           task.conversationId && this.database.getThread(task.conversationId)?.archivedAt)) {
         this.saveTask(append, { ...task, status: "CANCELLED", updatedAt: new Date().toISOString() });
