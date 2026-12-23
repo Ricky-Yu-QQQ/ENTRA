@@ -62,6 +62,7 @@ const noChats: readonly Conversation[] = [];
 const emptyHistory: ChatHistory = { messages: [] };
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
 type ChatIndex = {
+  notifications?:Record<string,{messageId:string;seq:number;read:boolean}>;
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
@@ -354,7 +355,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       return next;
     });
   }
+  let notifications: NonNullable<ChatIndex["notifications"]> = {};
+  const reading = new Set<string>();
   function markRead(conversationId: string, seq: number) {
+    const notification = notifications[conversationId];
+    if (notification && !notification.read && notification.seq <= seq && !reading.has(notification.messageId) &&
+        !parseWorkspaceItemId(conversationId)) {
+      const {messageId}=notification;
+      reading.add(messageId);
+      void api(`conversations/${encodeURIComponent(conversationId)}/notifications/read`,"POST",{messageId})
+        .then(()=>{notification.read=true;},()=>{}).finally(()=>reading.delete(messageId));
+    }
     const previous = readReplies();
     if (!previous || seq <= (previous[conversationId] ?? 0)) return;
     const stored = readReplyMarks(replyMarksKey);
@@ -844,6 +855,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       setReadReplies(replies);
       save(replyMarksKey, JSON.stringify(replies));
     }
+    notifications = indexes[0].notifications ?? {};
+    for (const [id,item] of Object.entries(notifications)) if (item.read) markRead(id,item.seq);
     setReplySeqs(replies);
   }
   async function readActive(index: ChatIndex, through: number) {

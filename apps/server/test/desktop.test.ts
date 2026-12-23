@@ -554,7 +554,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await callTool(followUp,"send_to_user",progress)).toEqual(alertReceipt);
       const notifications = "/api/conversations/"+main.id+"/notifications";
       expect((await api("GET",notifications)).items).toContainEqual(expect.objectContaining({messageId:alertReceipt.messageId,intent:"attention",version:1}));
+      const notificationIndex = async () => (await api("GET","/api/conversations?replies=1")).notifications[main.id];
+      expect(await notificationIndex()).toMatchObject({messageId:alertReceipt.messageId,read:false});
       for (let i=0;i<2;i++) expect(await api("POST",notifications+"/read",{messageId:alertReceipt.messageId})).toMatchObject({version:2});
+      expect(await notificationIndex()).toMatchObject({messageId:alertReceipt.messageId,read:true});
       expect((await api("GET",notifications)).items.some((item:{messageId:string})=>item.messageId===alertReceipt.messageId)).toBe(false);
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
