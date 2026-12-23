@@ -47,3 +47,15 @@ it.each(["gmail_send", "github_write_issue"])(
     }
   },
 );
+
+it("presents an uncertain receipt without exposing payload or enabling retry",async()=>{
+ const db=new EntraDatabase();
+ try {
+   const {actionSummary}=await import("../src/external-write.js");
+   await expect(externalWrite(db,{requestId:"one",digest:"secret",kind:"gmail_send"},async()=>{throw Error("offline")})).rejects.toThrow("待核实");
+   const row=db.listExternalActions()[0];
+   const publicRecord=actionSummary(row);
+   expect(publicRecord).toEqual({actionId:row.id,kind:"gmail_send",version:1,phase:"unknown",canRetry:false,lastCheckedAt:null});
+   expect(actionSummary({...row,status:"completed",result:{phase:"confirmed",version:2,receipt:"secret"}})).toEqual({...publicRecord,phase:"confirmed",version:2});
+ } finally{db.close();}
+});

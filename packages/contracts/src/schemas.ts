@@ -744,3 +744,9 @@ export function canAccessSkill(skill: Pick<Skill, "scope" | "ownerId">, agent: A
     case "agent.private": return skill.ownerId === agent.id;
   }
 }
+
+export const ExternalActionSummarySchema = z.object({
+  actionId: z.string(), kind: z.string(), version:z.number().int().positive(),
+  phase:z.enum(["unknown","confirmed"]), canRetry:z.literal(false), lastCheckedAt:z.string().nullable(),
+}).strict();
+export type ExternalActionSummary = z.infer<typeof ExternalActionSummarySchema>;

@@ -130,6 +130,7 @@ type TaskUpdate = TaskMessage & {
   kind?: "supplement" | "change" | "progress"; description: string; status?: TaskStatus; createdAt: string;
 };
 type TaskDetails = {
+  externalActions?: import("@entra/contracts").ExternalActionSummary[];
   usage?: { inputTokens: number; outputTokens: number; cacheRate: number | null; partial: boolean;
     coveredInput: number; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
       input: number | null; output: number | null; cachedInput: number | null}[] };
@@ -278,6 +279,12 @@ export function AgentTasks(p: AgentSectionProps) {
                   <div class="detail-meta">
                     <State id={task().status} reviewPending={task().reviewPending} />
                   </div>
+                  <For each={current()?.externalActions}>{action => (
+                    <p class="detail-meta" title={action.actionId}>
+                      {action.kind} · {action.phase === "confirmed" ? t("已确认", "Confirmed") :
+                        t("结果未知，待核实。请在服务端核对，勿重复操作。", "Unconfirmed. Check the provider before repeating the action.")}
+                    </p>
+                  )}</For>
                   <Show when={current()?.usage}>{usage => (
                     <Show when={usage().runs.length}>
                       <details class="detail-meta">

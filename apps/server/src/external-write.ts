@@ -54,3 +54,8 @@ export async function externalWrite(
     throw uncertain();
   }
 }
+
+export function actionSummary(row: ReturnType<EntraDatabase["createExternalAction"]>): import("@entra/contracts").ExternalActionSummary {
+  const confirmed=row.status==="completed";
+  return {actionId:row.id,kind:row.kind,version:confirmed?2:1,phase:confirmed?"confirmed":"unknown",canRetry:false,lastCheckedAt:null};
+}

@@ -1,3 +1,4 @@
+import { actionSummary } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
 import {taskLedger} from "@entra/core";
 import { privateWork } from "./private-work.js";
@@ -1538,7 +1539,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
       const messages = assistantMessaging.taskMessages(task);
-      return { task, usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
+      const externalActions = work.filter(item=>!privacy.hidden(item.id)).flatMap(item=>
+        database!.listExternalActions(item.id).filter(row=>row.idempotencyKey.startsWith("connector:")).map(actionSummary));
+      return { task, externalActions, usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
