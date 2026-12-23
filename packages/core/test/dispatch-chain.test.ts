@@ -25,3 +25,20 @@ it("retains immediate delivery and counts only claimed dispatches across restart
   expect(restart.claim("unrelated")).toBe(true);
   db.close();
 });
+
+it("does not renew a connector attempt when a later turn has already finished", async () => {
+  const { UserInputs } = await import("../src/user-inputs.js");
+  const db = new DatabaseSync(":memory:");
+  const inputs = new UserInputs(db);
+  const first = inputs.record("one", "a");
+  expect(inputs.record("one", "a")).toBe(first);
+  const other = inputs.record("two", "b");
+  expect(inputs.current("one", first)).toBe(true);
+  const next = inputs.record("one", "c");
+  expect(next).toBeGreaterThan(first);
+  const restarted = new UserInputs(db);
+  expect(restarted.current("one", first)).toBe(false);
+  expect(restarted.current("two", other)).toBe(true);
+  expect(restarted.current("one", next)).toBe(true);
+  db.close();
+});

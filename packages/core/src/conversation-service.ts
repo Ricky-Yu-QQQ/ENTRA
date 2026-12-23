@@ -1,3 +1,4 @@
+import { UserInputs } from "./user-inputs.js";
 import type { ReviewSelection } from "./local-review.js";
 import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
@@ -62,6 +63,7 @@ export interface RunMcpContext {
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
+  connectorFence?: () => () => boolean;
   requestConnectorApproval(request: LocalApproval, signal: AbortSignal, remember?: () => void): Promise<boolean>;
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
@@ -458,6 +460,7 @@ export class ConversationService {
 }
 
 export class ExecutionCoordinator {
+  private readonly userInputs: UserInputs;
   private readonly active = new Map<string, Execution>();
   private readonly closing = new Map<string, Promise<void>>();
   private readonly reprocessing = new Set<string>();
@@ -502,6 +505,7 @@ export class ExecutionCoordinator {
         });
       };
     }
+    this.userInputs = new UserInputs(database.sqlite);
     database.sqlite.exec(`
       CREATE TABLE IF NOT EXISTS prompt_snapshots(
         conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -616,6 +620,7 @@ export class ExecutionCoordinator {
       if (this.database.getThread(current.id)?.archivedAt) throw new ServiceError(409, "Reopen this workspace before sending.");
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       if (this.database.getTaskRun(runId)) throw new ServiceError(409, "This run ID has already been used.");
+      this.userInputs.record(current.id,runId);
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
       const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
@@ -807,6 +812,7 @@ export class ExecutionCoordinator {
         steerUnsupported: (workspace || !queueOnly) && active && (!active.provider.steer || active.handle?.supportsSteer === false) ? true : undefined, replyToMessageId: replyTo?.message.id,
         replyToContent: replyTo?.message.content.slice(0, 4000), replyToPart: replyTo?.part,
       };
+      this.userInputs.record(conversationId,requestId);
       const task = this.options.enqueueChatPrompt(current, content, {
         id: requestId, checkpointJson: JSON.stringify(meta), createdAt: new Date(Math.max(Date.now(), latest + 1)).toISOString(),
       });
@@ -840,12 +846,15 @@ export class ExecutionCoordinator {
         type:"chat-prompt", artifacts:files, replyToMessageId:replyTo?.message.id,
         replyToPart:replyTo?.part, replyToContent:replyTo?.message.content.slice(0,4000),
       };
-      const reservation = this.database.upsertTask(TaskSchema.parse({
+      const reservation = this.database.transaction(() => {
+        this.userInputs.record(conversationId,requestId);
+        return this.database.upsertTask(TaskSchema.parse({
         id:requestId, agentId:conversation.agentId, conversationId, title:conversation.title,
         description:content, source:"chat", attemptCount:0, createdAt:now, ...queuedTask,
         status:"FAILED", errorMessage:"Steer delivery unconfirmed", updatedAt:now,
         checkpointJson:JSON.stringify({...checkpoint,pendingSteer:active.run.id}),
-      }));
+        }));
+      });
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
@@ -1415,6 +1424,15 @@ export class ExecutionCoordinator {
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
+          connectorFence: () => {
+            const seq = this.userInputs.latest(run.conversationId);
+            const eligible = () => !execution.steerEvents && !execution.pendingDispatchInput &&
+              !this.chatSubmissions.has(run.conversationId) &&
+              !this.database.queuedTurns({conversationId:run.conversationId}).some(task => queuedPrompt(task));
+            const granted = eligible();
+            return () => granted && this.canUseRun(execution,accessKey,true) &&
+              this.userInputs.current(run.conversationId,seq) && eligible();
+          },
           requestConnectorApproval: (request, signal, remember) => this.requestLocalApproval(execution, request, signal, undefined, remember),
           recordSkillRead: (skill) => {
             (execution.mcpSkillReads ??= new Map()).set(`${skill.id}:${skill.currentVersion}`, skill);

@@ -62,6 +62,8 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
   }
   async function write(call: Call, delivery: Delivery) {
     beforeWrite?.();
+    const current = context.connectorFence?.();
+    if (current && !current()) throw new ServiceError(409,"Process the latest user input before writing.");
     service.authorize(agentId, call.id, call.kind, !delivery.localOnly, call.repository);
     const entry = permitted.find(({ account }) => account.id === call.id);
     if (!entry) throw new ServiceError(403, "This connector account is not available.");
@@ -81,7 +83,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     if (policy === "deny" || (call.tool === "github_create_repository" && grant.githubAccess)) {
       throw new ServiceError(403, "This operation is not allowed in this repository.");
     }
-    const authorized = () => context.authorize(true) && (delivery.valid?.() ?? true) && service.forBot(agentId).some(item => item.grant === grant);
+    const authorized = () => (!current || current()) && context.authorize(true) && (delivery.valid?.() ?? true) && service.forBot(agentId).some(item => item.grant === grant);
     if (!authorized()) throw new ServiceError(409, "The grant changed. Try again.");
     const identity = call.kind === "github" ? " · " + (grant.githubIdentity === "bot" ? "GitHub App [bot]" : "GitHub user") : "";
     const key = createHash("sha256").update(JSON.stringify([call.id, call.tool, call.repository, delivery.path, delivery.body, delivery.method, delivery.exact, identity])).digest("hex");
