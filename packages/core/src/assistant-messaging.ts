@@ -95,7 +95,7 @@ type InboxItem = AssistantInboxItem;
 const steeringCheckpoint = JSON.stringify({ type: "pending-workspace-steer" });
 const unconfirmedSteer = "Delivery to the running task is unconfirmed. Check its result before retrying.";
 
-type SteerTask = (taskId: string, requestId: string, message: string) => Promise<string | undefined>;
+type SteerTask = (taskId: string, requestId: string, message: string, immediate?: boolean) => Promise<string | undefined>;
 
 export function interactionMessageId(conversationId: string, requestId: string, kind: "sent" | "received", sourceHost?: string): string {
   return createHash("sha256").update(JSON.stringify([conversationId, requestId, kind, sourceHost])).digest("hex");
@@ -914,12 +914,12 @@ export class AssistantMessaging {
           const workspace = record.route === "task" || !!urgentTarget;
           if (workspace) {
             const queued = this.database.getTask(task.id);
-            if (queued?.status !== "QUEUED") return;
+            if (queued?.status !== "QUEUED" || (urgentTarget && !this.chain.claim(task.id))) return;
             this.database.upsertTask({ ...queued, checkpointJson: steeringCheckpoint });
           }
           let runId: string | undefined;
           try {
-            runId = await steer(recipientTask, record.id, record.body);
+            runId = await steer(recipientTask, record.id, record.body, !!urgentTarget);
           } catch (error) {
             if (!workspace) throw error;
             if (!(error instanceof SteerUnavailableError)) {

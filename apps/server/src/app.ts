@@ -564,7 +564,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
           waits, workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
-            (taskId, requestId, message) => execution!.steerTask(taskId, requestId, message),
+            (...args) => execution!.steerTask(...args),
             () => execution!.beforeDispatch(context.run),
             () => execution!.endHandoff(context.run.id)),
           channelTools: channels.tools(context.run),

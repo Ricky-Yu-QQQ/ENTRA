@@ -42,3 +42,36 @@ it("does not renew a connector attempt when a later turn has already finished", 
   expect(restarted.current("one", next)).toBe(true);
   db.close();
 });
+
+it("only preempts a background recipient without a pending direct user input", async () => {
+  const { ExecutionCoordinator } = await import(
+    "../src/conversation-service.js"
+  );
+  for (const [backgroundInput, acceptedMainInput, immediate, expected] of [
+    [true, false, true, 1],
+    [true, true, true, 0],
+    [false, false, true, 0],
+    [true, false, false, 0],
+  ] as const) {
+    const cancelled: string[] = [];
+    const execution = {
+      backgroundInput,
+      acceptedMainInput,
+      handle: { supportsSteer: false },
+      run: { taskId: "target", id: "run", conversationId: "thread" },
+    };
+    const coordinator = Object.assign(
+      Object.create(ExecutionCoordinator.prototype),
+      {
+        active: new Map([["run", execution]]),
+        database: { queuedTurns: () => [], hasUserPrompt: () => false },
+        cancelRun: async (id: string) => {
+          cancelled.push(id);
+          return true;
+        },
+      },
+    );
+    await coordinator.steerTask("target", "request", "change", immediate);
+    expect(cancelled).toHaveLength(expected);
+  }
+});
