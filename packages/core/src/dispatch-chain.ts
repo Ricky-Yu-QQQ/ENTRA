@@ -19,6 +19,14 @@ export class DispatchChain {
       )
       .run(dispatch, parent, parent, parent, Number(urgency === "immediate"));
   }
+  lineage(id:string) {
+    const row=this.db.prepare("SELECT causal_chain_id FROM automatic_dispatches WHERE dispatch_id=?").get(id);
+    return String(row?.causal_chain_id ?? id);
+  }
+  acceptRemote(task:string, origin:{causalChainId:string;parentEventId:string;urgency:string}) {
+    this.db.prepare(`INSERT INTO automatic_dispatches(dispatch_id,causal_chain_id,parent_event_id,immediate)
+      VALUES(?,?,?,?)`).run(task,origin.causalChainId,origin.parentEventId,Number(origin.urgency==="immediate"));
+  }
   priority(id: string) {
     return Number(
       this.db

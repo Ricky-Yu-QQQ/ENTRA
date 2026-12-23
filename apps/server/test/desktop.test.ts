@@ -2694,10 +2694,19 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const resumed = await waitTurn(continuation);
     expect(resumedInputs).toEqual([expect.stringContaining(result.id)]);
     expect((await api(mac, `runs/${resumed}/trace`)).run.conversationId).toBe(source.conversation.id);
-    const direct=await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts"}),resumed);
+    const direct=await tool("send_to_agent", {...botEnvelope({targetAgentId:botId,message:"Reply directly across hosts"}),urgency:"immediate"},resumed);
     expect(direct.status).toBe("delivered");
-    expect(await tool("send_to_agent", botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),resumed)).toMatchObject({status:"duplicate"});
+    expect(await tool("send_to_agent", {...botEnvelope({targetAgentId:botId,message:"Reply directly across hosts",requestId:direct.requestId}),urgency:"immediate"},resumed)).toMatchObject({status:"duplicate"});
     const receiver=await waitTurn(privateCheck);
+    const checkRemote=new EntraDatabase(join(linuxData,"entra.sqlite"));
+    try {
+      const task=checkRemote.getTaskRun(receiver)!.taskId;
+      const row=checkRemote.sqlite.prepare("SELECT * FROM automatic_dispatches WHERE dispatch_id=?").get(task);
+      expect(row).toMatchObject({immediate:1,claimed:1});
+      const incoming=JSON.parse(String(checkRemote.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id=?").get(task)!.request));
+      expect(incoming.dispatch).toMatchObject({dispatchId:direct.requestId,urgency:"immediate",parentEventId:resumed,causalChainId:row!.causal_chain_id});
+    } finally {checkRemote.close();}
+
     const handoffKey = '"body":"Investigate handoff"';
     const privateWork = await tool("start_task", { title:"Pending decision", description:"Investigate handoff", newWorkspace:"Pending decision" },receiver);
     expect(privateWork.taskId).toBeTruthy();
