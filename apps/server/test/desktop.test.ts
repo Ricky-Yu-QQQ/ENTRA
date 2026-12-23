@@ -323,6 +323,12 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
       id: independent.id, runtimeOverride: expect.objectContaining(fast),
     }));
     expect((await finish(await start(independent.id, "Resume the saved independent ledger."))).sessionId).toBe(second.sessionId);
+    const archivePath = `conversations/${independent.id}/archive`;
+    expect((await api("PATCH",archivePath,200,{archived:true})).thread.archivedAt).toBeTruthy();
+    expect((await api("PATCH",archivePath,200,{archived:false})).thread.archivedAt).toBeNull();
+    const reopened = await finish(await start(independent.id,"Continue the reopened independent ledger."));
+    expect(reopened.sessionId).toBe(second.sessionId);
+    expect(wire.mock.calls.filter(([method])=>method==="turn/start").at(-1)?.[1]?.effort).toBeUndefined();
     const { messages } = await api("GET", `conversations/${independent.id}/messages`);
     const { conversation: branch } = await api("POST", `conversations/${independent.id}/side-threads`, 201, {
       title: "Inherited branch", branchMessageId: messages.at(-1).id,
