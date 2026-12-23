@@ -6,13 +6,13 @@ import { SimulatedProviderDriver, SteerUnavailableError, type AgentProvider } fr
 import { expect, it, vi } from "vitest";
 import { createEntraServer } from "../src/app.js";
 
-it("prioritizes main chat over older tasks, preserving user order, images and quotes across a concurrent stop", async () => {
+it.each([true, false])("prioritizes main chat and preserves pending approval, order, images and quotes across a stop (steer=%s)", async supportsSteer => {
   const dir = await mkdtemp(join(tmpdir(), "entra-chat-followups-"));
   const app = createEntraServer({ dataDir: dir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0 });
   const prompt = vi.spyOn(SimulatedProviderDriver.prototype, "prompt");
   const prototype: AgentProvider = SimulatedProviderDriver.prototype;
   const steer = vi.fn<NonNullable<AgentProvider["steer"]>>();
-  prototype.steer = steer;
+  if (supportsSteer) prototype.steer = steer;
   async function api(resource: string, payload?: object, status = 200) {
     const response = await app.inject({ url: "/api/" + resource, method: payload ? "POST" : "GET", payload,
       headers: { authorization: `Bearer ${app.authToken}` } });
