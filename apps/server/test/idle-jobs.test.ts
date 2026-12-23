@@ -66,3 +66,25 @@ it("isolates purposes and caps durable exponential retries",()=>{
  expect(new IdleJobScheduler(db).claimDue(at+999999)).toBeUndefined();
  db.close();
 });
+
+it("requires opt-in, pressure and ten minutes for idle compaction, with no restart replay",async()=>{
+ const db=new DatabaseSync(":memory:");
+ let enabled=false;
+ const scheduler=new IdleJobScheduler(db,()=>enabled);
+ const candidate={agentId:"a",conversationId:"c",throughSeq:5,used:150000,window:200000,alreadyCompacted:false};
+ scheduler.scheduleCompaction(candidate,0);
+ enabled=true;
+ expect(scheduler.claimDue(720000)).toBeUndefined();
+ scheduler.scheduleCompaction({...candidate,alreadyCompacted:true},0);
+ scheduler.scheduleCompaction({...candidate,used:5000},0);
+ expect(scheduler.claimDue(720000)).toBeUndefined();
+ scheduler.scheduleCompaction(candidate,0);
+ expect(scheduler.claimDue(540000)).toBeUndefined();
+ const job=scheduler.claimDue(600000)!;
+ expect(job.purpose).toBe("compact");
+ enabled=false;
+ expect(scheduler.finish(job)).toBe(false);
+ const next=new IdleJobScheduler(db,()=>true);
+ expect(next.claimDue(900000)).toBeUndefined();
+ db.close();
+});

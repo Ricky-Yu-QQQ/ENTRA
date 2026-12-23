@@ -2859,3 +2859,54 @@ function botEnvelope({targetAgentId, priority=true, ...body}: {
 }) {
   return {target:{type:"agent",id:targetAgentId},priority,...body};
 }
+
+it("resident native idle compaction respects opt-in and restores the exact thread",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"entra-idle-native-"));
+  const fixture=await nativeRunnerFixture(root,{supportsForks:true});
+  const {IdleJobScheduler}=await import("../src/idle-jobs.js");
+  const schedule=IdleJobScheduler.prototype.scheduleCompaction;
+  const clock=vi.spyOn(IdleJobScheduler.prototype,"scheduleCompaction").mockImplementation(function(this:InstanceType<typeof IdleJobScheduler>,input,now){
+    return schedule.call(this,input,now-600001);
+  });
+  const wire=vi.spyOn(StdioRpc.prototype,"request");
+  let enabled=false;
+  const app=createEntraServer({...fixture.options,dreamIntervalMs:50,allowIdleCompaction:()=>enabled});
+  const api=async(path:string,payload?:object)=>{
+    const response=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
+    expect(response.statusCode,response.body).toBeLessThan(300);
+    return response.json();
+  };
+  try{
+    await fixture.install("codex");
+    const profile=join(fixture.dataDir,"homes","codex-app-server",".profile");
+    await mkdir(profile,{recursive:true});
+    await writeFile(join(profile,"auth.json"),'{"fixture":true}',{mode:0o600});
+    await app.ready();
+    const {conversation}=await api("agents",{providerId:"codex-app-server",modelName:"codex-fast",name:"Idle fixture",greetingLanguage:"en"});
+    const ask=async(content:string)=>{
+      const {runId}=await api("conversations/"+conversation.id+"/prompt",{content});
+      return vi.waitFor(async()=>{
+        const {run}=await api("runs/"+runId+"/trace");
+        expect(run.status).toBe("COMPLETED");
+        return run;
+      },{timeout:5000});
+    };
+    const content="Fixture metered reply: "+JSON.stringify({inputTokens:150000,cachedInputTokens:120000,outputTokens:50,modelContextWindow:200000,reply:"Keep release-315.txt."});
+    const first=await ask(content);
+    expect(clock).not.toHaveBeenCalled();
+    enabled=true;
+    const second=await ask(content);
+    expect(second.sessionId).toBe(first.sessionId);
+    const db=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    try{
+      await vi.waitFor(()=>expect(db.sqlite.prepare("SELECT state FROM native_compactions WHERE run=?").get(second.id)).toMatchObject({state:"completed"}),{timeout:4000});
+      enabled=false;
+      const third=await ask("Fixture reply: Check release-315.txt again.");
+      expect(third.sessionId).toBe(first.sessionId);
+      expect(wire.mock.calls.filter(([method])=>method==="thread/compact/start")).toHaveLength(1);
+      expect(db.listMessages(conversation.id).some(m=>m.content.includes("release-315.txt"))).toBe(true);
+    }finally{db.close()}
+  }finally{
+    await app.close();clock.mockRestore();wire.mockRestore();vi.unstubAllEnvs();await rm(root,{recursive:true,force:true});
+  }
+},15000);

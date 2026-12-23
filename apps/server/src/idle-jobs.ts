@@ -30,8 +30,16 @@ export class IdleJobScheduler {
  conversation TEXT NOT NULL,agent TEXT NOT NULL,purpose TEXT NOT NULL,
  processed INTEGER NOT NULL DEFAULT 0, through_seq INTEGER NOT NULL,due INTEGER,
  token TEXT,expires INTEGER,PRIMARY KEY(conversation,agent,purpose))`);
+    // Never resume a possibly dispatched paid operation after a crash.
+    db.exec("DELETE FROM idle_jobs WHERE purpose='compact'");
     if (!db.prepare("PRAGMA table_info(idle_jobs)").all().some(row=>row.name==="failures"))
       db.exec("ALTER TABLE idle_jobs ADD COLUMN failures INTEGER NOT NULL DEFAULT 0");
+  }
+  scheduleCompaction(input:{conversationId:string;agentId:string;throughSeq:number;used:number;window:number;alreadyCompacted:boolean},now:number) {
+    if (!this.allowCompaction() || input.alreadyCompacted || !(input.window>0 && input.used>0) ||
+        (input.used/input.window<0.7 && input.used<100_000)) return false;
+    this.register({...input,purpose:"compact",dueAt:now+600_000});
+    return true;
   }
   establishBaseline(agent: string | null = null) {
     this.db

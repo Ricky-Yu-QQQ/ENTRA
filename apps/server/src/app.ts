@@ -82,6 +82,7 @@ export interface EntraServerOptions {
   tailscale?: TailscaleService;
   dreamProvider?: DreamModelProvider;
   /** Only adapters independently verified for isolated, tool-free execution may register here. */
+  allowIdleCompaction?:()=>boolean;
   memoryAdapters?: ReadonlyMap<string,(runtime:z.infer<typeof ConversationRuntimeSchema>,signal:AbortSignal)=>DreamModelProvider>;
   dreamOnRunFinished?: boolean;
   dreamIntervalMs?: number;
@@ -426,6 +427,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let connectors: ConnectorService | undefined;
   let dream: DreamAgent;
   let idleJobs: IdleJobScheduler | undefined;
+  const allowCompact=options.allowIdleCompaction ?? (()=>process.env.ENTRA_EXPERIMENTAL_IDLE_COMPACTION==="1");
+  const compactRuns=new Map<string,string>();
+  const compacting=new Set<Promise<void>>();
   let dreamTimer: NodeJS.Timeout | undefined;
   const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
   const dreamRequests = new Map<string, { run: AuditedDreamRun; completion: Promise<AuditedDreamRun> }>();
@@ -681,19 +685,32 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, revision INTEGER NOT NULL DEFAULT 1)`);
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
       const idleMs = Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647
-        ? dreamIntervalMs : dreamOnRunFinished || memoryProviders.size ? 60_000 : 0;
-      if (idleMs && (options.dreamProvider || baseURL || memoryProviders.size)) {
+        ? dreamIntervalMs : dreamOnRunFinished || memoryProviders.size || allowCompact() ? 60_000 : 0;
+      if (idleMs && (options.dreamProvider || baseURL || memoryProviders.size || allowCompact())) {
         const db = database;
-        const jobs = idleJobs = new IdleJobScheduler(db.sqlite);
+        const jobs = idleJobs = new IdleJobScheduler(db.sqlite,allowCompact);
+        db.sqlite.exec(`CREATE TABLE IF NOT EXISTS native_compactions(
+          run TEXT PRIMARY KEY, state TEXT NOT NULL, turn TEXT, started INTEGER NOT NULL);
+          UPDATE native_compactions SET state='interrupted' WHERE state='requested'`);
         jobs.establishBaseline();
         const unsubscribe = journal.subscribe(event => {
           if (!event.conversationId || signal.aborted) return;
-          if (event.type === "run_started") { jobs.cancel(event.conversationId); summaries.get(event.conversationId)?.abort(); }
+          if (event.type === "run_started") { jobs.cancel(event.conversationId); compactRuns.delete(event.conversationId); summaries.get(event.conversationId)?.abort(); }
           if (!["run_finished","run_cancelled","run_failed"].includes(event.type)) return;
           const conversation = db.getConversation(event.conversationId);
           if (!conversation || privacy.hidden(conversation.id)) return;
           const agent=db.getAgent(conversation.agentId);
           if (!agent || agent.providerId===dotProviderId) return;
+          if (event.type==="run_finished" && event.runId && allowCompact()) {
+            const run=db.getTaskRun(event.runId);
+            const metrics=run?.traceMetrics;
+            if(run?.providerId==="codex-app-server" && run.sessionId && metrics && !metrics.usagePartial &&
+                jobs.scheduleCompaction({conversationId:conversation.id,agentId:agent.id,throughSeq:db.latestMessageSeq(conversation.id),
+                  used:metrics.contextUsed??0,window:metrics.contextWindow??0,
+                  alreadyCompacted:!!run.traceSteps?.some(s=>s.label==="contextCompaction")},Date.now())) {
+              compactRuns.set(conversation.id,run.id);
+            }
+          }
           if (agent.memoryRuntime ? !memoryProviders.has(agent.memoryRuntime.providerId)
             : !(options.dreamProvider || baseURL) || db.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
           jobs.register({agentId: conversation.agentId, conversationId: conversation.id, purpose: "memory",
@@ -702,9 +719,34 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         signal.addEventListener("abort", unsubscribe, {once:true});
         dreamTimer = setInterval(() => {
           if (signal.aborted) return;
+          if(!allowCompact()) {
+            for(const id of compactRuns.keys()) jobs.cancel(id,"compact");
+            compactRuns.clear();
+          }
           const job = jobs.claimDue(Date.now());
           if (!job) return;
           const {agentId,conversationId} = job;
+          if(job.purpose==="compact"){
+            const run=compactRuns.get(conversationId);
+            if(!run || !allowCompact() || privacy.hidden(conversationId) || summaries.has(conversationId) ||
+              !db.sqlite.prepare("INSERT OR IGNORE INTO native_compactions VALUES(?,'requested',NULL,?)").run(run,Date.now()).changes){
+              compactRuns.delete(conversationId);
+              jobs.finish(job);
+              return;
+            }
+            const operation=execution!.compactIdle(run,job.throughSeq,job.signal).then(receipt=>{
+              db.sqlite.prepare("UPDATE native_compactions SET state=?,turn=? WHERE run=?")
+                .run(receipt?"completed":job.signal.aborted?"interrupted":"skipped",receipt?.turnId??null,run);
+            },()=>{
+              db.sqlite.prepare("UPDATE native_compactions SET state=? WHERE run=?").run(job.signal.aborted?"interrupted":"unconfirmed",run);
+            }).finally(()=>{
+              if(compactRuns.get(conversationId)===run)compactRuns.delete(conversationId);
+              jobs.finish(job);
+              compacting.delete(operation);
+            });
+            compacting.add(operation);
+            return;
+          }
           const runtime = db.getAgent(agentId)?.memoryRuntime;
           const adapter = runtime && memoryProviders.has(runtime.providerId);
           const revision = () => db.sqlite.prepare("SELECT revision FROM memory_runtime_settings WHERE agent=?").get(agentId)?.revision;
@@ -785,6 +827,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     try {
       clearInterval(dreamTimer);
       idleJobs?.stop();
+      await Promise.allSettled(compacting);
       await stop(stopIngress);
       await stop(() => waits?.stop());
       await stop(() => peers?.stop());

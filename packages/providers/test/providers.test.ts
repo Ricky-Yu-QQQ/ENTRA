@@ -157,10 +157,27 @@ lines.on("line", report(({ id, method, params, result }) => {
       interval.unref();
       break;
     }
+    case "thread/compact/start":
+      assert.equal(params.threadId,threadId);
+      reply(id,{});
+      notify("item/completed",{threadId:"other",turnId:"wrong",item:{type:"contextCompaction"}});
+      notify("item/completed",{threadId,turnId:"paid",item:{type:"contextCompaction"}});
+      notify("turn/completed",{threadId,turn:{id:"paid",status:"completed"}});
+      break;
     case "thread/start":
     case "thread/resume":
       assert.ok(initialized);
       assert.equal(params.cwd, process.cwd());
+      if(params.model==="idle-compaction") {
+        assert.equal(method,"thread/resume");
+        assert.equal(params.sandbox,"read-only");
+        assert.equal(params.approvalPolicy,"never");
+        assert.equal(params.config.mcp_servers,undefined);
+        assert.equal(params.config.features.apps,false);
+        threadId=params.threadId;
+        reply(id,{thread:{id:threadId}});
+        break;
+      }
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
@@ -951,6 +968,14 @@ describe("Codex app-server", () => {
       expect(user.supportsSteer).toBe(true);
     },
   );
+
+  it("waits for a confirmed idle compaction on the expected native thread",async()=>{
+    const options=await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.180.0"}});
+    const driver=keep(new CodexAppServerDriver(options));
+    const run=(signal:AbortSignal)=>driver.compactIdle("original-thread",{workspacePath:workspace,modelName:"idle-compaction"},signal);
+    await expect(run(new AbortController().signal)).resolves.toEqual({turnId:"paid"});
+    await expect(run(AbortSignal.abort())).rejects.toThrow();
+  });
 
   it("can disable Codex steering by version", async()=>{
     vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:active:0.178.0");

@@ -150,6 +150,7 @@ export interface AgentProvider {
   resume(sessionId: string, config?: SessionConfig): Promise<AgentSessionHandle>;
   /** Prepare only the transport for a queued turn, without mounting run tools. */
   prepareNextTurn?(sessionId: string): void;
+  compactIdle?(externalId:string,config:SessionConfig,signal:AbortSignal):Promise<{turnId:string}>;
   close(sessionId?: string): Promise<void>;
 }
 

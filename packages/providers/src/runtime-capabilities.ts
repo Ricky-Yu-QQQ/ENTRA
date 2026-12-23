@@ -25,7 +25,7 @@ export interface RuntimeCapabilities {
 export function runtimeCapabilities(
   driver: string,
   caps: Partial<ProviderCapabilities>,
-  evidence: { isolatedProbe?: boolean } = {},
+  evidence: { isolatedProbe?: boolean; compactRpc?: boolean } = {},
 ): RuntimeCapabilities {
   const codex = driver === "codex-app-server";
   const agy = driver === "antigravity-acp";
@@ -39,7 +39,7 @@ export function runtimeCapabilities(
     resumePromptUpdate: grok ? "create_only" : "unknown",
     nativeCompaction: {
       observable: codex ? "verified" : "unknown",
-      triggerable: "unknown",
+      triggerable: flag(evidence.compactRpc),
     },
     immediateSteer: flag(
       caps.supportsSteer === false

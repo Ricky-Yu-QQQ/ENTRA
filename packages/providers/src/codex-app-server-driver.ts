@@ -299,6 +299,38 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     };
   }
 
+  // Native compression is a separate operation. Never emulate it with a chat
+  // prompt or assume that an accepted RPC means the thread has been compacted.
+  async compactIdle(externalId:string, target:SessionConfig, signal:AbortSignal) {
+    signal.throwIfAborted();
+    const stop = AbortSignal.any([signal,AbortSignal.timeout(60_000)]);
+    const config:SessionConfig={workspacePath:target.workspacePath,worktreePath:target.worktreePath,
+      agentId:target.agentId,modelName:target.modelName,permissionMode:"read-only",disableRuntimeConnectors:true};
+    const {rpc,cwd}=await this.connect(config.workspacePath,config,stop);
+    try {
+      const session=await this.openNativeSession(rpc,config,cwd,externalId);
+      if(session.externalId!==externalId)throw Error("Unexpected native thread");
+      let resolve!:(receipt:{turnId:string})=>void, reject!:(error:Error)=>void;
+      const completed=new Promise<{turnId:string}>((accept,fail)=>{resolve=accept;reject=fail;});
+      const done={resolve,reject,promise:completed};
+      let turnId:string|undefined;
+      rpc.onNotification=(method,params)=>{
+        if(params.threadId!==externalId)return;
+        if(method==="item/completed" && record(params.item).type==="contextCompaction")
+          turnId=asString(params.turnId);
+        if(method==="turn/completed" && turnId && record(params.turn).id===turnId) {
+          if(record(params.turn).status==="completed")done.resolve({turnId});
+          else done.reject(Error("Native compaction did not complete"));
+        }
+      };
+      rpc.onRequest=()=>done.reject(Error("Unexpected interaction during native compaction"));
+      rpc.onDisconnect=()=>done.reject(Error("Native compaction interrupted"));
+      stop.throwIfAborted();
+      const [,receipt]=await Promise.all([rpc.request("thread/compact/start",{threadId:externalId}),done.promise]);
+      return receipt;
+    } finally { await rpc.close(); }
+  }
+
   async prompt(sessionId: string, input: AgentInput): Promise<void> {
     const session = this.session(sessionId);
     const content = codexInput(input);

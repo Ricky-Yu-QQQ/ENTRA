@@ -2093,6 +2093,37 @@ export class ExecutionCoordinator {
     });
   }
 
+  async compactIdle(runId:string, through:number, signal:AbortSignal) {
+    const db=this.database;
+    const run=db.getTaskRun(runId);
+    if (!run?.sessionId || run.status!=="COMPLETED" || run.providerId!=="codex-app-server" || this.stopping) return;
+    const id=run.conversationId;
+    const conversation=db.getConversation(id);
+    const session=db.getAgentSession(run.sessionId);
+    if (!conversation || conversation.activeRunId || !session || session.status!=="idle" || !session.supportsResume ||
+        session.agentId!==conversation.agentId || conversation.compactionEpoch!==session.compactionEpoch ||
+        db.latestMessageSeq(id)!==through || this.chatSubmissions.has(id) || db.queuedTurns({agentId:run.agentId}).length ||
+        db.listRoutines(run.agentId).some(r=>r.enabled && r.nextRunAt && Date.parse(r.nextRunAt)<=Date.now()+60000) ||
+        db.sqlite.prepare("SELECT 1 FROM tasks WHERE agent_id=? AND (status='RUNNING' OR status LIKE 'WAITING_%')").get(run.agentId) ||
+        db.sqlite.prepare("SELECT 1 FROM background_waits WHERE conversation_id=? AND state='waiting'").get(id)) return;
+    const {agent,workspacePath}=this.checkPrompt(conversation,"compact");
+    const access=this.accessKey(agent,conversation,workspacePath);
+    const current=()=>!!db.sqlite.prepare(`SELECT 1 FROM cognition_prompt_baselines
+      WHERE conversation_id=? AND access_key=? AND session_id=? AND epoch=?`).get(id,access,session.id,session.compactionEpoch);
+    if (!current() || agent.providerId!==run.providerId || db.getProvider(agent.providerId)?.isolationMode==="l3-docker") return;
+    const {provider,home}=this.agents.getAgentProvider(agent,conversation.projectId,access);
+    if (!provider.compactIdle || home!==session.isolatedHomeDir) return;
+    signal.throwIfAborted();
+    // If interrupted between dispatch and confirmation, rebuild from durable
+    // messages. A foreground turn must never resume a half-compacted thread.
+    db.upsertAgentSession({...session,status:"invalid",updatedAt:new Date().toISOString()});
+    const receipt=await provider.compactIdle(session.externalSessionId,{agentId:agent.id,workspacePath,
+      worktreePath:session.worktreePath,modelName:agent.modelName},signal);
+    if(signal.aborted || this.stopping || !current() || db.getConversation(id)?.activeRunId || db.latestMessageSeq(id)!==through) return;
+    db.upsertAgentSession({...session,status:"idle",updatedAt:new Date().toISOString()});
+    return receipt;
+  }
+
   private scheduleCompaction(execution: Execution, underPressure: boolean): void {
     const scope = execution.historyScope;
     if (scope && !this.stopping) {

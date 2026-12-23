@@ -335,6 +335,14 @@ if (agyUsage) {
         if (isAuthorized()) reply({ thread: { id: params.threadId ?? (nativeForks ? randomUUID() : "codex-fixture") } });
         else fail();
         break;
+      case "thread/compact/start": {
+        if (runtimeMode!=="never/read-only" || codexMcp) return fail();
+        const turnId=randomUUID();
+        reply({});
+        notify("item/completed",{threadId:params.threadId,turnId,item:{type:"contextCompaction"}});
+        notify("turn/completed",{threadId:params.threadId,turn:{id:turnId,status:"completed"}});
+        break;
+      }
       case "thread/fork": {
         const index = readTurns(params.threadId).findIndex(({ id }) => id === params.lastTurnId);
         reply({ thread: { id: forkTurns(params.threadId, index) } });
