@@ -31,6 +31,11 @@ export class IdleJobScheduler {
  processed INTEGER NOT NULL DEFAULT 0, through_seq INTEGER NOT NULL,due INTEGER,
  token TEXT,expires INTEGER,PRIMARY KEY(conversation,agent,purpose))`);
   }
+  establishBaseline() {
+    this.db.exec(`INSERT OR IGNORE INTO idle_jobs(conversation,agent,purpose,processed,through_seq)
+      SELECT c.id,c.agent_id,'memory',coalesce(max(m.seq),0),coalesce(max(m.seq),0)
+      FROM conversations c LEFT JOIN messages m ON m.conversation_id=c.id GROUP BY c.id`);
+  }
   register(c: Candidate) {
     if (this.stopped || (c.purpose === "compact" && !this.allowCompaction()))
       return;

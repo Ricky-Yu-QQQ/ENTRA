@@ -1,3 +1,4 @@
+import { IdleJobScheduler } from "./idle-jobs.js";
 import {taskLedger} from "@entra/core";
 import { privateWork } from "./private-work.js";
 import { firstReceipt } from "./first-receipt.js";
@@ -408,6 +409,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let localMcp: LocalRunMcp | undefined;
   let connectors: ConnectorService | undefined;
   let dream: DreamAgent;
+  let idleJobs: IdleJobScheduler | undefined;
   let dreamTimer: NodeJS.Timeout | undefined;
   const dreamJobs = new Map<string, Promise<AuditedDreamRun>>();
   const dreamRequests = new Map<string, { run: AuditedDreamRun; completion: Promise<AuditedDreamRun> }>();
@@ -442,7 +444,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   const queueDream = (input: DreamRunInput) => {
     if (agents.getAgent(input.agentId).providerId === dotProviderId) throw new ServiceError(409, "Dot manages its own memory");
     const key = JSON.stringify([input.userId, input.agentId, agents.getAgent(input.agentId).projectId,
-      input.conversationId, input.trigger, input.since, input.scope]);
+      input.conversationId, input.trigger, input.since, input.scope, input.range?.afterSeq, input.range?.throughSeq]);
     const existing = dreamRequests.get(key);
     if (existing) return existing;
     const run = dream.startRun(input);
@@ -458,7 +460,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     void completion.then(remove, remove);
     return job;
   };
-  const runDream = async (input: DreamRunInput) => queueDream(input).completion;
   const logDreamError = (err: unknown) => { app.log.warn({ err }, "Background Dream run failed"); };
 
   // Admin and paired devices are credentials for the same local workspace user.
@@ -563,7 +564,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             () => execution!.endHandoff(context.run.id)),
           channelTools: channels.tools(context.run),
         }),
-        dreamAgent: dreamOnRunFinished ? { run: runDream } : undefined, onDreamError: logDreamError,
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
         isTrackedTask: (task) => tasks.isTrackedTask(task),
         enqueueChatPrompt: (conversation, description, options) => tasks.createTask({
@@ -640,13 +640,41 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       tasks.startLeaseRecovery();
       waits.start();
       const dreamIntervalMs = options.dreamIntervalMs ?? Number(process.env.ENTRA_DREAM_INTERVAL_MS);
-      if (Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647) {
+      const idleMs = Number.isSafeInteger(dreamIntervalMs) && dreamIntervalMs > 0 && dreamIntervalMs <= 2_147_483_647
+        ? dreamIntervalMs : dreamOnRunFinished ? 60_000 : 0;
+      if (idleMs && (options.dreamProvider || baseURL)) {
+        const db = database;
+        const jobs = idleJobs = new IdleJobScheduler(db.sqlite);
+        jobs.establishBaseline();
+        const unsubscribe = journal.subscribe(event => {
+          if (!event.conversationId || signal.aborted) return;
+          if (event.type === "run_started") jobs.cancel(event.conversationId);
+          if (!["run_finished","run_cancelled","run_failed"].includes(event.type)) return;
+          const conversation = db.getConversation(event.conversationId);
+          if (!conversation || privacy.hidden(conversation.id)) return;
+          jobs.register({agentId: conversation.agentId, conversationId: conversation.id, purpose: "memory",
+            throughSeq: db.latestMessageSeq(conversation.id), dueAt: Date.now()+idleMs});
+        });
+        signal.addEventListener("abort", unsubscribe, {once:true});
         dreamTimer = setInterval(() => {
-          for (const { id: agentId, providerId } of agents.listAgents()) {
-            if (providerId === dotProviderId || dreamJobs.has(agentId)) continue;
-            void runDream({ userId: localUserId, agentId, trigger: "schedule" }).catch(logDreamError);
+          if (signal.aborted) return;
+          const job = jobs.claimDue(Date.now());
+          if (!job) return;
+          const {agentId,conversationId} = job;
+          const available = () => !job.signal.aborted && !signal.aborted &&
+            db.getAgent(agentId)?.providerId !== dotProviderId && db.getConversation(conversationId)?.agentId === agentId &&
+            !db.getConversation(conversationId)?.activeRunId && !privacy.hidden(conversationId);
+          if (!available() || dreamJobs.has(agentId)) {
+            jobs.finish(job, Date.now()+idleMs);
+            return;
           }
-        }, dreamIntervalMs).unref();
+          void queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private",
+            range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
+          }).completion.catch(error => {
+            jobs.finish(job, Date.now()+Math.max(idleMs,60_000));
+            if (!job.signal.aborted) logDreamError(error);
+          });
+        }, Math.min(idleMs, 5000)).unref();
       }
       const routinePollIntervalMs = options.routinePollIntervalMs ?? Number(process.env.ENTRA_ROUTINE_INTERVAL_MS ?? 60_000);
       if (Number.isSafeInteger(routinePollIntervalMs) && routinePollIntervalMs > 0 && routinePollIntervalMs <= 2_147_483_647) {
@@ -692,6 +720,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     };
     try {
       clearInterval(dreamTimer);
+      idleJobs?.stop();
       await stop(stopIngress);
       await stop(() => waits?.stop());
       await stop(() => peers?.stop());

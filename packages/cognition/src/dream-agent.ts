@@ -209,6 +209,8 @@ export interface DreamRunInput extends MemoryAccessContext {
   /** Optionally limit an event-triggered run to a single conversation. */
   conversationId?: string;
   since?: string;
+  /** Internal lease. Its cursor must advance in the same transaction as the audit. */
+  range?: { afterSeq: number; throughSeq: number; commit(): boolean };
 }
 
 export interface DreamAgentOptions {
@@ -273,9 +275,11 @@ export class DreamAgent {
       if (!agent || run.agentId !== agent.id || (agent.projectId ?? null) !== projectId) {
         throw new Error("The Dream agent's project membership changed");
       }
+      if (input.range && !input.conversationId) throw Error("A memory lease requires a conversation");
       const transcripts = this.collectRecentTranscripts(input, projectId, run.startedAt);
       run.transcriptCount = transcripts.length;
       for (const destination of this.memories.authorizedOwners(access)) {
+        if (input.range && (destination.scope !== "agent.private" || destination.ownerId !== access.agentId)) continue;
         if (input.scope !== undefined && destination.scope !== input.scope) continue;
         const scopedTranscripts = this.scopeTranscripts(transcripts, access.agentId, destination);
         if (!scopedTranscripts.length) continue;
@@ -285,7 +289,7 @@ export class DreamAgent {
         });
         for (const raw of proposed) candidates.push(this.verifyEvidence(raw, destination, scopedTranscripts));
       }
-      return this.applyWithAudit(access, projectId, run, candidates);
+      return this.applyWithAudit(access, projectId, run, candidates, input.range);
     } catch (error) {
       run.proposals = this.excludeForgottenCandidates(access.agentId, candidates).map(({ proposal }) => proposal);
       for (const proposal of run.proposals) {
@@ -337,7 +341,10 @@ export class DreamAgent {
     for (const conversation of this.database.listConversations(input.agentId)) {
       if ((input.conversationId !== undefined && input.conversationId !== conversation.id) ||
           (conversation.projectId ?? null) !== projectId) continue;
-      const messages = this.database.listMessages(conversation.id)
+      const messages = input.range ? this.database.sqlite.prepare(
+        "SELECT id,role,content,created_at AS createdAt FROM messages WHERE conversation_id=? AND seq>? AND seq<=? AND role IN ('user','assistant') ORDER BY seq"
+      ).all(conversation.id,input.range.afterSeq,input.range.throughSeq) as unknown as DreamTranscriptMessage[] :
+        this.database.listMessages(conversation.id)
         .filter(({ role, createdAt }) => {
           const timestamp = Date.parse(createdAt);
           return role !== "system" && timestamp >= since && timestamp <= until;
@@ -469,7 +476,7 @@ export class DreamAgent {
 
   private applyWithAudit(
     access: MemoryAccessContext & { agentId: string }, projectId: string | null, run: AuditedDreamRun,
-    candidates: readonly Candidate[],
+    candidates: readonly Candidate[], range?: DreamRunInput["range"],
   ): AuditedDreamRun {
     return this.database.transaction(() => {
       if ((this.database.getAgent(access.agentId)?.projectId ?? null) !== projectId) {
@@ -510,6 +517,7 @@ export class DreamAgent {
           else throw error;
         }
       }
+      if (range && !range.commit()) throw Error("Memory lease superseded");
       this.finishRun(run, "completed");
       this.saveRun(access, projectId, run);
       return run;

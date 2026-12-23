@@ -396,6 +396,21 @@ describe("AuthoritativeProjectRules", () => {
 });
 
 describe("DreamAgent", () => {
+  it("only consolidates the frozen private range and cannot apply a cancelled lease", async () => {
+    const {database,files,transcript}=setup();
+    transcript("transcript","global",["old","new","later"]);
+    const seen:string[]=[];
+    const dream=new DreamAgent({database,files,provider:{proposeChanges(ctx){
+      seen.push(ctx.destination.scope,...ctx.transcripts.flatMap(t=>t.messages.map(m=>m.content)));
+      return [];
+    }}});
+    const range={afterSeq:database.getMessage("transcript-0")!.seq,throughSeq:database.getMessage("transcript-1")!.seq,
+      commit:()=>false};
+    await expect(dream.run({...publicAccess,agentId:"global",conversationId:"transcript",trigger:"schedule",range}))
+      .rejects.toThrow("superseded");
+    expect(seen).toEqual(["agent.private","new"]);
+  });
+
   it("keeps forgotten private evidence out of Dream after reopening and retains other facts", async () => {
     const { filename, files, memories, register, transcript } = setup();
     const fact = "I prefer Larkspur release summaries.";

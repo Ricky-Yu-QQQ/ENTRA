@@ -477,16 +477,30 @@ describe("Cognition API", () => {
       .toEqual(["I prefer short summaries.", "I prefer short summaries."]);
   });
 
-  it("schedules Dream runs and clears its interval when the app closes", async () => {
+  it("schedules only the new messages after each idle boundary", async () => {
+    const model = vi.fn(async (_input: unknown) => []);
+    const app = await setupWithAgents(false, { dreamProvider: { proposeChanges: model }, dreamIntervalMs: 50 });
+    const http = await cognitionHttp(app);
+    const { agents: [, agent] } = await http(200, { url: "/api/agents" });
+    const { conversation } = await http(201, {
+      method: "POST", url: "/api/conversations", payload: { agentId: agent.id, title: "Idle" },
+    });
+    for (const [i, text] of ["first unique instruction", "second unique instruction"].entries()) {
+      await promptForDream(http, conversation.id, text);
+      await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(i+1), {timeout:3000});
+      expect(JSON.stringify(model.mock.calls[i])).toContain(text);
+    }
+    expect(JSON.stringify(model.mock.calls[1])).not.toContain("first unique instruction");
+  });
+
+  it("never schedules a whole-history Dream without new messages or a configured model", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const app = await setupWithAgents(false, { dreamIntervalMs: 100 });
     const http = await cognitionHttp(app);
     expect(await http(200, { url: "/api/dream/runs" })).toEqual({ runs: [] });
     await vi.advanceTimersByTimeAsync(100);
     const { runs } = await http(200, { url: "/api/dream/runs" });
-    expect(DreamRunSchema.array().parse(runs)).toMatchObject([
-      { trigger: "schedule", status: "completed" }, { trigger: "schedule", status: "completed" },
-    ]);
+    expect(DreamRunSchema.array().parse(runs)).toEqual([]);
     await app.close();
     expect(vi.getTimerCount()).toBe(0);
   });
