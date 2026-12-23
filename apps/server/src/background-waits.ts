@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { ConnectorRepositorySchema, type TaskRun } from "@entra/contracts";
-import { ServiceError, type AssistantMessaging, type EventJournal, type TaskEngine } from "@entra/core";
+import { UserInputs, ServiceError, type AssistantMessaging, type EventJournal, type TaskEngine } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -82,6 +82,7 @@ export class BackgroundWaits {
       this.db.transaction(() => {
         this.db.sqlite.prepare("INSERT INTO background_waits(id,conversation_id,run_id,spec,deadline,next_check,state) VALUES(?,?,?,?,?,?,'waiting')")
           .run(key, conversation.id, run.id, json, now() + input.timeout * 1000, now());
+        if (input.onComplete === "resume") new UserInputs(this.db.sqlite).inherit(key,run.taskId);
         if (input.onComplete === "resume" && this.db.getThread(conversation.id)?.kind === "side")
           this.messaging.reserveWorkspaceWake(run, key, this.tasks);
       });

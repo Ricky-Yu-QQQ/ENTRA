@@ -88,3 +88,23 @@ it("accepts urgent corrections on both workspace tools without accepting silent 
     );
   }
 });
+
+it("keeps parent and wait authorization at the originating input across restart",async()=>{
+  const {UserInputs}=await import("../src/user-inputs.js");
+  const db=new DatabaseSync(":memory:");
+  const inputs=new UserInputs(db);
+  inputs.record("main","merge");
+  inputs.bind("work",["side","main"]);
+  inputs.inherit("wait","work");
+  expect(inputs.permits("work",["side","main"])).toBe(true);
+  inputs.record("main","hold");
+  const restarted=new UserInputs(db);
+  restarted.bind("wait",["side","main"]);
+  expect(restarted.permits("work",["side","main"])).toBe(false);
+  expect(restarted.permits("wait",["side","main"])).toBe(false);
+  restarted.bind("fresh",["side","main"]);
+  expect(restarted.permits("fresh",["side","main"])).toBe(true);
+  restarted.record("side","new");
+  expect(restarted.permits("fresh",["side","main"])).toBe(false);
+  db.close();
+});

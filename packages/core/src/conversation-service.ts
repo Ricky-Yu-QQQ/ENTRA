@@ -1,4 +1,4 @@
-import { UserInputs } from "./user-inputs.js";
+import { inputScope, UserInputs } from "./user-inputs.js";
 import type { ReviewSelection } from "./local-review.js";
 import { claimThread } from "./thread-claim.js";
 import { dotProviderId } from "./agent-service.js";
@@ -621,6 +621,7 @@ export class ExecutionCoordinator {
       if (current.activeRunId) throw new ServiceError(409, "This conversation already has an active run");
       if (this.database.getTaskRun(runId)) throw new ServiceError(409, "This run ID has already been used.");
       this.userInputs.record(current.id,runId);
+      this.userInputs.bind(task.id,inputScope(this.database,current.id));
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
       const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
@@ -941,6 +942,7 @@ export class ExecutionCoordinator {
           this.active.has(run.id)) {
         throw new ServiceError(409, "The task run has no available claim");
       }
+      this.userInputs.bind(run.taskId,inputScope(this.database,conversation.id));
       const queued = queuedPrompt(current);
       const content = current.description.trim() ? current.description : queued ? "See the attached files." : current.title;
       const replyTo = this.queuedReplyContext(conversation, queued);
@@ -1448,13 +1450,16 @@ export class ExecutionCoordinator {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
           connectorFence: () => {
-            const seq = this.userInputs.latest(run.conversationId);
-            const eligible = () => !execution.steerEvents && !execution.pendingDispatchInput &&
-              !this.chatSubmissions.has(run.conversationId) &&
-              !this.database.queuedTurns({conversationId:run.conversationId}).some(task => queuedPrompt(task));
+            const eligible = () => {
+              const scope = inputScope(this.database,run.conversationId);
+              return !execution.steerEvents && !execution.pendingDispatchInput &&
+                this.userInputs.permits(run.taskId,scope) &&
+                scope.every(conversationId => !this.chatSubmissions.has(conversationId) &&
+                  !this.database.queuedTurns({conversationId}).some(task => queuedPrompt(task)));
+            };
             const granted = eligible();
             return () => granted && this.canUseRun(execution,accessKey,true) &&
-              this.userInputs.current(run.conversationId,seq) && eligible();
+              eligible();
           },
           requestConnectorApproval: (request, signal, remember) => this.requestLocalApproval(execution, request, signal, undefined, remember),
           recordSkillRead: (skill) => {

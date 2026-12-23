@@ -1,3 +1,4 @@
+import { inputScope, UserInputs } from "./user-inputs.js";
 import { DispatchChain } from "./dispatch-chain.js";
 import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
@@ -54,6 +55,7 @@ export class TaskEngine {
   private stopped = false;
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  private readonly inputs: UserInputs;
   constructor(
     private readonly database: EntraDatabase,
     private readonly journal: EventJournal,
@@ -63,7 +65,7 @@ export class TaskEngine {
     })),
     private readonly assistantMessaging?: AssistantMessaging,
     private readonly channels?: ChannelService,
-  ) { this.chain = new DispatchChain(database.sqlite); }
+  ) { this.chain = new DispatchChain(database.sqlite); this.inputs=new UserInputs(database.sqlite); }
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
@@ -91,6 +93,7 @@ export class TaskEngine {
       });
       if (!parsed.success) throw new ServiceError(400, parsed.error.issues.map((issue) => issue.message).join(", "));
       const task = this.saveTask(append, parsed.data, undefined, origin);
+      if (autoStart && task.conversationId) this.inputs.bind(task.id,inputScope(this.database,task.conversationId));
       if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
       if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
       return task;
