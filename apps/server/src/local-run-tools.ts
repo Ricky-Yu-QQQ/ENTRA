@@ -113,6 +113,35 @@ export function createRunToolServer(
     if (!worker) receiptGate.check();
     return work();
   });
+  if (worker && database.unified) {
+    database.sqlite.exec(`CREATE TABLE IF NOT EXISTS staged_results(
+      run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, task_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, request_id TEXT NOT NULL, summary TEXT NOT NULL)`);
+    const list = z.array(z.string().trim().min(1).max(1000)).max(8).optional();
+    mcp.registerTool("set_result_summary", {
+      description: "Stage a short review summary for this assignment. This does not finish the task. Always write the complete final answer afterwards.",
+      inputSchema: z.object({requestId:id,taskId:id,revision:version,conclusion:z.string().trim().min(1),
+        failures:list,risks:list,pending:list,evidence:z.array(z.object({messageId:id,artifactId:id.optional()}).strict()).max(8).optional()}).strict(),
+    }, ({requestId,taskId,revision,...summary}) => action(() => database.transaction(() => {
+      const data = JSON.stringify(summary);
+      if (Buffer.byteLength(data)>4096) throw new ServiceError(400,"Shorten summary to 4096 UTF-8 bytes");
+      if (!context.authorize(true) || !database.sqlite.prepare(`SELECT 1 FROM business_tasks b
+        JOIN task_turns l ON l.task_id=b.id AND l.revision=b.revision AND l.role IN ('execute','supplement')
+        JOIN runs r ON r.turn_id=l.turn_id AND r.state='RUNNING'
+        WHERE r.id=? AND b.id=? AND b.revision=? AND b.owner_agent_id=? AND b.workspace_id=? AND b.status='IN_PROGRESS'`)
+        .get(run.id,taskId,revision,run.agentId,run.conversationId)) throw new ServiceError(409,"Assignment has changed");
+      for (const ref of summary.evidence ?? []) {
+        const message = database.getMessage(ref.messageId);
+        if (!message || message.conversationId!==run.conversationId || message.seq<=historyAfterSeq ||
+            message.role==="system" || (ref.artifactId && !message.artifacts.some(item=>item.id===ref.artifactId)))
+          throw new ServiceError(403,"Evidence unavailable");
+      }
+      database.sqlite.prepare("INSERT OR IGNORE INTO staged_results VALUES (?,?,?,?,?)").run(run.id,taskId,revision,requestId,data);
+      if (!database.sqlite.prepare("SELECT 1 FROM staged_results WHERE run_id=? AND task_id=? AND revision=? AND request_id=? AND summary=?")
+        .get(run.id,taskId,revision,requestId,data)) throw new ServiceError(409,"A different summary was already staged");
+      return {staged:true,hint:"Summary staged. Now write your complete final answer."};
+    })));
+  }
   if (!worker) registerPlanningTools(mcp, context, database, reply);
   if (connectors) registerConnectorTools(mcp, context, connectors, reply,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {

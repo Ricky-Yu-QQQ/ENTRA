@@ -1089,6 +1089,18 @@ export class AssistantMessaging {
           const {peerTask: _peerTask, ...result} = JSON.parse(String(row.result));
           const review = this.database.unified && this.database.sqlite.prepare(
             "SELECT n.task_id,n.revision FROM review_notices n JOIN business_tasks b ON b.id=n.task_id AND n.revision=b.revision AND b.status='FOR_REVIEW' WHERE n.notice_id=?").get(item.id);
+          if (review && result.body && result.runId && this.database.sqlite.prepare(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staged_results'").get()) {
+            const staged = this.database.sqlite.prepare(`SELECT s.summary FROM staged_results s JOIN work_results w
+              ON w.task_id=s.task_id AND w.revision=s.revision AND w.run_id=s.run_id
+              WHERE s.run_id=? AND s.task_id=? AND s.revision=? AND w.message_id=?`)
+              .get(result.runId, String(review.task_id), Number(review.revision), result.messageId);
+            if (staged) {
+              result.summary = JSON.parse(String(staged.summary));
+              result.fullAnswerBytes = Buffer.byteLength(result.body);
+              delete result.body;
+            }
+          }
           return [{ taskId: review ? review.task_id : link.taskId, revision: review ? review.revision : undefined, title: link.taskTitle, threadId: link.peerConversationId,
             messageId: link.peerMessageId, status: link.workspaceActivity, ...result }];
         });

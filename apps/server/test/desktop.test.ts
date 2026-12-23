@@ -487,6 +487,13 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const names = await callTool(worker[0], "", {});
       expect.soft(names).not.toContain("send_to_agent");
       expect(names).not.toContain("report_workspace_progress");
+      expect(names).toContain("set_result_summary");
+      const releaseBrief = {requestId:randomUUID(),taskId:work.taskId,revision:1,conclusion:"Release verified"};
+      expect(await callTool(worker[0],"set_result_summary",{...releaseBrief,revision:9})).toMatchObject({isError:true});
+      expect(await callTool(worker[0],"set_result_summary",{...releaseBrief,conclusion:"中".repeat(1500)})).toMatchObject({isError:true});
+      const staged = await callTool(worker[0],"set_result_summary",releaseBrief);
+      expect(staged).toMatchObject({staged:true});
+      expect(await callTool(worker[0],"set_result_summary",releaseBrief)).toEqual(staged);
       expect(names).toEqual(expect.arrayContaining(["wake_parent", "history_search", "list_tasks", "task_status"]));
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
         expect(names).not.toContain(name);
