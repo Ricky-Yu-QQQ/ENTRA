@@ -950,11 +950,16 @@ describe("ConversationService", () => {
     const terminal = await waitForEvent(journal, run.runId, "run_cancelled");
     const sessionId = conversations.getRunTrace(run.runId).run.sessionId;
     expect(cancel).toHaveBeenCalledWith(sessionId);
+    expect(db.getAgentSession(sessionId!)?.status).toBe("invalid");
     expect(db.getTask(run.taskId)?.status).toBe("CANCELLED");
     expect(db.listApprovals(run.runId)).toMatchObject([{ status: "rejected" }]);
     expect(conversations.listMessages(conversation.id)[1]).toEqual(terminal.payload.message);
+    const restored = vi.spyOn(driver,"prompt");
     const next = conversations.startPromptRun(conversation.id, "Continue the review");
+    await vi.waitFor(()=>expect(restored).toHaveBeenCalled());
+    expect(restored.mock.calls[0][1].text).toContain("Wait for approval");
     expect((await waitForEvent(journal, next.runId, "run_finished")).seq).toBeGreaterThan(terminal.seq);
+    expect(conversations.getRunTrace(next.runId).run.sessionId).not.toBe(sessionId);
   });
 
   it.each([["opencode-acp","l1-home"],["codex-app-server","l3-docker"],["grok-acp","l3-docker"]] as const)(

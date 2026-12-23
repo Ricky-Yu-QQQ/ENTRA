@@ -1371,7 +1371,12 @@ export class ExecutionCoordinator {
         && this.database.getProvider(provider.id)?.capabilities.supportsResume;
       const validateRepository = (path: string) => this.agents.getWorkspacePath(agent, path);
       if (this.options.worktrees !== false) {
-        if (resumable && saved.worktreePath) {
+        // A cancelled session may still own the working copy. Reopen the files
+        // only under the same permissions, never the interrupted native thread.
+        const cancelledCopy = knownSession && saved.status==="invalid" && !saved.supportsResume &&
+          this.database.sqlite.prepare("SELECT 1 FROM task_runs WHERE conversation_id=? AND session_id=? AND status='CANCELLED' LIMIT 1")
+            .get(conversation.id,saved.id);
+        if ((resumable || cancelledCopy) && saved?.worktreePath) {
           execution.worktree = await openWorktree(this.agents.files, workspacePath, validateRepository, saved.worktreePath)
             .catch(() => undefined);
           if (execution.worktree) execution.previousSessionId = saved.id;
@@ -2072,12 +2077,14 @@ export class ExecutionCoordinator {
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume &&
-        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent) ||
-          (status === "CANCELLED" && !execution.preempted && execution.submitted === true && !execution.recallChanged));
+        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent));
+      const retainCopy = status==="CANCELLED" && !!session && !!session.worktreePath &&
+        execution.submitted === true && !execution.recallChanged;
       if (session) {
         const sessionStatus = keepSession ? "idle" : status === "COMPLETED" ? "closed" : "invalid";
-        this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now });
-        if (keepSession && !agyModelFailure(run.providerId, error)) {
+        this.database.upsertAgentSession({ ...session, status: sessionStatus, updatedAt: now,
+          ...(status==="CANCELLED"?{supportsResume:false}:{}) });
+        if ((keepSession || retainCopy) && !agyModelFailure(run.providerId, error)) {
           if (execution.profileDelivery && status==="COMPLETED") {
             this.database.sqlite.prepare("INSERT OR REPLACE INTO delivered_profiles VALUES(?,?,?)")
               .run(run.conversationId,session.id,execution.profileDelivery.hash);
@@ -2099,7 +2106,7 @@ export class ExecutionCoordinator {
         this.active.delete(run.id);
         for (const request of execution.localApprovals?.values() ?? []) request.resolve(false);
         execution.settled?.();
-        this.closeSession(execution, keepSession);
+        this.closeSession(execution, keepSession || retainCopy);
         try {
           if (type !== "run_cancelled") this.skills.extractCandidatesFromRun(run.id);
         } catch (error) {

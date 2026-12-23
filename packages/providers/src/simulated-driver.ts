@@ -146,7 +146,9 @@ export class SimulatedProviderDriver implements AgentProvider {
   private async simulate(session: SimulatedSession, run: SimulatedRun, text: string): Promise<TerminalEvent> {
     const signal = run.controller.signal;
     const tick = () => delay(this.options.tokenDelayMs ?? 18, undefined, { signal });
-    const matches = (word: string) => text.toLowerCase().includes(word);
+    // Fixture triggers belong to the new input, even when prior examples are restored.
+    const current = text.split("</conversation_recovery>\n\nCurrent user request:\n").at(-1)!;
+    const matches = (word: string) => current.toLowerCase().includes(word);
     const inputTokens = 24 + (text.match(/\S+/gu)?.length ?? 0);
     const cachedInputTokens = session.turns++ > 0 ? 24 : 0;
     let outputTokens = 0;
@@ -203,7 +205,7 @@ export class SimulatedProviderDriver implements AgentProvider {
         sizeBytes: Buffer.byteLength(SAMPLE_DIFF), preview: SAMPLE_DIFF, createdAt: new Date().toISOString() });
     }
     signal.throwIfAborted();
-    if (/\ba2ui\b/iu.test(text)) {
+    if (/\ba2ui\b/iu.test(current)) {
       this.emit(session, run, { type: "a2ui_surface", surface: sampleRichReview() });
     } else {
       if (matches("form")) this.emit(session, run, { type: "a2ui_surface", surface: sampleForm() });
