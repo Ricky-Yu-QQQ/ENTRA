@@ -103,7 +103,7 @@ it("shares only after joining, replicates grants, fans out and catches up withou
   }
 }, 90000);
 
-it("joins GitHub App, Gmail and Outlook independently and renews through the personal Worker with the publisher offline", async () => {
+it("joins GitHub App and Gmail independently and renews through the personal Worker with the publisher offline", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-connector-oauth-"));
   const calls: string[] = [];
   const relay = "https://fixture.localtest.workers.dev";
@@ -127,9 +127,9 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
   const initial = new ConnectorService(new LocalFileStore(origin), new ConnectorOAuth(options.connectors));
   initial.setApplication("github", { clientId: "sample", githubSlug: "demo", githubRelayUrl: relay });
   initial.setApplication("gmail", { clientId: "sample", secret: "sensitive-fixture" });
-  initial.setApplication("outlook", { clientId: "sample", tenant: "common" });
+  expect(()=>initial.setApplication("outlook", { clientId: "sample", tenant: "common" })).toThrow(/retired/);
   const accounts = [];
-  for (const kind of ["github", "gmail", "outlook"] as const) {
+  for (const kind of ["github", "gmail"] as const) {
     accounts.push(await initial.connect(kind, { access: "token-fixture", refresh: "refresh-fixture", expiresAt: 1 },
       false, AbortSignal.timeout(5000), {}));
   }
@@ -147,9 +147,9 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     const endpoint = await source.listen({ host: "127.0.0.1", port: 0 });
     await receiver.listen({ host: "127.0.0.1", port: 0 });
     await api(receiver, "workspace/join", (await api(source, "workspace/invites", { endpoint })).invite);
-    await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(3), { timeout: 10000 });
+    await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(2), { timeout: 10000 });
     const available = await api(receiver, "connectors");
-    expect(available.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+    expect(available.signInAvailable).toEqual({ github: true, gmail: true, outlook: false });
     expect(available.accounts).toEqual([]);
     expect(available.grants).toEqual([]);
     const path = "connectors/accounts/";
@@ -166,7 +166,7 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     const after = await api(receiver, path + accounts[0]!.id + "/leave", {});
     expect(after.github.relayUrl).toBe(relay);
     expect(after.signInAvailable.github).toBe(true);
-    expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail", "outlook"]);
+    expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail"]);
   } finally {
     await Promise.all([source.close(), receiver.close()]);
     await rm(root, { recursive: true, force: true });
@@ -200,10 +200,10 @@ it("replicates login settings before account creation and relays changes and del
     await b.api("workspace/join", "POST", await a.invite());
     await a.api(github, "PATCH", { clientId: "sample", githubSlug: "example", githubRelayUrl: relay });
     await a.api("connectors/oauth/gmail", "PATCH", { clientId: "desktop", secret: "desktop-secret-fixture" });
-    await b.api("connectors/oauth/outlook", "PATCH", { clientId: "microsoft" });
+
     for (const host of [a, b]) await check(async () => {
       const settings = await host.settings();
-      expect(settings.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+      expect(settings.signInAvailable).toEqual({ github: true, gmail: true, outlook: false });
       expect(settings.github?.relayUrl).toBe(relay);
       expect(settings.accounts).toEqual([]);
       expect(settings.availableAccounts).toEqual([]);
@@ -222,7 +222,7 @@ it("replicates login settings before account creation and relays changes and del
     await check(async () => expect((await c.settings()).signInAvailable.gmail).toBe(false));
     await check(async () => expect((await restart.settings()).signInAvailable.github).toBe(false));
     const returned = await start("A", a.port);
-    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, outlook: true, gmail: false }));
+    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, outlook: false, gmail: false }));
     expect((await returned.settings()).github?.relayUrl).toBeUndefined();
   } finally {
     await Promise.all([...live].map(app => app.close()));

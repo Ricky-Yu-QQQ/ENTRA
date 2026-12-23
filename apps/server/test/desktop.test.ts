@@ -1733,10 +1733,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect((await fetch(callback)).status).toBe(400);
     callback.searchParams.set("state", authorization.searchParams.get("state")!);
     expect((await fetch(callback)).status).toBe(200);
-    const outlookLogin = await api("POST", "connectors/logins", { kind: "outlook", write: true }, 201);
-    expect(outlookLogin).toMatchObject({ userCode: "TEST-CODE" });
-    expect(JSON.stringify(outlookLogin)).not.toContain("device-fixture-secret");
-    for (const id of [gmailLogin.id, outlookLogin.id]) {
+    await api("POST", "connectors/logins", { kind: "outlook", write: true }, 410);
+    for (const id of [gmailLogin.id]) {
       await vi.waitFor(async () => expect((await api("GET", "connectors/logins/" + id)).status).toBe("connected"), { timeout: 5000 });
     }
     const settings = await api("GET", "connectors");
@@ -1792,10 +1790,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect(await call("github_read_issues", { connectionId: github.id, repository: "team/approved" }))
       .toMatchObject({ items: [{ number: 1, title: "Fixture issue" }] });
     expect(requests.some(({ path }) => path.includes("team/other"))).toBe(false);
-    await grant(outlook.id, "read");
-    expect(await call("outlook_search", { connectionId: outlook.id })).toMatchObject({ messages: [{ subject: "Fixture mail" }] });
-    expect(requests.filter(({ path, body }) => path.endsWith("/token") && String(body).includes("grant_type=refresh_token")))
-      .toHaveLength(1);
+    expect(outlook).toBeUndefined();
+    expect(requests.some(({ path }) => path.includes("microsoft"))).toBe(false);
 
     const email = { connectionId: gmail.id, to: ["recipient@example.test"], subject: "Fixture delivery", body: "Approval fixture." };
     const nextApproval = async (count: number) => {
@@ -1833,11 +1829,10 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     const issueApproval = await nextApproval(3);
     await api("POST", "approvals/" + issueApproval.id + "/resolve", { approved: true });
     expect(await issue).toMatchObject({ number: 2 });
-    await grant(outlook.id, "write");
-    const outlookSend = call("outlook_send", { ...email, connectionId: outlook.id });
+    const rejectedSend = call("gmail_send", { ...email, subject: "Rejected delivery" });
     const rejected = await nextApproval(4);
     await api("POST", "approvals/" + rejected.id + "/resolve", { approved: false });
-    expect(await outlookSend).toMatchObject({ isError: true });
+    expect(await rejectedSend).toMatchObject({ isError: true });
     expect(requests.some(({ path }) => path.endsWith("/sendMail"))).toBe(false);
     const prTool = "github_write_pull_request";
     const openPr = { ...target, action: "create", title: "Fixture PR", head: "fix/test", base: "main" };
