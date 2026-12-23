@@ -2141,9 +2141,10 @@ export class ExecutionCoordinator {
         db.sqlite.prepare("SELECT 1 FROM background_waits WHERE conversation_id=? AND state='waiting'").get(id)) return;
     const {agent,workspacePath}=this.checkPrompt(conversation,"compact");
     const access=this.accessKey(agent,conversation,workspacePath);
-    const current=()=>!!db.sqlite.prepare(`SELECT 1 FROM cognition_prompt_baselines
-      WHERE conversation_id=? AND access_key=? AND session_id=? AND epoch=?`).get(id,access,session.id,session.compactionEpoch);
-    if (!current() || agent.providerId!==run.providerId || db.getProvider(agent.providerId)?.isolationMode==="l3-docker") return;
+    const current=()=>db.sqlite.prepare(`SELECT system_prompt FROM cognition_prompt_baselines
+      WHERE conversation_id=? AND access_key=? AND session_id=? AND epoch=?`).get(id,access,session.id,session.compactionEpoch)?.system_prompt;
+    const systemPrompt=current();
+    if (typeof systemPrompt!=="string" || agent.providerId!==run.providerId || db.getProvider(agent.providerId)?.isolationMode==="l3-docker") return;
     const {provider,home}=this.agents.getAgentProvider(agent,conversation.projectId,access);
     if (!provider.compactIdle || home!==session.isolatedHomeDir) return;
     signal.throwIfAborted();
@@ -2151,8 +2152,8 @@ export class ExecutionCoordinator {
     // messages. A foreground turn must never resume a half-compacted thread.
     db.upsertAgentSession({...session,status:"invalid",updatedAt:new Date().toISOString()});
     const receipt=await provider.compactIdle(session.externalSessionId,{agentId:agent.id,workspacePath,
-      worktreePath:session.worktreePath,modelName:agent.modelName},signal);
-    if(signal.aborted || this.stopping || !current() || db.getConversation(id)?.activeRunId || db.latestMessageSeq(id)!==through) return;
+      worktreePath:session.worktreePath,modelName:agent.modelName,systemPrompt},signal);
+    if(signal.aborted || this.stopping || current()!==systemPrompt || db.getConversation(id)?.activeRunId || db.latestMessageSeq(id)!==through) return;
     db.upsertAgentSession({...session,status:"idle",updatedAt:new Date().toISOString()});
     return receipt;
   }

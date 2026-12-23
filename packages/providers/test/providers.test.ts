@@ -977,6 +977,24 @@ describe("Codex app-server", () => {
     await expect(run(AbortSignal.abort())).rejects.toThrow();
   });
 
+  it("interrupts idle compaction after the RPC acknowledgement without waiting for a receipt", async()=>{
+    const driver=keep(new CodexAppServerDriver(await fakeOptions("codex")));
+    const stop=new AbortController();
+    const close=vi.fn(async()=>{});
+    const request=vi.fn(async(method:string)=>{
+      if(method==="thread/resume")return {thread:{id:"original"}};
+      if(method==="thread/compact/start")queueMicrotask(()=>stop.abort());
+      return {};
+    });
+    const connect=vi.spyOn(driver as never,"connect").mockResolvedValue({rpc:{request,close},cwd:workspace} as never);
+    const pending=driver.compactIdle("original",{workspacePath:root,worktreePath:workspace,
+      systemPrompt:"Frozen",projectInstructions:"Rules"},stop.signal);
+    await expect(Promise.race([pending,new Promise(resolve=>setTimeout(()=>resolve("hung"),400))])).rejects.toThrow();
+    expect(close).toHaveBeenCalled();
+    expect(connect.mock.calls[0][0]).toBe(workspace);
+    expect(request).toHaveBeenCalledWith("thread/resume",expect.objectContaining({developerInstructions:"Frozen\n\nRules",cwd:workspace}));
+  });
+
   it("can disable Codex steering by version", async()=>{
     vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:active:0.178.0");
     const options = await fakeOptions("codex",{providerEnv:{FIXTURE_USER_AGENT:"codex/0.178.0",EXPECT_DENIED:"1"}});

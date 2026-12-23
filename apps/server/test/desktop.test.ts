@@ -2922,6 +2922,9 @@ it.each(["plain","memory"])("resident native idle compaction %s respects opt-in 
     const db=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
     try{
       await vi.waitFor(()=>expect(db.sqlite.prepare("SELECT state FROM native_compactions WHERE run=?").get(second.id)).toMatchObject({state:"completed"}),{timeout:4000});
+      const baseline=db.sqlite.prepare("SELECT system_prompt FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id);
+      const resume=wire.mock.calls.filter(([method])=>method==="thread/resume").at(-1)?.[1];
+      expect(resume?.developerInstructions).toBe(baseline?.system_prompt);
       enabled=false;
       const third=await ask("Fixture reply: Check release-315.txt again.");
       expect(third.sessionId).toBe(first.sessionId);

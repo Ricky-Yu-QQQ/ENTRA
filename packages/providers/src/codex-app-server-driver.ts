@@ -305,10 +305,15 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     signal.throwIfAborted();
     const stop = AbortSignal.any([signal,AbortSignal.timeout(60_000)]);
     const config:SessionConfig={workspacePath:target.workspacePath,worktreePath:target.worktreePath,
-      agentId:target.agentId,modelName:target.modelName,permissionMode:"read-only",disableRuntimeConnectors:true};
-    const {rpc,cwd}=await this.connect(config.workspacePath,config,stop);
+      agentId:target.agentId,modelName:target.modelName,systemPrompt:target.systemPrompt,
+      projectInstructions:target.projectInstructions,permissionMode:"read-only",disableRuntimeConnectors:true};
+    const {rpc,cwd}=await this.connect(config.worktreePath ?? config.workspacePath,config,stop);
+    const interrupted=Promise.withResolvers<never>();
+    const abort=()=>interrupted.reject(stop.reason);
+    stop.addEventListener("abort",abort,{once:true});
     try {
-      const session=await this.openNativeSession(rpc,config,cwd,externalId);
+      stop.throwIfAborted();
+      const session=await Promise.race([this.openNativeSession(rpc,config,cwd,externalId),interrupted.promise]);
       if(session.externalId!==externalId)throw Error("Unexpected native thread");
       let resolve!:(receipt:{turnId:string})=>void, reject!:(error:Error)=>void;
       const completed=new Promise<{turnId:string}>((accept,fail)=>{resolve=accept;reject=fail;});
@@ -326,9 +331,16 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       rpc.onRequest=()=>done.reject(Error("Unexpected interaction during native compaction"));
       rpc.onDisconnect=()=>done.reject(Error("Native compaction interrupted"));
       stop.throwIfAborted();
-      const [,receipt]=await Promise.all([rpc.request("thread/compact/start",{threadId:externalId}),done.promise]);
+      const [,receipt]=await Promise.race([
+        Promise.all([rpc.request("thread/compact/start",{threadId:externalId}),done.promise]),
+        interrupted.promise,
+      ]);
+      stop.throwIfAborted();
       return receipt;
-    } finally { await rpc.close(); }
+    } finally {
+      stop.removeEventListener("abort",abort);
+      await rpc.close();
+    }
   }
 
   async prompt(sessionId: string, input: AgentInput): Promise<void> {
