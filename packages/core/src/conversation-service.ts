@@ -77,6 +77,7 @@ export interface RunMcpContext {
 
 interface RunMcpBinding {
   server: NonNullable<SessionConfig["mcpServers"]>[number];
+  catalog?(): Promise<{version:string;connectors:string}>;
   revoke(): void;
 }
 
@@ -1390,82 +1391,6 @@ export class ExecutionCoordinator {
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
       const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
-      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
-      const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
-      const autonomous = this.memoryService.autonomousIds?.(agent.id);
-      const memories = budgetPromptMemories(authorized.filter(({ id,scope,type,editedBy }) =>
-        !(scope === "user.public" && type === "profile") &&
-        !(scope === "agent.private" && type === "note" && (editedBy === "dream" ||
-          autonomous?.has(id)))));
-      // Native forks require the source prefix. Branch-specific instructions and MCP
-      // capabilities still come from the destination workspace on every turn.
-      const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
-        ? this.database.getThread(thread.parentThreadId)?.kind : thread?.kind;
-      const composeInput = {
-        conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
-        sessionSections: sessionPromptSections(agent, !!bindLocalTools, prefixKind), maxSessionBytes: sessionPromptBudget,
-        agentIdentity: promptAgentProfile(agent),
-        authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
-          ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
-        userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
-        userInput: content,
-      };
-      const desired = composePromptPrefix(composeInput);
-      const catalog=this.options.toolCatalogVersion?.();
-      const ruleHash=composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
-      const rules=catalog ? ruleHash+":"+catalog : ruleHash;
-      const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
-      const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
-      const activeIds = new Set(stable.map(item=>item.id));
-      const previousIds = snapshot ? JSON.parse(String(snapshot.profile_ids)) as string[] : [];
-      // A changed access boundary, rule or removed source always rebuilds.
-      const overlay = resumable && snapshot?.prefix_hash === baseline.prefix_hash &&
-        snapshot.rules_hash === rules && previousIds.every(id=>activeIds.has(id));
-      const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
-      const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
-      execution.profileDelivery={ids:profileIds,hash:desired.prefixHash};
-      const compatibleCatalog = !catalog || (snapshot && String(snapshot.rules_hash).endsWith(":"+catalog));
-      const samePrefix = !!compatibleCatalog && sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
-      const epoch = conversation.compactionEpoch
-        + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
-      const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
-      this.database.transaction(() => {
-        if (epoch !== conversation.compactionEpoch) {
-          const current = this.database.getConversation(conversation.id)!;
-          this.database.upsertConversation({ ...current, compactionEpoch: epoch });
-        }
-        if (!canResume) {
-          if (saved && saved.status !== "closed") this.invalidateSession(saved);
-          this.database.sqlite.prepare("INSERT OR REPLACE INTO prompt_snapshots VALUES(?,?,?,?)")
-            .run(conversation.id,prefixHash,rules,profileIds);
-          this.database.sqlite.prepare(`
-            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(conversation_id) DO UPDATE SET
-              epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
-              prefix_hash = excluded.prefix_hash, history_after_seq = excluded.history_after_seq, session_id = NULL, recall = '[]'
-          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
-        }
-      });
-      execution.backgroundInput = (thread?.kind === "main" && !!(
-          this.database.assistantReplyForTask(run.taskId) ||
-          (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
-          workspaceInbox?.request?.manual
-        ));
-      const config: SessionConfig = {
-        beforeNativeAction: () => {
-          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
-          try {
-            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
-            return true;
-          } catch { return false; }
-        },
-        agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
-        worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
-        permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
-        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
-        disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
-      };
       const mountMcp = () => {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
@@ -1512,6 +1437,95 @@ export class ExecutionCoordinator {
         });
         return execution.mcp ? [execution.mcp.server] : undefined;
       };
+      let prepared=mountMcp();
+      const servers=()=>{
+        if (!prepared) return mountMcp();
+        const first=prepared;
+        prepared=undefined;
+        return first;
+      };
+      const inventory=await execution.mcp?.catalog?.();
+      if (!this.isActive(execution) || execution.cancellation) return;
+      if (!this.hasCurrentAccess(execution,accessKey)) throw new ServiceError(409,"Access changed during catalog discovery");
+      const authorized = this.memoryService.listMemories({ userId: this.userId, agentId: agent.id, conversationId: conversation.id });
+      const stable = budgetPromptMemories(authorized.filter((memory) => memory.scope === "user.public" && memory.type === "profile"));
+      const autonomous = this.memoryService.autonomousIds?.(agent.id);
+      const memories = budgetPromptMemories(authorized.filter(({ id,scope,type,editedBy }) =>
+        !(scope === "user.public" && type === "profile") &&
+        !(scope === "agent.private" && type === "note" && (editedBy === "dream" ||
+          autonomous?.has(id)))));
+      // Native forks require the source prefix. Branch-specific instructions and MCP
+      // capabilities still come from the destination workspace on every turn.
+      const prefixKind = thread?.branchMessageId && thread.parentThreadId && localNative
+        ? this.database.getThread(thread.parentThreadId)?.kind : thread?.kind;
+      const composeInput = {
+        conversationId: conversation.id, compactionEpoch: conversation.compactionEpoch,
+        sessionSections: sessionPromptSections(agent, !!bindLocalTools, prefixKind), maxSessionBytes: sessionPromptBudget,
+        agentIdentity: promptAgentProfile(agent),
+        authoritativeProjectRules: this.options.loadAuthoritativeProjectRules?.(workspacePath)
+          ?? loadProjectPromptRules(workspacePath, execution.worktree?.path ?? workspacePath),
+        userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
+        userInput: content,
+      };
+      const desired = composePromptPrefix(composeInput);
+      const catalog=this.options.toolCatalogVersion?.();
+      const ruleHash=composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
+      // A branch mounts its own role-specific tools. It may inherit the parent
+      // prefix only under the same rules, protocol and connector surface.
+      const forkKey=[ruleHash,catalog,inventory?.connectors].filter(Boolean).join(":");
+      const rules=inventory ? forkKey+":"+inventory.version : forkKey;
+      const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
+      const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
+      const activeIds = new Set(stable.map(item=>item.id));
+      const previousIds = snapshot ? JSON.parse(String(snapshot.profile_ids)) as string[] : [];
+      // A changed access boundary, rule or removed source always rebuilds.
+      const overlay = resumable && snapshot?.prefix_hash === baseline.prefix_hash &&
+        snapshot.rules_hash === rules && previousIds.every(id=>activeIds.has(id));
+      const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
+      const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
+      execution.profileDelivery={ids:profileIds,hash:desired.prefixHash};
+      const compatibleCatalog = !catalog && !inventory || snapshot?.rules_hash===rules;
+      const samePrefix = !!compatibleCatalog && sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
+      const epoch = conversation.compactionEpoch
+        + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
+      const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
+      this.database.transaction(() => {
+        if (epoch !== conversation.compactionEpoch) {
+          const current = this.database.getConversation(conversation.id)!;
+          this.database.upsertConversation({ ...current, compactionEpoch: epoch });
+        }
+        if (!canResume) {
+          if (saved && saved.status !== "closed") this.invalidateSession(saved);
+          this.database.sqlite.prepare("INSERT OR REPLACE INTO prompt_snapshots VALUES(?,?,?,?)")
+            .run(conversation.id,prefixHash,rules,profileIds);
+          this.database.sqlite.prepare(`
+            INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+              epoch = excluded.epoch, access_key = excluded.access_key, system_prompt = excluded.system_prompt,
+              prefix_hash = excluded.prefix_hash, history_after_seq = excluded.history_after_seq, session_id = NULL, recall = '[]'
+          `).run(conversation.id, epoch, accessKey, systemPrompt, prefixHash, historyAfterSeq);
+        }
+      });
+      execution.backgroundInput = (thread?.kind === "main" && !!(
+          this.database.assistantReplyForTask(run.taskId) ||
+          (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
+          workspaceInbox?.request?.manual
+        ));
+      const config: SessionConfig = {
+        beforeNativeAction: () => {
+          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+          try {
+            if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
+            return true;
+          } catch { return false; }
+        },
+        agentId: agent.id, modelName: agent.modelName, reasoningEffort: agent.reasoningEffort, workspacePath, compactionEpoch: epoch,
+        worktreePath: execution.worktree?.path, approvalPolicy: "on-request", systemPrompt,
+        permissionMode: this.options.permissionMode?.(provider.id) ?? "auto",
+        askRuntimeConnectors: this.options.runtimeConnectorsAsk?.(provider.id) ?? false,
+        disableRuntimeConnectors: this.options.runtimeConnectorsDisabled?.(provider.id) ?? false,
+      };
       let handle: AgentSessionHandle | undefined;
       if (canResume) {
         const reserved = this.database.transaction(() => {
@@ -1524,7 +1538,7 @@ export class ExecutionCoordinator {
         execution.run = reserved;
         try {
           const id = this.openedSessions.has(saved.id) ? saved.id : saved.externalSessionId;
-          handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: mountMcp() });
+          handle = await provider.resume(id, { ...config, sessionId: saved.id, mcpServers: servers() });
         } catch (error) {
           // A failed catalog lookup says nothing about the lifetime of the native session.
           if (provider.id === "antigravity-acp" && !(error instanceof Error &&
@@ -1534,19 +1548,21 @@ export class ExecutionCoordinator {
       }
       const resumed = handle !== undefined;
       const fork = initialBranch && localNative && provider.forkSession &&
-        (!catalog || this.database.sqlite.prepare("SELECT 1 FROM prompt_snapshots WHERE conversation=? AND rules_hash=?").get(thread.parentThreadId!,rules))
+        (!catalog && !inventory || this.database.sqlite.prepare(
+          "SELECT 1 FROM prompt_snapshots WHERE conversation=? AND (rules_hash=? OR rules_hash LIKE ?)"
+        ).get(thread.parentThreadId!,forkKey,forkKey+":%"))
         ? this.branchForkPoint(thread, execution, agent, accessKey, prefixHash) : undefined;
       let forked = false;
       if (!handle && fork && provider.forkSession && this.isActive(execution) && !execution.cancellation) {
         try {
-          handle = await provider.forkSession(fork.point, { ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
+          handle = await provider.forkSession(fork.point, { ...config, sessionId: randomUUID(), mcpServers: servers() });
           forked = true;
         } catch {
           // A native session may have expired or the runtime may lack an exact fork. The snapshot remains available.
         }
       }
       if (!handle && this.isActive(execution) && !execution.cancellation) {
-        handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: mountMcp() });
+        handle = await provider.createSession({ ...config, sessionId: randomUUID(), mcpServers: servers() });
       }
       if (!handle) return;
       execution.handle = handle;

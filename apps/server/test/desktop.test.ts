@@ -1839,6 +1839,16 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
 
     const { runId, taskId } = await api("POST", `conversations/${conversation.id}/prompt`, { content: "Hold a fixture turn." }, 202);
     const inventory = await mcp("tools/list");
+    const snapshot=()=>{
+      const db=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+      try {
+        const version=db.sqlite.prepare("SELECT version FROM tool_catalogs WHERE run_id=?").get(runId)?.version;
+        const rules=db.sqlite.prepare("SELECT rules_hash FROM prompt_snapshots WHERE conversation=?").get(conversation.id)?.rules_hash;
+        expect(version).toBeTruthy();
+        expect(String(rules)).toContain(String(version));
+      }finally{db.close()}
+    };
+    snapshot();
     const tools = inventory.tools.map(({ name }: { name: string }) => name);
     expect(tools).toContain("github_read_issues");
     expect(tools).not.toContain("github_write_issue");
@@ -2025,6 +2035,18 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     expect((await api("GET", "connectors")).grants).toContainEqual(expect.objectContaining({ connectionId: gmail.id, autoApproveWrites: true }));
     await api("DELETE", "connectors/accounts/" + gmail.id, undefined, 204);
     expect((await api("GET", "connectors")).grants.some(({ connectionId }: { connectionId: string }) => connectionId === gmail.id)).toBe(false);
+    const next=async()=>{
+      const response=await api("POST","conversations/"+conversation.id+"/prompt",{content:"Check the available tools."},202);
+      return vi.waitFor(async()=>{
+        const {run}=await api("GET","runs/"+response.runId+"/trace");
+        expect(run.status).toBe("COMPLETED");
+        return run.sessionId;
+      },{timeout:4000});
+    };
+    const previous=(await api("GET","runs/"+runId+"/trace")).run.sessionId;
+    const changed=await next();
+    expect(changed).not.toBe(previous);
+    expect(await next()).toBe(changed);
   } finally {
     held.resolve();
     vi.restoreAllMocks();
