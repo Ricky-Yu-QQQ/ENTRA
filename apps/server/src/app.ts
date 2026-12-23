@@ -1376,7 +1376,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         const db = database!.sqlite;
         const now = new Date().toISOString();
         const changed = db.prepare(`UPDATE message_notifications SET read_at=?,version=version+1
-          WHERE message_id=? AND read_at IS NULL`).run(now,messageId);
+          WHERE read_at IS NULL AND message_id IN (
+            SELECT id FROM messages WHERE conversation_id=? AND seq<=(
+              SELECT m.seq FROM messages m JOIN message_notifications n ON n.message_id=m.id
+              WHERE m.id=? AND m.conversation_id=?
+            )
+          )`).run(now,id,messageId,id);
         const item = db.prepare("SELECT version,read_at AS readAt FROM message_notifications WHERE message_id=?").get(messageId);
         if (!item) throw new ServiceError(404,"Notification unavailable");
         if (changed.changes) append({id:randomUUID(),type:"workspace_updated",conversationId:id,
