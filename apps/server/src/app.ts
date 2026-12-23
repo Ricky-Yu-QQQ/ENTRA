@@ -51,6 +51,7 @@ import { EdgeRelayAdapter, EdgeRelayDispatcher, readEdgeRelayTaskMap, type EdgeR
 import { createAgentService, readExternalAcpProviders, type ExternalAcpProvider } from "./external-acp-providers.js";
 import { formatAuthority, isLocalDebugRequest, loadLocalToken, LocalAuth, type AuthPrincipal } from "./local-auth.js";
 import { createLinkPreview } from "./link-preview.js";
+import { localCatalogVersion } from "./local-run-tools.js";
 import { LocalRunMcp } from "./local-mcp.js";
 import { RunnerUpdates } from "./runner-updates.js";
 import { WorkspaceDelegations } from "./workspace-delegations.js";
@@ -594,6 +595,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           } finally { summaries.delete(thread); }
         },
         checkNativeAction: run => firstReceipt(database!,run).check(),
+        toolCatalogVersion: () => localCatalogVersion,
         mountMcp: (context) => mcp.mount({ ...context,
           planning: routines && database!.getTask(context.run.taskId)?.source === "chat" &&
             database!.hasUserPrompt(context.run) && !context.fromAssistant

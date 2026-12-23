@@ -412,6 +412,24 @@ describe("ConversationService", () => {
     expect(await history(replacement)).not.toContain("Keep the old rule.");
   });
 
+  it("rebuilds exactly once when the tool catalog changes without rotating the chat", async()=>{
+    let catalog="tools-v1";
+    const {db,agents,journal,conversations}=await setupWithAgents({worktrees:false,toolCatalogVersion:()=>catalog});
+    const thread=conversations.createConversation(agents.listAgents()[0].id,"Catalog");
+    const ask=async()=>{
+      const {runId}=conversations.startPromptRun(thread.id,"Read the ledger");
+      await waitForEvent(journal,runId,"run_finished");
+      return conversations.getRunTrace(runId).run.sessionId;
+    };
+    const first=await ask();
+    expect(await ask()).toBe(first);
+    catalog="tools-v2";
+    const second=await ask();
+    expect(second).not.toBe(first);
+    expect(await ask()).toBe(second);
+    expect(db.listMessages(thread.id).filter(m=>m.role==="user")).toHaveLength(4);
+  });
+
   it("freezes the system prefix by conversation epoch and sends authorized memory changes only to the provider", async () => {
     const workspacePath = await mkdtemp(join(import.meta.dirname, ".entra-rules-"));
     cleanups.push(() => rm(workspacePath, { recursive: true, force: true }));

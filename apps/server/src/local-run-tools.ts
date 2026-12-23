@@ -8,6 +8,7 @@ import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
 import type { LocalRunMcpContext } from "./local-mcp.js";
 import { registerConnectorTools } from "./connector-tools.js";
 import type { ConnectorService } from "./connectors.js";
@@ -38,6 +39,13 @@ export const runSchemas = {
   wake_parent: executionInputs.wake_parent,
   list_tasks: z.object({ limit, offset: position.default(0), status: TaskStatusSchema.optional() }).strict(),
 };
+// Bump the revision for incompatible descriptions or tools registered outside
+// these schemas. Runtime credentials and transient connection state stay out.
+export const localCatalogVersion = createHash("sha256").update(JSON.stringify({
+  revision: 2,
+  inputs: Object.entries({...runSchemas,...executionInputs}).map(([name,schema])=>
+    [name,zodToJsonSchema(schema)]),
+})).digest("hex");
 export const taskExample = 'Example: {"title":"Review","description":"Check boundaries","newWorkspace":"QA"}. No channelSummary.';
 export const wakeExample = 'Only for blockers requiring parent action. This ends the turn. Example: {"reason":"needs_decision","message":"Which signing identity should I use?"}';
 export const conditionalInputs = {

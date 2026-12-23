@@ -93,6 +93,7 @@ export interface ExecutionCoordinatorOptions {
   channels?: ChannelService;
   summarizeThread?: ThreadSummarizer;
   checkNativeAction?: (run: TaskRun) => void;
+  toolCatalogVersion?: () => string;
   mountMcp?: (context: RunMcpContext) => RunMcpBinding;
   permissionMode?: (id: string) => SessionConfig["permissionMode"];
   runtimeConnectorsAsk?: (providerId: string) => boolean;
@@ -1410,7 +1411,9 @@ export class ExecutionCoordinator {
         userInput: content,
       };
       const desired = composePromptPrefix(composeInput);
-      const rules = composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
+      const catalog=this.options.toolCatalogVersion?.();
+      const ruleHash=composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
+      const rules=catalog ? ruleHash+":"+catalog : ruleHash;
       const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
       const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
       const activeIds = new Set(stable.map(item=>item.id));
@@ -1421,7 +1424,8 @@ export class ExecutionCoordinator {
       const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
       const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
       execution.profileDelivery={ids:profileIds,hash:desired.prefixHash};
-      const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
+      const compatibleCatalog = !catalog || (snapshot && String(snapshot.rules_hash).endsWith(":"+catalog));
+      const samePrefix = !!compatibleCatalog && sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
       const epoch = conversation.compactionEpoch
         + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
       const canResume = resumable && samePrefix && (!saved.worktreePath || execution.previousSessionId === saved.id);
@@ -1529,7 +1533,8 @@ export class ExecutionCoordinator {
         }
       }
       const resumed = handle !== undefined;
-      const fork = initialBranch && localNative && provider.forkSession
+      const fork = initialBranch && localNative && provider.forkSession &&
+        (!catalog || this.database.sqlite.prepare("SELECT 1 FROM prompt_snapshots WHERE conversation=? AND rules_hash=?").get(thread.parentThreadId!,rules))
         ? this.branchForkPoint(thread, execution, agent, accessKey, prefixHash) : undefined;
       let forked = false;
       if (!handle && fork && provider.forkSession && this.isActive(execution) && !execution.cancellation) {
