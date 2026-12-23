@@ -2945,3 +2945,42 @@ test("offers only isolated memory models and allows clearing the creation choice
   await page.getByRole("option",{name:"关闭",exact:true}).click();
   await expect(choice).toContainText("关闭");
 });
+
+test("system alerts report delivery separately from reads and open the originating conversation @fresh-daemon", async ({page,request})=>{
+  const create=async(name:string)=>(await (await request.post("/api/agents",{data:{name,providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN"}})).json()).conversation.id;
+  const main=await create("当前会话");
+  const other=await create("需要关注的助手");
+  const outcomes:string[]=[];
+  await page.addInitScript(()=>{
+    localStorage.setItem("entra.notificationMode","standard");
+    localStorage.setItem("entra.quietNight","1");
+    Object.defineProperty(window,"Notification",{value:class {
+      static permission="granted";
+      onclick?:()=>void;
+      constructor(title:string,options:NotificationOptions){
+        document.documentElement.dataset.alert=JSON.stringify([title,options.body]);
+        window.addEventListener("open-fixture-alert",()=>this.onclick?.(),{once:true});
+      }
+      close(){document.documentElement.dataset.closed="yes"}
+    }});
+  });
+  await page.route("**/api/conversations?replies=1**",async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),notifications:{
+      [other]:{seq:100,messageId:"fixture-private",intent:"attention",version:1,read:false},
+    }}});
+  });
+  await page.route("**/notifications/delivery",route=>{
+    const data=route.request().postDataJSON();
+    expect(data).toMatchObject({start:1320,end:480,mode:"standard",messageId:"fixture-private"});
+    outcomes.push(data.result??"claimed");
+    return route.fulfill({json:{decision:data.result??"deliver"}});
+  });
+  await page.goto("/#chat/"+main);
+  await expect.poll(()=>outcomes).toEqual(["claimed","shown"]);
+  await expect(page.locator("html")).toHaveAttribute("data-alert",JSON.stringify(["ENTRA","有新的助手消息"]));
+  await page.evaluate(()=>window.dispatchEvent(new Event("open-fixture-alert")));
+  await expect(page.locator("html")).toHaveAttribute("data-closed","yes");
+  await expect(detailsButton(page)).toHaveAccessibleName(/需要关注的助手/);
+  await page.unrouteAll({behavior:"wait"});
+});
