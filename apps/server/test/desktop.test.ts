@@ -2860,7 +2860,7 @@ function botEnvelope({targetAgentId, priority=true, ...body}: {
   return {target:{type:"agent",id:targetAgentId},priority,...body};
 }
 
-it("resident native idle compaction respects opt-in and restores the exact thread",async()=>{
+it.each(["plain","memory"])("resident native idle compaction %s respects opt-in and restores the exact thread",async mode=>{
   const root=await mkdtemp(join(tmpdir(),"entra-idle-native-"));
   const fixture=await nativeRunnerFixture(root,{supportsForks:true});
   const {IdleJobScheduler}=await import("../src/idle-jobs.js");
@@ -2870,7 +2870,10 @@ it("resident native idle compaction respects opt-in and restores the exact threa
   });
   const wire=vi.spyOn(StdioRpc.prototype,"request");
   let enabled=false;
-  const app=createEntraServer({...fixture.options,dreamIntervalMs:50,allowIdleCompaction:()=>enabled});
+  const proposeChanges=vi.fn(async()=>[]);
+  const runtime={providerId:"codex-app-server",modelName:"codex-fast"};
+  const app=createEntraServer({...fixture.options,dreamIntervalMs:50,allowIdleCompaction:()=>enabled,
+    memoryAdapters:new Map([[runtime.providerId,()=>({proposeChanges})]])});
   const api=async(path:string,payload?:object)=>{
     const response=await app.inject({url:"/api/"+path,method:payload?"POST":"GET",payload,headers:{authorization:"Bearer "+app.authToken}});
     expect(response.statusCode,response.body).toBeLessThan(300);
@@ -2882,7 +2885,7 @@ it("resident native idle compaction respects opt-in and restores the exact threa
     await mkdir(profile,{recursive:true});
     await writeFile(join(profile,"auth.json"),'{"fixture":true}',{mode:0o600});
     await app.ready();
-    const {conversation}=await api("agents",{providerId:"codex-app-server",modelName:"codex-fast",name:"Idle fixture",greetingLanguage:"en"});
+    const {conversation}=await api("agents",{providerId:"codex-app-server",modelName:"codex-fast",name:"Idle fixture",greetingLanguage:"en",memoryRuntime:mode==="memory"?runtime:null});
     const ask=async(content:string)=>{
       const {runId}=await api("conversations/"+conversation.id+"/prompt",{content});
       return vi.waitFor(async()=>{
@@ -2893,6 +2896,7 @@ it("resident native idle compaction respects opt-in and restores the exact threa
     };
     const content="Fixture metered reply: "+JSON.stringify({inputTokens:150000,cachedInputTokens:120000,outputTokens:50,modelContextWindow:200000,reply:"Keep release-315.txt."});
     const first=await ask(content);
+    if(mode==="memory")await vi.waitFor(()=>expect(proposeChanges).toHaveBeenCalled(),{timeout:4000});
     expect(clock).not.toHaveBeenCalled();
     enabled=true;
     const second=await ask(content);
@@ -2903,6 +2907,7 @@ it("resident native idle compaction respects opt-in and restores the exact threa
       enabled=false;
       const third=await ask("Fixture reply: Check release-315.txt again.");
       expect(third.sessionId).toBe(first.sessionId);
+      if(mode==="plain")expect(proposeChanges).not.toHaveBeenCalled();
       expect(wire.mock.calls.filter(([method])=>method==="thread/compact/start")).toHaveLength(1);
       expect(db.listMessages(conversation.id).some(m=>m.content.includes("release-315.txt"))).toBe(true);
     }finally{db.close()}

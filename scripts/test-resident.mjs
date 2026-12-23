@@ -67,3 +67,34 @@ if (
   rows.some((r) => r.status === "fail")
 )
   process.exitCode = 1;
+
+// Keep the CLI fixture and paired daemons separate from simulated cost rows.
+if (!values.fault && !values.scenario) {
+  const scenarios = {
+    peer: "lets a running Bot find and delegate",
+    handoff: "delivers workspace reports together during active output",
+    "idle-plain": "resident native idle compaction plain",
+    "idle-memory": "resident native idle compaction memory",
+    memory: "lists only verified adapters",
+    isolation: "confines native memory jobs",
+  };
+  const file = dir + "/integration.json";
+  rmSync(file, { force: true });
+  const result = spawnSync(process.execPath, [
+    "node_modules/vitest/vitest.mjs", "run", "--maxWorkers=1", "--reporter=json",
+    ...["desktop", "background-waits", "memory-runtime", "isolated-codex"]
+      .map(name => "apps/server/test/" + name + ".test.ts"),
+    "-t", Object.values(scenarios).join("|"),
+  ], {encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
+  const tests = JSON.parse(result.stdout).testResults.flatMap(r => r.assertionResults);
+  const report = Object.entries(scenarios).map(([scenario, name]) => {
+    const matches = tests.filter(t => t.title.startsWith(name));
+    const skipped = scenario === "isolation" && process.platform !== "darwin";
+    const status = skipped ? "skipped" :
+      matches.length === (scenario === "handoff" ? 3 : 1) && matches.every(t => t.status === "passed") ? "passed" : "failed";
+    return {scenario, status, mode: "fixture", skipReason: skipped ? "macOS sandbox required" : null};
+  });
+  writeFileSync(file, JSON.stringify(report, null, 2) + "\n");
+  console.table(report);
+  if (result.status !== 0 || report.some(r => r.status === "failed")) process.exitCode = 1;
+}
