@@ -585,10 +585,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       if (providerId === "codex-app-server") {
         const steering = vi.spyOn(CodexAppServerDriver.prototype, "steer").mockResolvedValue(undefined);
         try {
-          const correction = { taskId: work.taskId, message: "Combine before publishing" };
+          const correction = { requestId:randomUUID(),deliveryMode:"immediate",taskId: work.taskId, message: "Combine before publishing" };
           const receipt = await callTool(followUp, "update_task", correction);
           expect(receipt).toMatchObject({ delivery: "steered", runId: worker[0] });
           expect(await callTool(followUp, "update_task", correction)).toEqual(receipt);
+          expect(await callTool(followUp,"message_workspace",{...correction,threadId:work.threadId}))
+            .toMatchObject({taskId:receipt.executionId,trackedTaskId:work.taskId});
+          expect(await callTool(followUp,"message_workspace",{...correction,threadId:foreignSide.id})).toMatchObject({isError:true});
+          expect(await callTool(followUp,"update_task",{...correction,message:"changed"})).toMatchObject({isError:true});
           expect(steering).toHaveBeenCalledTimes(1);
           expect(steering.mock.calls[0][1].text).toContain(correction.message);
           expect(await state(receipt.executionId)).toBe("COMPLETED");
@@ -603,7 +607,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
           expect(await state(lost.executionId)).toBe("FAILED");
         } finally { steering.mockRestore(); }
       }
-      const note = { threadId: work.threadId, message: "Check only the desktop packages" };
+      const note = { threadId: work.threadId, taskId:work.taskId,deliveryMode:"normal",message: "Check only the desktop packages" };
       const sendNote = async () => {
         if (providerId === "codex-app-server") return callTool(followUp, "message_workspace", note);
         const result = await callTool(followUp, "update_task", { taskId: work.taskId, message: note.message });
@@ -618,6 +622,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const cancelled = await callTool(followUp, "message_workspace", { threadId: work.threadId, message: "Check the mobile package" });
       await api("POST", `/api/tasks/${cancelled.taskId}/cancel`);
       expect(await state(cancelled.taskId)).toBe("CANCELLED");
+      expect(cancelled.trackedTaskId).toBeUndefined();
       const updated = (await history(main.id)).findLast(({ assistantInteraction, content }) => assistantInteraction?.workspaceActivity === "updated" && content.includes(note.message))!;
       expect((await history(main.id)).find(m => m.content.includes("Check the mobile package") &&
         m.assistantInteraction?.kind === "sent")?.assistantInteraction?.workspaceDelivery).toBe("recorded");
@@ -634,7 +639,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await thread(work.threadId)).toMatchObject({ archivedAt: null });
         const activities = (await history(main.id)).filter(({ assistantInteraction }) => assistantInteraction?.kind === "reply");
         expect(activities).toHaveLength(providerId === "codex-app-server" ? 3 : 2);
-        expect(activities.every(({ assistantInteraction }) => assistantInteraction?.workspaceActivity === "progress")).toBe(true);
+        expect(activities.filter(m=>m.assistantInteraction?.workspaceActivity==="cancelled")).toHaveLength(1);
+        expect(activities.filter(m=>m.assistantInteraction?.workspaceActivity==="progress")).toHaveLength(activities.length-1);
       });
       await vi.waitFor(() => expect([...inputs.values()].filter(i => i.text.includes("Work remains queued"))).toHaveLength(1));
       await waitForIdle(main.id);
@@ -673,7 +679,8 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const summary = summaryInputs()[0][1].text;
       expect(summary).not.toContain("COMPLETED · Verify the release artifacts");
       expect(summary).toContain("FAILED · Check only the desktop packages");
-      expect(summary).toContain("CANCELLED · Check the mobile package");
+      // A standalone workspace message must not change this task's result.
+      expect(summary).not.toContain("Check the mobile package");
       await waitForIdle(main.id);
       const detailPath = `/api/tasks/${work.taskId}`;
       const promptPath = `/api/conversations/${work.threadId}/prompt`;
@@ -2609,6 +2616,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     const note = {target:{type:"agent",id:agents[0].id},artifactIds:[fileId],message:"Package information only".padEnd(7998,"中")+"😀",priority:false,requestId:randomUUID()};
     expect(await tool("send_to_agent",note)).toMatchObject({accepted:true,status:"delivered"});
     expect(await tool("send_to_agent",note)).toMatchObject({status:"duplicate"});
+    expect(await tool("send_to_agent",{...note,priority:undefined,deliveryMode:"note"})).toMatchObject({status:"duplicate"});
+    await expect(tool("send_to_agent",{...note,deliveryMode:"immediate"})).rejects.toThrow();
     expect((await api(linux,"conversations")).conversations.find((c:{id:string})=>c.id===destination.conversation.id).activeRunId).toBeNull();
     const sourcePlan = await tool("start_task", { title: "Package review", description: "Prepare the review" });
     const args = { targetAgentId: agents[0].id, message: "Perform the Linux regression", sourceTaskId: sourcePlan.taskId };

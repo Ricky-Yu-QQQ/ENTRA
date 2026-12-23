@@ -408,12 +408,18 @@ export function createRunToolServer(
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
     if (!worker) mcp.registerTool("send_to_agent",{
-      description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. For time-sensitive corrections set priority=true and urgency=immediate. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for urgent corrections. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
+        priority:z.boolean().optional(),deliveryMode:z.enum(["note","normal","immediate"]).optional(),
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
         recipients:z.array(id).min(1).max(8).optional(),
       }).strict(),
-    },input=>reply(async()=>{
+    },raw=>reply(async()=>{
+      if (raw.deliveryMode && raw.urgency && raw.deliveryMode!==raw.urgency)
+        throw new ServiceError(400,"Conflicting delivery modes");
+      const urgency=raw.deliveryMode??raw.urgency;
+      if (raw.priority===undefined && !urgency) throw new ServiceError(400,"Specify deliveryMode or priority");
+      const input={...raw,urgency,priority:raw.priority??(urgency!=="note")};
       if (!input.replyTo && !worker) receiptGate.check();
       if (input.urgency && (input.priority !== (input.urgency !== "note") || input.target.type !== "agent" || input.replyTo))
         throw new ServiceError(400,"Urgency must match priority and requires a direct Bot request");
@@ -457,10 +463,15 @@ export function createRunToolServer(
       return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
+    const deliveryFields={requestId:z.string().uuid().optional(),deliveryMode:z.enum(["normal","immediate"]).optional(),urgency:z.enum(["normal","immediate"]).optional()};
+    function deliveryMode(input:{urgency?:"normal"|"immediate",deliveryMode?:"normal"|"immediate"}){
+      if(input.urgency && input.deliveryMode && input.deliveryMode!==input.urgency) throw new ServiceError(400,"Conflicting delivery modes");
+      return input.deliveryMode??input.urgency;
+    }
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
-      inputSchema: z.object({ taskId: id, urgency:z.enum(["normal","immediate"]).optional(), message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
-    }, ({ taskId, message, artifactIds, urgency }) => action(() => updateTask(taskId, message, artifactIds, urgency)));
+      inputSchema: z.object({ taskId: id, ...deliveryFields, message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
+    }, input => action(() => updateTask(input.taskId,input.message,input.artifactIds,deliveryMode(input),input.requestId)));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -478,9 +489,16 @@ export function createRunToolServer(
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
-      inputSchema: z.object({ threadId: id, urgency:z.enum(["normal","immediate"]).optional(), message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
+      inputSchema: z.object({ threadId: id, ...deliveryFields, message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, ({ threadId, message, taskId, artifactIds, urgency }) => action(() => messageWorkspace(threadId, message, taskId,artifactIds, urgency)));
+    }, input => action(async () => {
+      const {threadId,message,taskId,artifactIds,requestId}=input;
+      const mode=deliveryMode(input);
+      if(!taskId)return messageWorkspace(threadId,message,artifactIds,mode,requestId);
+      if(!updateTask)throw new ServiceError(403,"Task updates unavailable");
+      const result=await updateTask(taskId,message,artifactIds,mode,requestId,threadId);
+      return {...result,taskId:result.executionId,trackedTaskId:taskId};
+    }));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {

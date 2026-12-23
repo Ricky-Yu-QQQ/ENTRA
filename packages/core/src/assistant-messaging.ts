@@ -65,10 +65,10 @@ export interface AssistantMessageTools {
   search(query: string, limit: number): { agents: Pick<Agent, "id" | "name" | "role">[] };
   send(input: SendAssistantMessage): AssistantMessageReceipt;
   startTask?(input: TaskStart): { taskId: string; threadId?: string };
-  updateTask?(taskId: string, message: string, artifactIds?:string[], urgency?:"normal"|"immediate"): Promise<{ taskId: string; threadId?: string; executionId?: string; delivery?: string; runId?: string }>;
+  updateTask?(taskId: string, message: string, artifactIds?:string[], urgency?:"normal"|"immediate",requestId?:string,threadId?:string): Promise<{ taskId: string; threadId?: string; executionId?: string; delivery?: string; runId?: string }>;
   listWorkspaces?(): { threadId: string; title: string; archived: boolean }[];
   createWorkspace?(title: string, autoArchive?: boolean): { threadId: string; title: string };
-  messageWorkspace?(threadId: string, message: string, taskId?: string, artifactIds?:string[], urgency?:"normal"|"immediate"): { taskId: string; threadId: string; trackedTaskId?: string };
+  messageWorkspace?(threadId: string, message: string, artifactIds?:string[], urgency?:"normal"|"immediate",requestId?:string): { taskId: string; threadId: string; trackedTaskId?: string };
   reopenWorkspace?(threadId: string): ConversationThread;
   archiveWorkspace?(threadId: string): ConversationThread;
   wakeParent?(message: string, reason: "needs_decision" | "blocked" | "contact_agent"): { handedOff: true };
@@ -302,6 +302,9 @@ export class AssistantMessaging {
     private readonly respondToReply?: (reply: Message) => void,
   ) {
     this.chain = new DispatchChain(database.sqlite);
+    database.sqlite.exec(`CREATE TABLE IF NOT EXISTS workspace_update_keys(
+      origin TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, draft INTEGER NOT NULL,
+      PRIMARY KEY(origin,request))`);
     this.artifacts = new RunArtifacts(files);
   }
 
@@ -385,6 +388,14 @@ export class AssistantMessaging {
         throw new ServiceError(404,"Attachment unavailable");
       return unique.map(id=>this.artifacts.read(id).artifact);
     };
+    const updateKey = (origin:string,request:string,task:string|null,thread:string|null,message:string,files:string[],mode="normal",draft=false) => {
+      const digest=createHash("sha256").update(JSON.stringify([task,thread,message,files,mode])).digest("hex");
+      const sql=this.database.sqlite;
+      const prior=sql.prepare("SELECT digest,draft FROM workspace_update_keys WHERE origin=? AND request=?").get(origin,request);
+      if(prior && prior.digest!==digest) throw new ServiceError(409,"Update requestId was already used with different content");
+      if(!prior)sql.prepare("INSERT INTO workspace_update_keys VALUES(?,?,?,?)").run(origin,request,digest,Number(draft));
+      return { key:createHash("sha256").update(JSON.stringify(["workspace-update",origin,request])).digest("hex"),draft:!!prior?.draft };
+    };
     const requested = (taskId: string) => {
       const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
       if (!task || task.agentId !== run.agentId || task.source !== "task" || this.database.isInternalTask(task.id) ||
@@ -459,10 +470,13 @@ export class AssistantMessaging {
           return this.queueOwnTask(run, sender, origin, target, task.description, keyFor("dispatch", taskId), tasks,
             { assigned, append, artifacts });
         })),
-        updateTask: async (taskId: string, message: string, ids?:string[], urgency?:"normal"|"immediate") => this.journal.commit(append => {
+        updateTask: async (taskId: string, message: string, ids?:string[], urgency?:"normal"|"immediate", requestId?:string, threadId?:string) => this.journal.commit(append => {
           const artifacts=selectFiles(ids);
           const { sender, origin } = this.requireOrigin(run);
           const task = requested(taskId);
+          if(threadId && task.conversationId!==threadId) throw new ServiceError(404,"The task was not found in this workspace.");
+          const stable=requestId ? updateKey(origin.id,requestId,taskId,null,message,artifacts.map(a=>a.id),urgency,task.status==="CREATED") : undefined;
+          if(stable?.draft) return () => ({taskId});
           if (task.status === "CREATED") {
             if(artifacts.length) throw new ServiceError(400,"Attach files when dispatching the draft");
             if (task.description !== message) {
@@ -475,7 +489,7 @@ export class AssistantMessaging {
           const activeTask = active ? this.database.getTaskRun(active)?.taskId : undefined;
           const running = activeTask && (activeTask === taskId ||
             this.database.findAssistantMessage({ taskId: activeTask })?.targetTaskId === taskId) ? active : undefined;
-          const dedupeKey = createHash("sha256").update(JSON.stringify(["update", running ?? run.id, taskId, message,...(urgency==="immediate"?["immediate"]:[]),...artifacts.map(a=>a.id)])).digest("hex");
+          const dedupeKey = stable?.key ?? createHash("sha256").update(JSON.stringify(["update", running ?? run.id, taskId, message,...(urgency==="immediate"?["immediate"]:[]),...artifacts.map(a=>a.id)])).digest("hex");
           const receipt = (executionId: string) => {
             const runId = this.database.findAssistantMessage({ taskId: executionId })?.steeredRunId;
             const saved = this.database.getTask(executionId);
@@ -490,7 +504,7 @@ export class AssistantMessaging {
           if (!task.conversationId) throw new ServiceError(409, "Dispatch this task first.");
           const target = this.requireWorkspace(origin, task.conversationId);
           const work = this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked: task, append, artifacts, urgency });
-          if (artifacts.length || !running || !steer) return () => receipt(work.taskId);
+          if (urgency==="normal" || artifacts.length || !running || !steer) return () => receipt(work.taskId);
           const record = this.database.findAssistantMessage({ taskId: work.taskId })!;
           // Keep the transaction synchronous. The tool waits for the provider after commit.
           const done = new Promise<void>(resolve => {
@@ -521,26 +535,16 @@ export class AssistantMessaging {
             : conversations.createSideThread(origin.id, title, undefined, { id: threadId, workspaceOrigin: autoArchive ? "bot" : "user" }).conversation;
           return { threadId, title: target.title };
         }),
-        messageWorkspace: (threadId: string, message: string, taskId?: string, ids?:string[], urgency?:"normal"|"immediate") => this.journal.commit((append) => {
+        messageWorkspace: (threadId: string, message: string, ids?:string[], urgency?:"normal"|"immediate",requestId?:string) => this.journal.commit((append) => {
           const artifacts=selectFiles(ids);
           const { sender, origin } = this.requireOrigin(run);
-          const dedupeKey = createHash("sha256").update(JSON.stringify([run.id, threadId, message, "workspace-message",...(urgency==="immediate"?["immediate"]:[]),
-            ...(taskId ? [taskId] : []),...artifacts.map(a=>a.id)])).digest("hex");
-          const existing = this.taskForDelivery(dedupeKey);
-          if (existing) return { taskId: existing.id, threadId,
-            trackedTaskId: this.database.findAssistantMessage({ taskId: existing.id })?.targetTaskId ?? undefined };
           const target = this.requireWorkspace(origin, threadId);
-          const active = !taskId && this.isMainChat(sender.id, origin.id) && this.database.hasUserPrompt(run)
-            ? this.database.singleActiveWorkspaceTask(origin.id, target.id) : undefined;
-          const tracked = taskId ? requested(taskId) : active ? tasks.taskSummary(active) : undefined;
-          if (taskId) {
-            const link = this.database.findAssistantMessage({ taskId });
-            if (!tracked || tracked.source !== "task" || tracked.conversationId !== threadId || tracked.agentId !== sender.id ||
-                link?.targetTaskId || this.database.isInternalTask(taskId)) {
-              throw new ServiceError(404, "The task was not found in this workspace.");
-            }
-          }
-          return this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked, append, artifacts, urgency });
+          const files=artifacts.map(a=>a.id);
+          const dedupeKey = requestId ? updateKey(origin.id,requestId,null,threadId,message,files,urgency).key :
+            keyFor(threadId,message,"workspace-message",...(urgency==="immediate"?["immediate"]:[]),...files);
+          const existing = this.taskForDelivery(dedupeKey);
+          if (existing) return { taskId: existing.id, threadId };
+          return this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { append, artifacts, urgency });
         }),
         reopenWorkspace: (threadId: string) => {
           const { origin } = this.requireOrigin(run);
