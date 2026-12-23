@@ -1,3 +1,4 @@
+import { DispatchChain } from "./dispatch-chain.js";
 import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
@@ -46,6 +47,7 @@ const retryable = new Set<Task["status"]>(["FAILED", "CANCELLED", "WAITING_EXTER
 const terminal = new Set<Task["status"]>(["COMPLETED", "FAILED", "CANCELLED"]);
 
 export class TaskEngine {
+  private readonly chain: DispatchChain;
   private readonly executions = new Map<string, AbortController>();
   private readonly renewals = new Map<string, ReturnType<typeof setInterval>>();
   private recoveryTimer?: ReturnType<typeof setInterval>;
@@ -61,7 +63,7 @@ export class TaskEngine {
     })),
     private readonly assistantMessaging?: AssistantMessaging,
     private readonly channels?: ChannelService,
-  ) {}
+  ) { this.chain = new DispatchChain(database.sqlite); }
 
   createTask(
     { autoStart, ...input }: CreateTaskInput,
@@ -461,7 +463,7 @@ export class TaskEngine {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
     const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
-      .sort((left, right) => Number(!!queuedPrompt(right)) - Number(!!queuedPrompt(left)) || left.createdAt.localeCompare(right.createdAt));
+      .sort((left, right) => Number(!!queuedPrompt(right)) - Number(!!queuedPrompt(left)) || this.chain.priority(right.id) - this.chain.priority(left.id) || left.createdAt.localeCompare(right.createdAt));
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
         this.startIfReady(task.id);
@@ -556,6 +558,11 @@ export class TaskEngine {
       }
       if (task.attemptCount >= task.maxAttempts) {
         this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
+        return;
+      }
+      if (!queuedPrompt(task) && !this.chain.claim(task.id)) {
+        const reason = "Automatic dispatch limit reached. Awaiting user intervention.";
+        if (task.errorMessage !== reason) this.saveTask(append,{...task,errorMessage:reason,updatedAt:new Date().toISOString()});
         return;
       }
       this.claim(append, task);

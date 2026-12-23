@@ -1,3 +1,4 @@
+import { DispatchChain } from "./dispatch-chain.js";
 import { type ReviewSelection, acceptLocalReport, preparePeerReport, stageLocalReview } from "./local-review.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -9,7 +10,7 @@ import {
   type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
-import type { ConversationService } from "./conversation-service.js";
+import { queuedPrompt, type ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent, workspaceInputMessageId } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunArtifacts } from "./run-workspace.js";
@@ -25,6 +26,7 @@ export function delivery(status: DeliveryStatus) {
 }
 
 export interface SendAssistantMessage {
+  urgency?: "note"|"normal"|"immediate";
   manual?: boolean;
   requestId?: string;
   targetAgentId: string;
@@ -117,6 +119,7 @@ function workspaceResultId(taskId: string, attempt?: number | null): string {
 }
 
 export class AssistantMessaging {
+  private readonly chain: DispatchChain;
   private readonly artifacts: RunArtifacts;
   private readonly routing = new Set<string>();
 
@@ -298,6 +301,7 @@ export class AssistantMessaging {
     private readonly files: LocalFileStore,
     private readonly respondToReply?: (reply: Message) => void,
   ) {
+    this.chain = new DispatchChain(database.sqlite);
     this.artifacts = new RunArtifacts(files);
   }
 
@@ -806,7 +810,7 @@ export class AssistantMessaging {
 
   private send(
     run: TaskRun, historyAfterSeq: number, { targetAgentId, message, priority, artifactIds = [], route,
-      taskId, expectsReply, sourceTaskId, requestId, manual }: SendAssistantMessage,
+      taskId, expectsReply, sourceTaskId, requestId, manual, urgency }: SendAssistantMessage,
     conversations: Pick<ConversationService, "createConversation">, tasks: Pick<TaskEngine, "createTask" | "drainQueued">,
     steer?: SteerTask,
   ): AssistantMessageReceipt {
@@ -819,13 +823,13 @@ export class AssistantMessaging {
       if (known) {
         const source=this.database.getTaskRun(known.senderRunId);
         if (source?.conversationId!==origin.id || source.agentId!==sender.id || known.recipientAgentId!==targetAgentId ||
-            known.body!==message || (!!manual!==this.manual(known.id) && this.external?.agentId!==targetAgentId) || known.route!==route || !!known.taskId!==priority ||
+            (known.taskId && this.chain.priority(known.taskId)!==Number(urgency==="immediate")) || known.body!==message || (!!manual!==this.manual(known.id) && this.external?.agentId!==targetAgentId) || known.route!==route || !!known.taskId!==priority ||
             known.expectsReply!==(expectsReply??priority) || JSON.stringify(known.artifactIds)!==JSON.stringify(selected) ||
             (known.targetTaskId??undefined)!==taskId) throw new ServiceError(409,"Conflicting Bot request ID");
         return {...this.receipt(known),duplicate:true};
       }
       const dedupeKey = createHash("sha256").update(JSON.stringify(
-        [requestId ? [origin.id,requestId] : run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(manual ? ["manual"] : []), ...(sourceTaskId ? [sourceTaskId] : [])],
+        [requestId ? [origin.id,requestId] : run.id, targetAgentId, message, priority, selected, route, taskId, expectsReply, ...(urgency==="immediate" ? ["immediate"] : []), ...(manual ? ["manual"] : []), ...(sourceTaskId ? [sourceTaskId] : [])],
       )).digest("hex");
       const previous = this.database.findAssistantMessage({ dedupeKey });
       if (previous) return route === "task" ? this.receipt(previous) : { ...this.receipt(previous), duplicate: true };
@@ -867,6 +871,7 @@ export class AssistantMessaging {
       }, message, now, { artifacts, createdConversation: target });
       if (external && !priority) external.enqueue(record);
       if (target && task) {
+        if (!external) this.chain.link(task.id,run.taskId,urgency==="immediate" ? "immediate" : "normal");
         this.publishMessage(append, target, {
           requestId: record.id, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
           peerMessageId: interactionMessageId(origin.id, record.id, "sent"),
@@ -897,12 +902,16 @@ export class AssistantMessaging {
     tasks: Pick<TaskEngine, "drainQueued">, thread: Conversation, task: Task, record: AssistantMessageRecord, steer?: SteerTask, done?: () => void,
   ): void {
     this.database.afterCommit(() => {
-      const steers = steer && record.targetTaskId && !record.artifactIds.length;
+      const active = thread.activeRunId && this.database.getTaskRun(thread.activeRunId);
+      const urgentTarget = active && this.chain.priority(task.id) && !this.database.hasUserPrompt(active) &&
+        !this.database.queuedTurns({conversationId:thread.id}).some(item => queuedPrompt(item)) ? active.taskId : undefined;
+      const recipientTask = record.targetTaskId ?? urgentTarget;
+      const steers = steer && recipientTask && !record.artifactIds.length;
       if (steers) this.routing.add(task.id);
       setImmediate(() => {
         const forward = async () => {
-          if (!steer || !steers || !record.targetTaskId) return;
-          const workspace = record.route === "task";
+          if (!steer || !steers || !recipientTask) return;
+          const workspace = record.route === "task" || !!urgentTarget;
           if (workspace) {
             const queued = this.database.getTask(task.id);
             if (queued?.status !== "QUEUED") return;
@@ -910,7 +919,7 @@ export class AssistantMessaging {
           }
           let runId: string | undefined;
           try {
-            runId = await steer(record.targetTaskId, record.id, record.body);
+            runId = await steer(recipientTask, record.id, record.body);
           } catch (error) {
             if (!workspace) throw error;
             if (!(error instanceof SteerUnavailableError)) {

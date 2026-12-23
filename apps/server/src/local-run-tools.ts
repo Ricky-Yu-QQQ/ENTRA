@@ -408,13 +408,15 @@ export function createRunToolServer(
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
     if (!worker) mcp.registerTool("send_to_agent",{
-      description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      description:"Send authorized content to one Bot or a joined channel. A note (priority=false) does not wake the Bot. For time-sensitive corrections set priority=true and urgency=immediate. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
         recipients:z.array(id).min(1).max(8).optional(),
       }).strict(),
     },input=>reply(async()=>{
       if (!input.replyTo && !worker) receiptGate.check();
+      if (input.urgency && (input.priority !== (input.urgency !== "note") || input.target.type !== "agent" || input.replyTo))
+        throw new ServiceError(400,"Urgency must match priority and requires a direct Bot request");
       if(input.recipients) {
         const current = database.getChannelDelivery(run.taskId);
         if (!context.channelTools || !current || input.target.type !== "channel" || current.channelId !== input.target.id ||
@@ -433,7 +435,7 @@ export function createRunToolServer(
           ()=>context.publishChannel!(input.target.id,input.message));
       }
       const message:SendAssistantMessage = {
-        targetAgentId:input.target.id, message:input.message, priority:input.priority,
+        targetAgentId:input.target.id, message:input.message, priority:input.priority, urgency:input.urgency,
         route:"message",artifactIds:input.artifactIds,requestId:input.requestId,
         expectsReply:input.priority,manual:true,
       };

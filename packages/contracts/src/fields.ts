@@ -91,6 +91,7 @@ export const executionInputs = {
       target: z.object({ type: z.enum(["agent", "channel"]), id }).strict(),
       message: fieldSchema("agentMessage"),
       priority: z.boolean(),
+      urgency: z.enum(["note","normal","immediate"]).optional(),
       artifactIds: z.array(z.string().uuid()).max(4).optional(),
       replyTo: z.string().uuid().optional(),
       requestId: z.string().uuid().optional(),
