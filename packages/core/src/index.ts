@@ -9,3 +9,4 @@ export { RunArtifacts } from "./run-workspace.js";
 export * from "./service-error.js";
 export * from "./tailscale-service.js";
 export * from "./task-engine.js";
+export * from "./execution-ledger.js";

@@ -1,3 +1,4 @@
+import {taskLedger} from "@entra/core";
 import { privateWork } from "./private-work.js";
 import { firstReceipt } from "./first-receipt.js";
 import { sendArtifact } from "./execution-files.js";
@@ -1443,7 +1444,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const task = tasks.taskSummary(id);
       const work = tasks.taskExecutions(id);
       const messages = assistantMessaging.taskMessages(task);
-      return { task, input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
+      return { task, usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),

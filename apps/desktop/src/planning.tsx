@@ -130,6 +130,9 @@ type TaskUpdate = TaskMessage & {
   kind?: "supplement" | "change" | "progress"; description: string; status?: TaskStatus; createdAt: string;
 };
 type TaskDetails = {
+  usage?: { inputTokens: number; outputTokens: number; cacheRate: number | null; partial: boolean;
+    coveredInput: number; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
+      input: number | null; output: number | null; cachedInput: number | null}[] };
   task: Task; input?: TaskMessage; dispatch?: TaskMessage; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
   progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: (TaskResult & { status?: TaskStatus })[];
 };
@@ -275,6 +278,19 @@ export function AgentTasks(p: AgentSectionProps) {
                   <div class="detail-meta">
                     <State id={task().status} reviewPending={task().reviewPending} />
                   </div>
+                  <Show when={current()?.usage}>{usage => (
+                    <Show when={usage().runs.length}>
+                      <details class="detail-meta">
+                        <summary>{t("本机用量", "Local usage")} · {usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().outputTokens.toLocaleString()} {t("输出", "out")}
+                          {usage().partial ? t("（部分数据）", " (partial)") : ""}</summary>
+                        <p>{t("缓存命中率", "Cache hit rate")} {usage().cacheRate == null ? "—" : (usage().cacheRate! * 100).toFixed(1) + "%"} · {t("覆盖输入", "Covered input")} {usage().coveredInput.toLocaleString()}</p>
+                        <For each={usage().runs}>{run => <p>
+                          {new Date(run.startedAt).toLocaleString()} · {run.providerId} · {run.role} #{run.attempt}
+                          <br />{t("输入 / 缓存 / 输出", "Input / cached / output")} {run.input ?? "—"} / {run.cachedInput ?? "—"} / {run.output ?? "—"}
+                        </p>}</For>
+                      </details>
+                    </Show>
+                  )}</Show>
                   <Show when={task().errorMessage}>
                     <p class="error">{task().errorMessage}</p>
                   </Show>
