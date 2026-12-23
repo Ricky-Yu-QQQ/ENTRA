@@ -1094,6 +1094,7 @@ export class AssistantMessaging {
         .all(run.taskId, conversation.id, historyAfterSeq);
       if (results.length) {
         const deliveredReplyIds = new Set<string>();
+        let inlineBytes=8192;
         const reports = results.flatMap(row => {
           const item = this.workspaceNoticeForTask(String(row.message_id), true);
           if (!item || item.conversationId !== conversation.id) return [];
@@ -1115,6 +1116,14 @@ export class AssistantMessaging {
               result.fullAnswerBytes = Buffer.byteLength(result.body);
               delete result.body;
             }
+          }
+          if (review && typeof result.body==="string" && result.messageId) {
+            const bytes=Buffer.byteLength(result.body);
+            if (bytes>Math.min(4096,inlineBytes)) {
+              result.fullAnswerBytes=bytes;
+              result.read="task_result(taskId, revision, messageId, offset=0)";
+              delete result.body;
+            } else inlineBytes-=bytes;
           }
           return [{ taskId: review ? review.task_id : link.taskId, revision: review ? review.revision : undefined, title: link.taskTitle, threadId: link.peerConversationId,
             messageId: link.peerMessageId, status: link.workspaceActivity, ...result }];

@@ -735,6 +735,25 @@ if (agyUsage) {
           return call("send_to_user", { kind:"final", content, reviews }).then(() => complete(""))
             .catch(() => complete("核验失败"));
         };
+        if (results.includes("Parallel check Alpha") && codexMcp?.http_headers?.["x-entra-execution"] !== "2") {
+          void (async()=>{
+            const rows=JSON.parse(results);
+            for(const label of ["Alpha","Beta"]){
+              const row=rows.find(r=>r.request==="Parallel check "+label);
+              if(!row?.messageId || row.body || row.fullAnswerBytes<32000) throw Error("expected a bounded handoff");
+              let offset=0, text="";
+              do {
+                const page=await call("task_result",{taskId:row.taskId,revision:row.revision,messageId:row.messageId,offset});
+                if(page.page.offset!==offset || !page.result) throw Error("missing evidence");
+                text+=page.result;
+                offset=page.page.nextOffset;
+              }while(offset!==null);
+              if(text.length!==32000 || !text.endsWith(label+" evidence END\n"))throw Error("lost final evidence");
+            }
+            await acceptResults("两个工作台的结果均已核对。", ["Verify inventory","Resume inventory","Parallel check Alpha","Parallel check Beta"]);
+          })().catch(()=>complete("回报不完整。"));
+          break;
+        }
         if (results.includes("Verify inventory") && !results.includes("Alpha evidence END")) {
           void acceptResults("Inventory verified.", ["Verify inventory", "Resume inventory"]);
           break;

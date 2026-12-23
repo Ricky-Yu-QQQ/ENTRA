@@ -216,10 +216,11 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(links[1]).toBeTruthy();
         expect(links[1]).toBe(links[2]);
       });
-      const combined = reports().find(report => report.includes("Alpha evidence END"))!;
+      const combined = reports().find(report => report.includes("Parallel check Alpha"))!;
       if (mode === "wait_for all") expect(combined).toContain("Combine parallel evidence");
       for (const { taskId } of parallel) expect(combined).toContain(taskId);
-      for (const label of ["Alpha", "Beta"]) expect(combined.split(label + " evidence END")).toHaveLength(2);
+      expect(Buffer.byteLength(combined)).toBeLessThan(32000);
+      expect(combined).not.toContain("evidence END");
       const results = JSON.parse(combined.split("<workspace_results>\n")[1].split("\n</workspace_results>")[0]);
       for (const label of ["Alpha","Beta"]) {
         const item = results.find((row: {title:string}) => row.title === label);
@@ -228,8 +229,8 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         const original = (await api("GET", "/api/conversations/" + item.threadId + "/messages")).messages.find((row: {id:string}) => row.id===item.messageId);
         expect(original?.content.length).toBe(32000);
         expect(original.content).toBe(expected);
-        expect(item?.body?.length).toBe(32000);
-        expect(item.body).toBe(expected);
+        expect(item.body).toBeUndefined();
+        expect(item.fullAnswerBytes).toBe(Buffer.byteLength(expected));
         expect(item.request).toBe("Parallel check " + label);
         expect(item.messageId).toBeTruthy();
       }
