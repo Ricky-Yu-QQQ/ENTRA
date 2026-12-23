@@ -480,6 +480,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     return context;
   };
 
+  const startupAt = performance.now();
   const lifecycle = new AbortController();
   const signal = options.startupSignal ? AbortSignal.any([lifecycle.signal, options.startupSignal]) : lifecycle.signal;
   app.addHook("onReady", async () => {
@@ -715,22 +716,27 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   });
   app.addHook("onListen", async () => {
+    if (signal.aborted) return;
     if (!localDebug) workspaceHosts.listening();
+    app.log.info({phase:"listening",elapsedMs:Math.round(performance.now()-startupAt)}, "Daemon listening");
   });
   let stopping: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   function stopIngress() {
     lifecycle.abort();
     return stopping ??= (async () => {
-      mail?.stop();
-      await workspaceHosts?.stop();
-      await workspaceDelegations?.stop();
+      const failures: unknown[] = [];
+      for (const close of [() => mail?.stop(), () => workspaceHosts?.stop(), () => workspaceDelegations?.stop()]) {
+        try { await close(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw failures[0];
     })();
   }
   function closeResources() {
     return closing ??= shutdown();
   }
-  app.addHook("preClose", async () => stopIngress());
+  // onClose observes the same promise and reports the original failure after releasing the lock.
+  app.addHook("preClose", async () => stopIngress().catch(() => undefined));
   app.addHook("onClose", async () => closeResources());
   async function shutdown() {
     // Do not leave the lock or database open if one subsystem fails to stop.

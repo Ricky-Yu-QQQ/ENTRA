@@ -119,3 +119,25 @@ it("releases the lock without waiting for a hung probe and ignores its late resu
     await retry.close();
   }
 });
+
+it("continues cleanup when one ingress service fails during shutdown", async () => {
+  const dataDir = directory();
+  const app = createEntraServer({ dataDir, simulatedProviders: true });
+  const { WorkspaceDelegations } = await import(
+    "../src/workspace-delegations.js"
+  );
+  const stop = vi.spyOn(WorkspaceDelegations.prototype, "stop");
+  await app.ready();
+  const original = PeerMail.prototype.stop;
+  vi.spyOn(PeerMail.prototype, "stop").mockImplementationOnce(function (
+    this: PeerMail,
+  ) {
+    original.call(this);
+    throw new Error("ingress shutdown failed");
+  });
+  await expect(app.close()).rejects.toThrow("ingress shutdown failed");
+  expect(stop).toHaveBeenCalledOnce();
+  const retry = createEntraServer({ dataDir, simulatedProviders: true });
+  await retry.ready();
+  await retry.close();
+});

@@ -69,7 +69,7 @@ async function main(): Promise<void> {
       });
     }
   } catch (error) {
-    await app.close();
+    await app.close().catch(cause => app.log.error({err:cause},"Cleanup after listen failure"));
     throw error;
   }
 }
