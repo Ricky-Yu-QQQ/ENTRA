@@ -1499,6 +1499,16 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
     });
 
+    routes.get("/api/memory-runtimes", async () => {
+      const models = [];
+      for (const providerId of options.memoryAdapters?.keys() ?? []) {
+        if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
+        for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
+          models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
+        }
+      }
+      return {models};
+    });
     routes.patch("/api/agents/:id/memory-runtime", async request => {
       const { id } = parseBody(idParams,request.params);
       const {runtime} = parseBody(z.object({runtime:ConversationRuntimeSchema.nullable()}).strict(),request.body);

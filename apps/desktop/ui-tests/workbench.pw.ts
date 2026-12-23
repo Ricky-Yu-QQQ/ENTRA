@@ -2927,3 +2927,17 @@ test("keeps orchestrator variant and effort legible in the chat header", async (
   await button.press("Enter");
   await expect(page.getByRole("dialog", { name: "切换运行时" })).toBeVisible();
 });
+
+test("offers only isolated memory models and allows clearing the creation choice", {tag:"@fresh-daemon"}, async({page})=>{
+  await page.route("**/api/memory-runtimes",route=>route.fulfill({json:{models:[{providerId:"fixture",modelName:"private-small",reasoningEfforts:["low"]}]}}));
+  await page.goto("/#chat");
+  await chooseCreate(page,"新建助手");
+  const choice=form(page).getByRole("combobox",{name:"记忆整理模型"});
+  await expect(choice).toContainText("关闭");
+  await choice.click();
+  await page.getByRole("option",{name:/private-small.*low/}).click();
+  await expect(choice).toContainText("private-small");
+  await choice.click();
+  await page.getByRole("option",{name:"关闭",exact:true}).click();
+  await expect(choice).toContainText("关闭");
+});

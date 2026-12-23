@@ -1,3 +1,4 @@
+import { MemoryRuntimePicker } from "./memory-runtime-picker";
 import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Agent, ArtifactRef, ProviderProfile } from "@entra/contracts";
@@ -233,6 +234,12 @@ function AgentSummary(p: {
                 </button>
               </dd>
             </div>
+          </Show>
+          <Show when={p.agent.providerId !== "external-dot-mcp" && !p.w.hostFor(p.agent.id)}>
+            <MemoryRuntimePicker value={p.agent.memoryRuntime} report={p.w.report} change={async runtime=>{
+              await api("agents/"+encodeURIComponent(p.agent.id)+"/memory-runtime","PATCH",{runtime});
+              await p.w.refresh();
+            }}/>
           </Show>
           <Show when={p.agent.role && p.agent.role !== "Assistant"}>
             <div><dt>{t("角色", "Role")}</dt><dd>{p.agent.role}</dd></div>
