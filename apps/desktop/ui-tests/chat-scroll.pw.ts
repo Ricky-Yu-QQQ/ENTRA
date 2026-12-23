@@ -278,8 +278,14 @@ test("previews GitHub write targets and separates connector decisions from runti
   // Use a real reading gesture. Automatic scrollIntoView is undone by bottom-following in WebKit.
   const summary = deletion.locator("summary");
   const transcript = page.locator(".transcript");
-  const viewport = (await transcript.boundingBox())!;
-  const target = (await summary.boundingBox())!;
+  // The transcript can briefly remount after the first approval snapshot.
+  const measure = async (locator: typeof transcript) => {
+    let box: Awaited<ReturnType<typeof locator.boundingBox>>;
+    await expect.poll(async () => (box = await locator.boundingBox())).not.toBeNull();
+    return box!;
+  };
+  const viewport = await measure(transcript);
+  const target = await measure(summary);
   if (target.y < viewport.y + 72 || target.y + target.height > viewport.y + viewport.height) {
     await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
     await page.mouse.wheel(0, target.y - viewport.y - viewport.height / 2);
