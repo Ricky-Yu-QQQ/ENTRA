@@ -1677,22 +1677,16 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
       case "oauth2.googleapis.com/token": return Response.json({ access_token: "gmail-fixture-token", refresh_token: "gmail-fixture-refresh",
         expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send" });
       case "gmail.googleapis.com/gmail/v1/users/me/profile": return Response.json({ emailAddress: "gmail@example.test" });
-      case "login.microsoftonline.com/common/oauth2/v2.0/devicecode": return Response.json({ device_code: "device-fixture-secret",
-        user_code: "TEST-CODE", verification_uri: "https://microsoft.com/devicelogin", expires_in: 60, interval: 1 });
-      case "login.microsoftonline.com/common/oauth2/v2.0/token": return Response.json({ access_token: "outlook-fixture-token",
-        refresh_token: "outlook-fixture-refresh", expires_in: 12, scope: "User.Read Mail.Read Mail.Send" });
-      case "graph.microsoft.com/v1.0/me": return Response.json({ id: "outlook-user", mail: "outlook@example.test", userPrincipalName: "outlook@example.test" });
       case "api.github.com/repos/team/approved/issues": return init?.method === "POST"
         ? Response.json({ number: 2, title: "New fixture issue" })
         : Response.json([{ number: 1, title: "Fixture issue" }]);
       case "gmail.googleapis.com/gmail/v1/users/me/messages": return Response.json({ messages: [{ id: "mail1", threadId: "thread1" }] });
       case "gmail.googleapis.com/gmail/v1/users/me/messages/send": return Response.json({ id: "sent1" });
-      case "graph.microsoft.com/v1.0/me/messages": return Response.json({ value: [{ id: "outlook1", subject: "Fixture mail" }] });
       default: throw new Error("Unexpected fixture connector request " + path);
     }
   };
   const options = { ...fixture.options, connectors: { gmailClientId: "gmail-fixture-client", gmailClientSecret: "gmail-fixture-secret",
-    outlookClientId: "outlook-fixture-client", fetch: fetchConnector } };
+    fetch: fetchConnector } };
   let app = createEntraServer(options);
   async function api(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, payload?: object, status = 200) {
     const response = await app.inject({ method, url: "/api/" + path, payload, headers: { authorization: "Bearer " + app.authToken } });

@@ -11,8 +11,8 @@ import type { LocalRunMcpContext } from "./local-mcp.js";
 // Reads check the Bot grant at invocation. Writes additionally check the operation policy in write().
 export const connectorHandledTools = [
   "connector_accounts", "github_read_issues", "github_read_pull_requests", "github_repository", "github_gh",
-  "gmail_search", "gmail_read", "outlook_search", "outlook_read",
-  "github_write_issue", ...githubWriteNames, "gmail_send", "outlook_send",
+  "gmail_search", "gmail_read",
+  "github_write_issue", ...githubWriteNames, "gmail_send",
 ];
 const connectionId = z.string().uuid();
 const readLimit = z.number().int().min(1).max(10).default(5);
@@ -127,7 +127,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
   }
 
   mcp.registerTool("connector_accounts", {
-    description: "List the ENTRA-managed GitHub, Gmail, and Outlook accounts available to this Bot. Use their connection IDs and GitHub repository grants.",
+    description: "List the ENTRA-managed GitHub and Gmail accounts available to this Bot. Use their connection IDs and GitHub repository grants.",
     inputSchema: z.object({}).strict(), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => reply(() => service.forBot(agentId).map(({ account, grant }) => ({
     connectionId: account.id, service: account.kind, account: account.label,
@@ -186,10 +186,9 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       }));
     }
   }
-  for (const kind of ["gmail", "outlook"] as const) {
+  for (const kind of ["gmail"] as const) {
     if (!has(kind)) continue;
-    const gmail = kind === "gmail";
-    const label = gmail ? "Gmail" : "Outlook";
+    const label = "Gmail";
     const searchTool = kind + "_search";
     const readTool = kind + "_read";
     const sendTool = kind + "_send";
@@ -200,13 +199,10 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     }, ({ connectionId: id, query, limit }, { signal }) => {
       const call: Call = { id, kind, tool: searchTool, signal };
       return reply(() => track(call, async () => {
-        if (gmail) {
+        {
           const items = gmailSearch.parse(await read(call, "/users/me/messages?" + new URLSearchParams({ q: query, maxResults: String(limit) })));
           return { messages: items.messages.slice(0, limit) };
         }
-        const params = new URLSearchParams({ $top: String(limit), $select: "id,subject,from,receivedDateTime,bodyPreview" });
-        if (query) params.set("$search", '"' + query.replace(/["\\]/gu, " ") + '"');
-        return { messages: outlookSearch.parse(await read(call, "/me/messages?" + params)).value.slice(0, limit) };
       }));
     });
     mcp.registerTool(readTool, {
@@ -215,9 +211,7 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       annotations: readOnly,
     }, ({ connectionId: id, messageId }, { signal }) => {
       const call: Call = { id, kind, tool: readTool, signal };
-      return reply(() => track(call, async () => gmail
-        ? readGmail(await read(call, "/users/me/messages/" + encode(messageId) + "?format=full"))
-        : outlookMessage.parse(await read(call, "/me/messages/" + encode(messageId) + "?$select=id,subject,from,receivedDateTime,bodyPreview,body"))));
+      return reply(() => track(call, async () => readGmail(await read(call, "/users/me/messages/" + encode(messageId) + "?format=full"))));
     });
     if (!has(kind, true)) continue;
     mcp.registerTool(sendTool, {
@@ -227,16 +221,13 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     }, ({ connectionId: id, to, subject, body }, { signal }) => reply(() => {
       const exact = to.join(", ") + "\n" + subject + "\n\n" + body;
       const call: Call = { id, kind, tool: sendTool, signal };
-      if (gmail) {
+      {
         const subjectHeader = mimeSubject(subject);
         const text = Buffer.from(body).toString("base64").match(/.{1,76}/gu)?.join("\r\n");
         const raw = Buffer.from(["To: " + to.join(",\r\n "), "Subject: " + subjectHeader, "MIME-Version: 1.0",
           'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", text].join("\r\n")).toString("base64url");
         return write(call, { summary: "Send Gmail message", exact, path: "/users/me/messages/send", body: { raw } });
       }
-      const message = { subject, body: { contentType: "Text", content: body },
-        toRecipients: to.map((address) => ({ emailAddress: { address } })) };
-      return write(call, { summary: "Send Outlook message", exact, path: "/me/sendMail", body: { message } });
     }));
   }
 }
@@ -263,12 +254,6 @@ const githubItem = z.object({
   merged: z.boolean().optional(), draft: z.boolean().optional(), mergeable: z.boolean().nullish(),
 });
 const gmailSearch = z.object({ messages: z.array(z.object({ id: z.string(), threadId: z.string() })).default([]) });
-const outlookMessage = z.object({
-  id: z.string(), subject: excerpt.nullish(), receivedDateTime: z.string().optional(),
-  from: z.object({ emailAddress: z.object({ name: z.string().optional(), address: z.string().optional() }) }).nullish(),
-  bodyPreview: excerpt.optional(), body: z.object({ content: excerpt }).optional(),
-});
-const outlookSearch = z.object({ value: z.array(outlookMessage) });
 const mimePart = z.object({
   mimeType: z.string().optional(), body: z.object({ data: z.string().optional() }).optional(), parts: z.array(z.unknown()).optional(),
 });
