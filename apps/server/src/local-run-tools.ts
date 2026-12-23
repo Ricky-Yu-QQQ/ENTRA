@@ -471,13 +471,14 @@ export function createRunToolServer(
       return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
+    const deliveryHint=" Set deliveryMode to normal to queue or immediate to prioritize (default for targeted updates when possible). Use a new UUID requestId per request and reuse it on retry.";
     const deliveryFields={requestId:z.string().uuid().optional(),deliveryMode:z.enum(["normal","immediate"]).optional(),urgency:z.enum(["normal","immediate"]).optional()};
     function deliveryMode(input:{urgency?:"normal"|"immediate",deliveryMode?:"normal"|"immediate"}){
       if(input.urgency && input.deliveryMode && input.deliveryMode!==input.urgency) throw new ServiceError(400,"Conflicting delivery modes");
       return input.deliveryMode??input.urgency;
     }
     if (updateTask) mcp.registerTool("update_task", {
-      description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links.",
+      description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links." + deliveryHint,
       inputSchema: z.object({ taskId: id, ...deliveryFields, message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
     }, input => action(() => updateTask(input.taskId,input.message,input.artifactIds,deliveryMode(input),input.requestId)));
 
@@ -496,7 +497,7 @@ export function createRunToolServer(
 
     const messageWorkspace = assistantTools.messageWorkspace;
     if (messageWorkspace) mcp.registerTool("message_workspace", {
-      description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending.",
+      description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending." + deliveryHint,
       inputSchema: z.object({ threadId: id, ...deliveryFields, message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
     }, input => action(async () => {

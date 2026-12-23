@@ -47,7 +47,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(response.statusCode, response.body).toBe(status);
       return response.json();
     }
-    async function callTool(runId: string, name: string, args: object, schemas = false) {
+    async function callTool(runId: string, name: string, args: object, schemas = false, checkDelivery = false) {
       const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
       const server = mounts.mock.results[index]?.value?.server;
       if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
@@ -57,6 +57,12 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
+      if (checkDelivery) {
+        for (const name of ["update_task","message_workspace"]) {
+          const tool=result.tools.find((item:{name:string})=>item.name===name);
+          expect(tool?.description).toMatch(/deliveryMode.*normal.*immediate.*requestId.*retr/i);
+        }
+      }
       if (schemas) return Object.fromEntries(result.tools.map((t: { name: string; inputSchema: object }) => [t.name, t.inputSchema]));
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
       return result.isError ? result : JSON.parse(result.content[0].text);
@@ -95,7 +101,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect.soft(await tool("wait_for",{condition:"timer",timeout:10})).toMatchObject({isError:true});
       expect.soft(await tool("remember",{title:"inventory",content:"user preference"})).toMatchObject({isError:true});
       if (mode === "automatic") {
-        const tools = await callTool(origin, "", {}, true);
+        const tools = await callTool(origin, "", {}, true, true);
         expect(Object.keys(tools.start_task.properties).sort()).toEqual(
           ["artifactIds", "dependsOn", "description", "key", "newWorkspace", "outcomeId", "sourceTaskId", "taskId", "threadId", "title"]);
         expect(tools.start_task.additionalProperties).toBe(false);
