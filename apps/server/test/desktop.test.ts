@@ -531,6 +531,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
 
       const followUp = await send(main.id, "Send a note and archive when ready");
       expect(await callTool(followUp, "send_to_user", { kind: "ack", content: "I will pass along your note." })).toHaveProperty("messageId");
+      const progress = {requestId:randomUUID(),kind:"progress",content:"Check signature",notificationIntent:"attention"};
+      const alertReceipt = await callTool(followUp,"send_to_user",progress);
+      expect(alertReceipt).toHaveProperty("messageId");
+      expect(await callTool(followUp,"send_to_user",progress)).toEqual(alertReceipt);
+      const notifications = "/api/conversations/"+main.id+"/notifications";
+      expect((await api("GET",notifications)).items).toContainEqual(expect.objectContaining({messageId:alertReceipt.messageId,intent:"attention",version:1}));
+      for (let i=0;i<2;i++) expect(await api("POST",notifications+"/read",{messageId:alertReceipt.messageId})).toMatchObject({version:2});
+      expect((await api("GET",notifications)).items.some((item:{messageId:string})=>item.messageId===alertReceipt.messageId)).toBe(false);
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
       if (providerId === "codex-app-server") {

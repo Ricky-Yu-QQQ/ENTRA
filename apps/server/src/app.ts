@@ -1333,6 +1333,31 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return agents.runnerLogin(id);
       },
     });
+    routes.get("/api/conversations/:id/notifications", request => {
+      const { id } = z.object({id:z.string().min(1)}).parse(request.params);
+      if (privacy.hidden(id)) throw new ServiceError(404,"Conversation unavailable");
+      const items = database!.sqlite.prepare(`SELECT n.message_id AS messageId,n.intent,n.version,m.seq
+        FROM message_notifications n JOIN messages m ON m.id=n.message_id
+        WHERE m.conversation_id=? AND n.read_at IS NULL ORDER BY m.seq DESC LIMIT 100`).all(id);
+      return {items};
+    });
+    routes.post("/api/conversations/:id/notifications/read", request => {
+      const { id } = z.object({id:z.string().min(1)}).parse(request.params);
+      const { messageId } = z.object({messageId:z.string().min(1).max(256)}).strict().parse(request.body);
+      if (privacy.hidden(id) || database!.getMessage(messageId)?.conversationId !== id)
+        throw new ServiceError(404,"Message unavailable");
+      return journal.commit(append => {
+        const db = database!.sqlite;
+        const now = new Date().toISOString();
+        const changed = db.prepare(`UPDATE message_notifications SET read_at=?,version=version+1
+          WHERE message_id=? AND read_at IS NULL`).run(now,messageId);
+        const item = db.prepare("SELECT version,read_at AS readAt FROM message_notifications WHERE message_id=?").get(messageId);
+        if (!item) throw new ServiceError(404,"Notification unavailable");
+        if (changed.changes) append({id:randomUUID(),type:"workspace_updated",conversationId:id,
+          payload:{ notification:{messageId,...item} },createdAt:now});
+        return item;
+      });
+    });
     routes.get("/api/conversations/:id/usage", request => {
       const { id } = parseBody(idParams, request.params);
       if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");

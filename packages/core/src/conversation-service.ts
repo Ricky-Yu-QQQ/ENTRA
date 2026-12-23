@@ -66,7 +66,7 @@ export interface RunMcpContext {
   recordSkillRead?(skill: Skill): void;
   assistantTools?: AssistantMessageTools;
   channelTools?: ChannelToolset;
-  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm", reviews?:ReviewSelection[]): {messageId:string};
+  publishUser?(content:string, kind:"ack"|"progress"|"final", to?:"dm", reviews?:ReviewSelection[], intent?:"progress"|"attention"|"result"): {messageId:string};
   publishChannel?(id:string,content:string): {messageId:string};
   fromAssistant?: boolean;
   readThreadHistory?: (threadId: string) => number;
@@ -503,6 +503,9 @@ export class ExecutionCoordinator {
       };
     }
     database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS message_notifications(
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
       CREATE TABLE IF NOT EXISTS cognition_prompt_baselines (
         conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
         epoch INTEGER NOT NULL,
@@ -1373,7 +1376,7 @@ export class ExecutionCoordinator {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
-          publishUser: (content,kind,to,reviews)=>this.publishUser(execution,content,kind,to,reviews),
+          publishUser: (content,kind,to,reviews,intent)=>this.publishUser(execution,content,kind,to,reviews,intent),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
           fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
           ...(!workspaceInbox?.request && (!execution.assistantRequest ||
@@ -1567,7 +1570,7 @@ export class ExecutionCoordinator {
     }
   }
 
-  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm", reviews?: ReviewSelection[]) {
+  private publishUser(execution: Execution, content: string, kind: "ack"|"progress"|"final", to?: "dm", reviews?: ReviewSelection[], intent?: "progress"|"attention"|"result") {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
     if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
@@ -1607,6 +1610,10 @@ export class ExecutionCoordinator {
     const message = this.journal.commit(append=>{
       const message=this.database.upsertMessage({id:streamed?.messageId ?? randomUUID(),conversationId:target.id,runId:to?null:run.id,
         role:"assistant",content,createdAt:streamed?.position.createdAt ?? now,replyToMessageId:notice?.id});
+      if (kind !== "ack" && (intent || kind === "final")) {
+        this.database.sqlite.prepare("INSERT OR IGNORE INTO message_notifications(message_id,intent) VALUES(?,?)")
+          .run(message.id,intent ?? "result");
+      }
       if (notice) this.options.assistantMessaging!.recordReport(notice.id,message,append,execution.inboxReplyIds,reviews);
       append({id:randomUUID(),type:"message_added",conversationId:target.id,createdAt:now,payload:{message}});
       return message;
