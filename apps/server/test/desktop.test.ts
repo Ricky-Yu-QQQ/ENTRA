@@ -689,7 +689,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         results: original.results,
       });
       const nextPrompt = {
-        content: "Continue with the second check", runId: randomUUID(), allowFollowUp: true, replyToMessageId: userMessage.id,
+        content: "Continue with the second check", runId: randomUUID(), allowFollowUp: true, followUpMode:"queue", replyToMessageId: userMessage.id,
       };
       const nextCheck = await api("POST", promptPath, nextPrompt, 202);
       expect(nextCheck).toMatchObject({ delivery: "queued" });

@@ -779,6 +779,10 @@ export class ExecutionCoordinator {
         throw new ServiceError(409, "This message request ID has already been used");
       }
       if (queued && queuedTask && !priorMessage) return queueReceipt(queuedTask);
+      // A queued prompt may already be running by the time its HTTP receipt is retried.
+      // A separate run with the reservation as its task is not a native steer.
+      if (queuedTask && priorMessage?.runId && this.database.getTaskRun(priorMessage.runId)?.taskId===requestId)
+        return queueReceipt(queuedTask);
       if (priorRun) return { runId: priorRun.id, taskId: priorRun.taskId, conversationId };
       const run = this.database.getTaskRun(priorMessage?.runId ?? "");
       if (!run || priorMessage?.role !== "user") throw new ServiceError(409, "This message request ID has already been used");

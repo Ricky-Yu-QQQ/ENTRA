@@ -274,8 +274,9 @@ it.each(["main","side"])("preempts direct %s work without steer and consumes the
   const trace=()=>api("runs/"+active.runId+"/trace");
   await vi.waitFor(async()=>expect((await trace()).run.status).toBe("WAITING_APPROVAL"),{timeout:4000});
   const input={runId:randomUUID(),content:"Review first",allowFollowUp:true};
-  await api(path+"/prompt",input);
+  const reserved=await api(path+"/prompt",input);
   await vi.waitFor(async()=>expect((await trace()).run.status).toBe("CANCELLED"));
   await vi.waitFor(async()=>expect((await api(path+"/messages")).messages.filter((m:{content:string})=>m.content===input.content)).toHaveLength(1),{timeout:4000});
+  expect(await api(path+"/prompt",input)).toEqual(reserved);
  }finally{await app.close();await rm(dir,{recursive:true,force:true})}
 });
