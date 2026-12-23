@@ -1170,7 +1170,9 @@ it.each([
     const prompt = driver.prompt;
     return vi.spyOn(driver, "prompt").mockImplementation(async function (sessionId, input) {
       inputs.set(input.runId, input.text);
-      const entry = [...hold].find(([text]) => input.text.includes(text));
+      // A role change can restore earlier requests, including already released holds.
+      const current=input.text.split("</conversation_recovery>").at(-1)!;
+      const entry = [...hold].find(([text]) => current.includes(text));
       if (entry) await entry[1].promise;
       await Reflect.apply(prompt, this, [sessionId, input]);
     });
