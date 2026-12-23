@@ -429,6 +429,10 @@ export class ConversationService {
     this.execution.expireTaskRun(runId, leaseOwner, status);
   }
 
+  yieldForImmediate(runId:string) {
+    return this.execution.yieldForImmediate(runId);
+  }
+
   cancelTaskRun(runId: string): Promise<boolean> {
     return this.execution.cancelRun(runId);
   }
@@ -1160,6 +1164,23 @@ export class ExecutionCoordinator {
       throw new ServiceError(409, "No task created. Review the incoming user input before dispatching: " +
         encodePromptData({ id: message?.id, content: message?.content }));
     }
+  }
+
+  // Different senders must never share a steer payload or a pending approval.
+  async yieldForImmediate(runId:string) {
+    const active=this.active.get(runId);
+    if(!active || active.preempted || active.acceptedMainInput || active.channelDelivery ||
+      active.formal?.final || active.cancellation || active.completion) return;
+    const {run}=active;
+    const task=this.database.getTask(run.taskId);
+    const current=this.database.getTaskRun(runId);
+    if(!task || task.attemptCount>=task.maxAttempts || current?.status!=="RUNNING" ||
+      current.traceSteps?.some(step=>step.kind==="tool" || step.kind==="command") ||
+      this.database.hasUserPrompt(run) || this.database.listExternalActions(run.taskId).length ||
+      this.database.queuedTurns({conversationId:run.conversationId}).some(item=>queuedPrompt(item)) ||
+      (!active.assistantRequest && this.options.workspaceInteraction?.(run)?.kind!=="received")) return;
+    active.preempted="preempted_by_immediate";
+    await this.cancelRun(run.id);
   }
 
   async steerTask(taskId: string, requestId: string, message: string, immediate = false): Promise<string | undefined> {
@@ -2022,8 +2043,8 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      if (status==="CANCELLED" && execution.preempted && execution.assistantRequest &&
-          savedTask.source==="chat" && !execution.channelDelivery && !execution.formal?.final &&
+      if (status==="CANCELLED" && execution.preempted &&
+          ((execution.assistantRequest && savedTask.source==="chat") || this.options.workspaceInteraction?.(run)?.kind==="received") && !execution.channelDelivery && !execution.formal?.final &&
           !this.database.listExternalActions(savedTask.id).length) {
         const deferred = this.database.upsertTask({...savedTask,status:"QUEUED",errorMessage:null});
         append(taskUpdatedEvent(deferred,run.id));

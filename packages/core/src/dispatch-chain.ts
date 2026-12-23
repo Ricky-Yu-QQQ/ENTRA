@@ -36,6 +36,12 @@ export class DispatchChain {
         .get(id)?.immediate ?? 0,
     );
   }
+  available(id:string) {
+    const row=this.db.prepare(`SELECT claimed,paused,
+      (SELECT COUNT(*) FROM automatic_dispatches b WHERE b.causal_chain_id=a.causal_chain_id AND b.claimed=1) n
+      FROM automatic_dispatches a WHERE dispatch_id=?`).get(id);
+    return !!row && !row.paused && (!!row.claimed || Number(row.n)<this.limit);
+  }
   claim(id: string) {
     return atomic(this.db, () => {
       const row = this.db

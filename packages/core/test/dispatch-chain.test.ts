@@ -108,3 +108,22 @@ it("keeps parent and wait authorization at the originating input across restart"
   expect(restarted.permits("fresh",["side","main"])).toBe(false);
   db.close();
 });
+
+it("yields to a separate urgent delegation without injecting it into the wrong sender's session", async () => {
+  const {ExecutionCoordinator}=await import("../src/conversation-service.js");
+  for(const reason of ["eligible","approval","user","write","direct","private","last-attempt"]){
+    const execution={run:{id:"run",conversationId:"chat",taskId:"old"},acceptedMainInput:reason==="user",
+      provider:{steer:()=>{throw Error("sender isolation")}},formal:undefined};
+    const cancelled:string[]=[];
+    const coordinator=Object.assign(Object.create(ExecutionCoordinator.prototype),{
+      active:new Map([["run",execution]]),
+      database:{getTaskRun:()=>({status:reason==="approval"?"WAITING_APPROVAL":"RUNNING"}),
+        getTask:()=>({attemptCount:1,maxAttempts:reason==="last-attempt"?1:3}),
+        hasUserPrompt:()=>reason==="direct",queuedTurns:()=>[],listExternalActions:()=>reason==="write"?[{}]:[]},
+      options:{workspaceInteraction:()=>reason==="private"?undefined:{kind:"received"}},
+      cancelRun:async(id:string)=>{cancelled.push(id);return true}
+    });
+    await coordinator.yieldForImmediate("run");
+    expect(cancelled,reason).toEqual(reason==="eligible"?["run"]:[]);
+  }
+});

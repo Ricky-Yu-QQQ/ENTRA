@@ -36,7 +36,7 @@ export interface TaskRunResult {
 
 export type TaskRunner = (context: TaskRunContext) => TaskRunResult | void | Promise<TaskRunResult | void>;
 
-type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun">;
+type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun"> & Partial<Pick<ConversationService,"yieldForImmediate">>;
 
 const leaseDurationMs = 5 * 60_000;
 const leasePollMs = 30_000;
@@ -545,8 +545,20 @@ export class TaskEngine {
       if (!task || task.status !== "QUEUED") return;
       const pendingUser = !!task.conversationId && !queuedPrompt(task) &&
         this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
+      const prerequisite=this.blocked(task);
+      const activeId=task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId;
+      if(activeId && !pendingUser && !prerequisite && this.chain.priority(task.id) && typeof this.executor!=="function"){
+        const active=this.database.getTaskRun(activeId);
+        const executor=this.executor;
+        if(active && !this.chain.priority(active.taskId) && this.chain.available(task.id)){
+          this.database.afterCommit(()=>{
+            if(this.database.getTask(task.id)?.status==="QUEUED")
+              void executor.yieldForImmediate?.(activeId).catch(()=>{ /* Still queued for normal drain on release. */ });
+          });
+        }
+      }
       if (continuationGate({
-        pendingUser, prerequisite: this.blocked(task),
+        pendingUser, prerequisite,
         active: !!(task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task),
       }).decision !== "allow") return;
       const uncertain = this.assistantMessaging?.interruptedSteer(task);
