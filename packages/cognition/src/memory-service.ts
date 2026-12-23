@@ -68,7 +68,10 @@ export class MemoryService {
   forgetNote(context: MemoryAccessContext, ref: NoteRef) {
     return this.database.transaction(() => {
       if (!this.isAutonomous(context, ref.memoryId)) throw new MemoryAccessError("Protected note");
-      this.deleteMemory(context, ref.memoryId, ref.expectedVersion, "agent");
+      const previous = this.requireWritableMemory(context,ref.memoryId,ref.expectedVersion,"agent");
+      // Housekeeping removes the row, not the user's right to reuse its source.
+      this.database.deleteMemory(previous.id,ref.expectedVersion);
+      this.queueMirror(previous);
       return { forgotten: ref.memoryId, quota: this.noteQuota(context) };
     });
   }
@@ -93,8 +96,10 @@ export class MemoryService {
       const before = this.noteQuota(context);
       if (Buffer.byteLength(title + content) > before.maxItemBytes) throw new MemoryAccessError("Item exceeds quota: 2048 bytes");
       if (merge.length && !target) throw new MemoryAccessError("Merge requires a target");
+      const refs = target ? [target,...merge] : [];
+      if (new Set(refs.map(ref=>ref.memoryId)).size !== refs.length) throw new MemoryAccessError("Duplicate merge ID");
       const sources: MemoryCitation[] = [{ transcriptId: conversationId, messageId: message.id, quote: message.content.slice(0, 240) }];
-      for (const ref of target ? [target,...merge] : []) {
+      for (const ref of refs) {
         const note = this.getMemory(context,ref.memoryId);
         if (!note || note.version !== ref.expectedVersion || !this.isAutonomous(context,note.id))
           throw new MemoryAccessError("Changed or protected note");
@@ -102,7 +107,7 @@ export class MemoryService {
       }
       for (const ref of merge) this.forgetNote(context,ref);
       const data = { title,content,sources,editedBy:"agent" as const };
-      const saved = target ? this.updateMemory(context,target.memoryId,target.expectedVersion,data)
+      const saved = target ? this.replaceMemory(context,target.memoryId,target.expectedVersion,data,before.bytes)
         : this.createMemory(context,{...data,scope:"agent.private",ownerId:agent,type:"note"});
       const quota = this.noteQuota(context);
       if (quota.count > Math.max(before.count,quota.maxCount) || quota.bytes > Math.max(before.bytes,quota.maxBytes))
@@ -159,13 +164,13 @@ export class MemoryService {
       .slice(0, filter.limit);
   }
 
-  private enforceCapacity(context: MemoryAccessContext, item: CreateMemoryInput, old?: MemoryItem) {
+  private enforceCapacity(context: MemoryAccessContext, item: CreateMemoryInput, old?: MemoryItem, beforeBytes?:number) {
     if (item.scope !== "agent.private" || item.type !== "note" || !item.editedBy || item.editedBy==="user") return;
     const quota = this.noteQuota({...context,agentId:item.ownerId});
     const bytes = Buffer.byteLength(item.title + item.content);
     const previous = old?.type==="note" ? Buffer.byteLength(old.title+old.content) : 0;
     if (bytes > quota.maxItemBytes || (old?.type !== "note" && quota.count >= quota.maxCount) ||
-        (bytes>previous && quota.bytes+bytes-previous>quota.maxBytes))
+        (quota.bytes+bytes-previous>Math.max(beforeBytes ?? quota.bytes,quota.maxBytes)))
       throw new MemoryAccessError("Memory quota exceeded. Merge or forget lower-value notes first. "+JSON.stringify(quota));
   }
 
@@ -186,6 +191,10 @@ export class MemoryService {
   }
 
   updateMemory(context: MemoryAccessContext, id: string, expectedVersion: number, input: UpdateMemoryInput): MemoryItem {
+    return this.replaceMemory(context,id,expectedVersion,input);
+  }
+
+  private replaceMemory(context:MemoryAccessContext,id:string,expectedVersion:number,input:UpdateMemoryInput,beforeBytes?:number):MemoryItem {
     return this.database.transaction(() => {
       const editedBy = EditedBySchema.parse(input.editedBy ?? "user");
       const previous = this.requireWritableMemory(context, id, expectedVersion, editedBy);
@@ -198,7 +207,7 @@ export class MemoryService {
         confidence: input.confidence ?? previous.confidence,
         sources: input.sources === undefined ? previous.sources : this.citations(id, input.sources, now),
       });
-      this.enforceCapacity(context,next,previous);
+      this.enforceCapacity(context,next,previous,beforeBytes);
       const memory = this.database.updateMemory(id, expectedVersion, {
         editedBy, updatedAt: now, type: next.type, title: next.title, content: next.content,
         confidence: next.confidence, sources: input.sources === undefined ? undefined : next.sources,

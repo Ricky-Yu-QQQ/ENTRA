@@ -818,7 +818,7 @@ it("binds private notes to real sources, charges UTF-8 and protects edited notes
  expect(()=>memories.forgetNote(publicAccess,{memoryId:next.id,expectedVersion:2})).toThrow();
 });
 
-it("applies the item quota to legacy Bot writes and never restores evicted evidence",()=>{
+it("applies the item quota to legacy Bot writes and distinguishes eviction from explicit erasure",()=>{
   const {memories,transcript}=setup();
   transcript("own","global",["User statement"]);
   for(const editedBy of ["agent","dream"] as const)
@@ -826,5 +826,23 @@ it("applies the item quota to legacy Bot writes and never restores evicted evide
   const note={title:"A",content:"User statement",sourceMessageId:"own-0",requestId:"one"};
   const saved=memories.saveNote(publicAccess,"own",0,note);
   memories.forgetNote(publicAccess,{memoryId:saved.id,expectedVersion:1});
-  expect(()=>memories.saveNote(publicAccess,"own",0,{...note,requestId:"two"})).toThrow(/forgotten/i);
+  const again=memories.saveNote(publicAccess,"own",0,{...note,requestId:"two"});
+  memories.deleteMemory(publicAccess,again.id,1);
+  expect(()=>memories.saveNote(publicAccess,"own",0,{...note,requestId:"three"})).toThrow(/forgotten/i);
+});
+
+it("merges over-limit notes by net bytes and keeps both sources eligible",()=>{
+ const {memories,transcript}=setup();
+ transcript("own","global",["A","B"]);
+ const save=(requestId:string,index:number,size:number)=>memories.saveNote(publicAccess,"own",0,
+   {title:"N",content:"a".repeat(size),sourceMessageId:"own-"+index,requestId});
+ const target={memoryId:save("a",0,100).id,expectedVersion:1};
+ const b={memoryId:save("b",1,400).id,expectedVersion:1};
+ const input={target,title:"N",content:"a".repeat(300),sourceMessageId:"own-0",requestId:"merge"};
+ for(const merge of [[target],[b,b]]) expect(()=>memories.saveNote(publicAccess,"own",0,{...input,merge})).toThrow(/duplicate/i);
+ for(let i=0;i<34;i++) memories.createMemory(publicAccess,{...privateMemory("global"),type:"note",title:"N",content:"z".repeat(2000),editedBy:"user"});
+ const merged=memories.saveNote(publicAccess,"own",0,{...input,merge:[b]});
+ expect(merged.quota.bytes).toBeGreaterThan(65536);
+ expect(memories.getMemory(publicAccess,merged.id)?.sources).toHaveLength(2);
+ expect(memories.saveNote(publicAccess,"own",0,{...input,requestId:"reuse",target:{...target,expectedVersion:2},sourceMessageId:"own-1"}).version).toBe(3);
 });
