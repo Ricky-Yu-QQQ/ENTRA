@@ -116,7 +116,15 @@ export class ThreadCompactions {
         console.error("Could not obtain a model summary for this thread", error);
       }
     }
-    const entries = this.fit(proposed ?? this.localSummary(input));
+    // An incremental answer may only describe the new range. Omission alone
+    // cannot supersede an earlier constraint. An explicit citation can.
+    const next = proposed ?? this.localSummary(input);
+    const cited = new Set(next.flatMap(entry => entry.messageIds));
+    const retained = input.previous.filter(entry => entry.category === "constraint" &&
+      !entry.messageIds.some(id => cited.has(id)));
+    const entries = this.fit([...retained, ...next]);
+    // Keep the old boundary if there is no room to represent any new source.
+    if (!entries.some(entry => entry.messageIds.some(id => allowed.some(row => row.id === id)))) return;
     if (!entries.length) return;
     this.database.transaction(() => {
       const baseline = this.database.sqlite.prepare(`

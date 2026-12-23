@@ -1197,3 +1197,29 @@ it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async ()
   await writeFile(process.env.ENTRA_RESIDENT_REPORT!,JSON.stringify(rows,null,2));
   expect(rows.filter(row=>row.status==="fail").map(row=>[row.caseId,row.firstDivergence])).toEqual([]);
 });
+
+it("retains the sourced restriction across ten incremental summaries and drops it after a scope change",async()=>{
+  const {agents,db,journal,conversations}=await setupWithAgents({worktrees:false});
+  const conversation=conversations.createConversation(agents.listAgents()[0].id,"Approval");
+  const run=conversations.startPromptRun(conversation.id,"Await my review before publication.");
+  await waitForEvent(journal,run.runId,"run_finished");
+  await yieldTurn();
+  const scope=String(db.sqlite.prepare("SELECT access_key FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversation.id)!.access_key);
+  const source=db.listMessages(conversation.id)[0];
+  const compactor=new ThreadCompactions(db, async ({previous,messages})=>({
+    entries:[{category:previous.length?"progress":"constraint",text:messages[0].content,messageIds:[messages[0].id]}]
+  }));
+  let through=0;
+  for(let round=0;round<10;round++) {
+    for(let i=0;i<24;i++) db.upsertMessage({id:"approval-"+round+"-"+i,conversationId:conversation.id,role:"assistant",
+      content:"Status "+round+" "+i,createdAt:new Date().toISOString()});
+    compactor.schedule(conversation.id,scope,0,true);
+    await compactor.settle();
+    const saved=compactor.read(conversation.id,scope,0)!;
+    expect(saved.throughSeq).toBeGreaterThan(through);
+    through=saved.throughSeq;
+    expect(saved.entries.filter(entry=>entry.messageIds.includes(source.id))).toEqual([{category:"constraint",text:source.content,messageIds:[source.id]}]);
+  }
+  expect(compactor.read(conversation.id,scope,source.seq)).toBeUndefined();
+  expect(compactor.read(conversation.id,scope+"-revoked",0)).toBeUndefined();
+});
