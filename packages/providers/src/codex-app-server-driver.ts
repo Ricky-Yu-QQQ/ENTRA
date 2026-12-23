@@ -627,8 +627,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       const total = codexUsage(usage.total);
       if (run.compacted && run.counter.previous && total.inputTokens < run.counter.previous.inputTokens) {
         run.counter.reset();
+        run.compacted = false;
       }
-      run.compacted = false;
       const { partial, ...snapshot } = run.counter.snapshot(total, usage.last ? last : undefined);
       run.partial = partial;
       session.state.total = run.counter.previous;

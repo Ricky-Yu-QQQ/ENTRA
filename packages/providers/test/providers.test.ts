@@ -244,6 +244,12 @@ lines.on("line", report(({ id, method, params, result }) => {
           availableDecisions: ["accept", "decline", "cancel", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git"] } }] });
         return;
       }
+      if (text === "late-precompact") {
+        usage(30, 8, 4);
+        update("item/completed",{item:{type:"contextCompaction",id:"compact"}});
+        usage(5, 1, 1);
+        totals = { inputTokens:0,cachedInputTokens:0,outputTokens:0 };
+      }
       if (text === "image") assert.equal(params.input[1].url, "data:image/png;base64,AA==");
       usage(10, 2, 3);
       finish();
@@ -907,6 +913,9 @@ describe("Codex app-server", () => {
     await driver.prompt(session.id, { text: "image", runId: "next", attachments: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
     await stream.next("run_finished", "next");
     expect(stream.metrics("next")).toMatchObject({ contextWindow: 1000, contextUsed: 13, inputTokens: 10, cachedInputTokens: 2, outputTokens: 3 });
+    await driver.prompt(session.id,{text:"late-precompact",runId:"reset"});
+    await stream.next("run_finished","reset");
+    expect(stream.metrics("reset")).toMatchObject({inputTokens:45,outputTokens:8});
     expect(stream.terminals("first")).toHaveLength(1);
   });
 
