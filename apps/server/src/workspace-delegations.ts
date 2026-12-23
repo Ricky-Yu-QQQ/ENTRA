@@ -51,7 +51,15 @@ const peerSample = z.object({
     cacheHitUnavailable:z.boolean().optional(),usagePartial:z.boolean().optional(),
   }).nullable(),
 });
-const answerRef = z.object({hash:z.string().regex(/^[a-f0-9]{64}$/), size:z.number().int().positive().max(4194304)});
+const maxAnswerBytes = 4 * 1024 * 1024;
+function answerPreview(content:string, oversized:boolean) {
+  const suffix=oversized ? "\n[Answer truncated above 4 MiB. Open the original on the source host.]" : "";
+  let end=16000-suffix.length;
+  const last=content.charCodeAt(end-1);
+  if(last>=0xd800 && last<=0xdbff)end--;
+  return content.slice(0,end)+suffix;
+}
+const answerRef = z.object({hash:z.string().regex(/^[a-f0-9]{64}$/), size:z.number().int().positive().max(maxAnswerBytes)});
 const answerChunk = 16384;
 const snapshot = z.object({
   usage:z.array(peerSample).max(128).optional(),
@@ -1119,13 +1127,14 @@ export class WorkspaceDelegations {
     // Polling for delivery must never return that conversation's whole answer.
     const manual = this.incomingForRun({ taskId: task.id, agentId: task.agentId })?.manual;
     const manualReply = manual || !!this.assistants.explicitReply(task.id);
+    const size=!manualReply && content.length>16000 ? Buffer.byteLength(content) : 0;
     return {
       usage:manual?undefined:this.usageSamples(task),
-      answer:!manualReply && status==="COMPLETED" && !verification?.verification && content.length>16000
-        ? {hash:createHash("sha256").update(content).digest("hex"),size:Buffer.byteLength(content)} : undefined,
+      answer:!manualReply && status==="COMPLETED" && !verification?.verification && size>0 && size<=maxAnswerBytes
+        ? {hash:createHash("sha256").update(content).digest("hex"),size} : undefined,
       taskId: task.id, conversationId: task.conversationId, status:verification?.verification==="unknown"?"WAITING_USER":status, attemptCount, maxAttempts, manualReply,
       resultConversationId: conversationId, resultMessageId: manual ? undefined : messageId,
-      errorMessage, content: manualReply ? undefined : verification?.verification==="completed"?String(verification.evidence):content.slice(0, 16000) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
+      errorMessage, content: manualReply ? undefined : verification?.verification==="completed"?String(verification.evidence):answerPreview(content,size>maxAnswerBytes) || undefined, artifacts: !manualReply && status === "COMPLETED" ? artifacts.slice(0, 16) : [],
       approvals: run && !manual ? this.database.listApprovals(run.id).filter(({ status }) => status === "pending").slice(0, 32)
         .map((item) => WorkspaceApprovalSchema.parse(item)) : [],
     };

@@ -141,6 +141,18 @@ it("retrieves long delegated answers intact and refuses mixed revisions or revok
   manual=true;
   await expect(fetchAnswer()).rejects.toThrow();
   manual=false;
+  content="🌱".repeat(1048576);
+  expect(link.state(task)).toMatchObject({answer:{size:4194304}});
+  content="远".repeat(15999)+"🌱"+content;
+  const oversized=link.state(task) as {answer?:unknown;content:string};
+  expect(oversized.answer).toBeUndefined();
+  expect(oversized.content.length).toBeLessThanOrEqual(16000);
+  expect(oversized.content).toContain("truncated");
+  expect(oversized.content).not.toContain("\ud83c");
+  manual=true;
+  expect(link.state(task)).toMatchObject({answer:undefined,content:undefined});
+  manual=false;
+  content=answer;
   paired=false;
   await expect(fetchAnswer()).rejects.toThrow("Pairing revoked");
 });
