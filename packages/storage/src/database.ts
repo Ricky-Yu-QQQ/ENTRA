@@ -159,6 +159,8 @@ export class EntraDatabase {
         else if (version === 40) throw Error("Unsupported ENTRA schema version 40");
       }
       if (this.unified) ensureExecutionRules(this.sqlite);
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='memory_runtime'").get())
+        this.sqlite.exec("ALTER TABLE agents ADD COLUMN memory_runtime TEXT");
       if (version === 41 && this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='peer_in'").get()) {
         this.transaction(() => {
           const legacy = ["peer_tasks","peer_in","peer_out","work_origins","internal_receipts","execution_events","result_attachments"];
@@ -281,7 +283,8 @@ export class EntraDatabase {
     const workspaceRuntime = value.workspaceRuntime ?? this.getAgent(value.id)?.workspaceRuntime ??
       (value.modelName?.trim() ? { providerId: value.providerId, modelName: value.modelName,
         reasoningEffort: value.reasoningEffort ?? null } : null);
-    return this.agents.upsert({ ...value, workspaceRuntime });
+    const memoryRuntime = value.memoryRuntime === undefined ? this.getAgent(value.id)?.memoryRuntime ?? null : value.memoryRuntime;
+    return this.agents.upsert({ ...value, workspaceRuntime, memoryRuntime });
   };
   getAgent = (id: string): Agent | undefined => this.agents.get(id);
   listAgents = (providerId?: string): Agent[] => this.agents.list(

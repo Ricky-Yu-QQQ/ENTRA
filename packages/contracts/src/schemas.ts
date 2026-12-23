@@ -143,6 +143,7 @@ export const AgentSchema = z.object({
   providerId: z.string(),
   modelName: z.string().nullable().optional(),
   workspaceRuntime: ConversationRuntimeSchema.nullish(),
+  memoryRuntime: ConversationRuntimeSchema.nullish(),
   avatarId: AgentAvatarSchema.nullable().optional(),
   avatarDesign: AgentAvatarDesignSchema.nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),

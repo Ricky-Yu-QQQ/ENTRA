@@ -27,6 +27,7 @@ export interface CreateAgentInput {
   providerId: string;
   modelName?: Agent["modelName"];
   workspaceRuntime?: Agent["workspaceRuntime"];
+  memoryRuntime?: Agent["memoryRuntime"];
   avatarId?: Agent["avatarId"];
   avatarDesign?: Agent["avatarDesign"];
   reasoningEffort?: Agent["reasoningEffort"];
@@ -415,7 +416,7 @@ export class AgentService {
     const now = new Date().toISOString();
     return withSkillIds(this.database.upsertAgent({
       id, name, providerId: input.providerId, role: input.role ?? "Assistant", description: "",
-      workspaceRuntime: input.workspaceRuntime,
+      workspaceRuntime: input.workspaceRuntime, memoryRuntime: input.memoryRuntime ?? null,
       modelName: input.modelName ?? null, avatarId: input.avatarId ?? null,
       avatarDesign: input.avatarDesign ?? null, reasoningEffort: input.reasoningEffort ?? null,
       workspacePath, memoryScopes,
@@ -432,6 +433,12 @@ export class AgentService {
         ...agent, ...changes, updatedAt: new Date().toISOString(),
       }), skillIds);
     });
+  }
+
+  setMemoryRuntime(id: string, memoryRuntime: Agent["memoryRuntime"]) {
+    const { skillIds, ...agent } = this.getAgent(id);
+    if (agent.providerId === dotProviderId) throw new ServiceError(409,"Dot manages its own memory");
+    return withSkillIds(this.database.upsertAgent({...agent,memoryRuntime,updatedAt:new Date().toISOString()}),skillIds);
   }
 
   setWorkspaceRuntime(id: string, runtime: NonNullable<Agent["workspaceRuntime"]>): AgentWithSkills {

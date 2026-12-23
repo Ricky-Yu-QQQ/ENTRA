@@ -273,6 +273,10 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     const independent = await workspace("Independent");
     const inherited = await workspace("Inherited");
     expect(agent.workspaceRuntime).toEqual({ ...deep, reasoningEffort: "high" });
+    expect(agent.memoryRuntime).toBeNull();
+    const memoryPath = "agents/"+agent.id+"/memory-runtime";
+    await api("PATCH",memoryPath,409,{runtime:fast});
+    expect((await api("PATCH",memoryPath,200,{runtime:null})).agent.memoryRuntime).toBeNull();
     expect(inherited.runtimeOverride).toEqual(agent.workspaceRuntime);
     await change(inherited.id, null);
     await change(main.id, deep, 409);

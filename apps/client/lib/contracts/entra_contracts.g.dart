@@ -358,6 +358,7 @@ class AgentModel {
   final String providerId;
   final String? modelName;
   final ConversationRuntimeModel? workspaceRuntime;
+  final ConversationRuntimeModel? memoryRuntime;
   final String? avatarId;
   final AgentAvatarDesign? avatarDesign;
   final String? reasoningEffort;
@@ -378,6 +379,7 @@ class AgentModel {
     required this.providerId,
     this.modelName,
     this.workspaceRuntime,
+    this.memoryRuntime,
     this.avatarId,
     this.avatarDesign,
     this.reasoningEffort,
@@ -400,6 +402,7 @@ class AgentModel {
       providerId: (json['providerId'] as String?) ?? '',
       modelName: json['modelName'] as String?,
       workspaceRuntime: json['workspaceRuntime'] is Map ? ConversationRuntimeModel.fromJson(Map<String, dynamic>.from(json['workspaceRuntime'] as Map)) : null,
+      memoryRuntime: json['memoryRuntime'] is Map ? ConversationRuntimeModel.fromJson(Map<String, dynamic>.from(json['memoryRuntime'] as Map)) : null,
       avatarId: json['avatarId'] as String?,
       avatarDesign: json['avatarDesign'] is Map ? AgentAvatarDesign.fromJson(Map<String, dynamic>.from(json['avatarDesign'] as Map)) : null,
       reasoningEffort: json['reasoningEffort'] as String?,
@@ -423,6 +426,7 @@ class AgentModel {
       'providerId': providerId,
       'modelName': modelName,
       'workspaceRuntime': workspaceRuntime?.toJson(),
+      'memoryRuntime': memoryRuntime?.toJson(),
       'avatarId': avatarId,
       'avatarDesign': avatarDesign?.toJson(),
       'reasoningEffort': reasoningEffort,

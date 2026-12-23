@@ -210,6 +210,7 @@ export interface DreamRunInput extends MemoryAccessContext {
   conversationId?: string;
   since?: string;
   /** Internal lease. Its cursor must advance in the same transaction as the audit. */
+  backgroundProvider?: DreamModelProvider;
   range?: { afterSeq: number; throughSeq: number; commit(): boolean };
 }
 
@@ -284,7 +285,7 @@ export class DreamAgent {
         const scopedTranscripts = this.scopeTranscripts(transcripts, access.agentId, destination);
         if (!scopedTranscripts.length) continue;
         const memories = this.recallMemories(access, destination);
-        const proposed = await this.provider.proposeChanges({
+        const proposed = await (input.backgroundProvider ?? this.provider).proposeChanges({
           destination: { ...destination }, transcripts: structuredClone(scopedTranscripts), memories, asOf: run.startedAt,
         });
         for (const raw of proposed) candidates.push(this.verifyEvidence(raw, destination, scopedTranscripts));
