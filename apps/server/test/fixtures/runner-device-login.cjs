@@ -847,11 +847,11 @@ if (agyUsage) {
         const interleavedUpdate = "交错验收的补充正文。";
         if (codexMcp && lines.includes("Fixture interleaved workspace")) {
           emitDelta("主聊天先发出的片段。", "before-assignment");
-          void acknowledge("我会安排交错验收。").then(() => assign({ title: "交错验收", description: interleavedTask })).then(({ threadId }) => {
+          void acknowledge("我会安排交错验收。").then(() => assign({ title: "交错验收", description: interleavedTask })).then(({ threadId, taskId }) => {
             emitDelta("主聊天下发后的片段。", "before-update");
             askForApproval("发送工作区补充", (result) => {
               if (result?.decision !== "accept") return complete("未发送补充。", "after-update");
-              void call("message_workspace", { threadId, message: interleavedUpdate })
+              void call("message_workspace", { threadId, taskId, deliveryMode:"normal", requestId:randomUUID(), message: interleavedUpdate })
                 .then(() => complete("主聊天补充后的片段。", "after-update"))
                 .catch(() => complete("无法发送工作区补充。", "after-update"));
             });
