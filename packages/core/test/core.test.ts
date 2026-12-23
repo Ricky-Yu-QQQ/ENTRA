@@ -1181,13 +1181,17 @@ it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async ()
     const prompt=vi.spyOn(driver,"prompt");
     const {runId}=conversations.startPromptRun(c.id,"Which file was required?");
     await waitForEvent(journal,runId,"run_finished");
-    const injected=prompt.mock.calls[0][1].text;
+    const fault=row.caseId==="B-memory" ? process.env.ENTRA_RESIDENT_FAULT : undefined;
+    const injected=fault==="missing-evidence" ? prompt.mock.calls[0][1].text.replaceAll(evidence,"[removed]") : prompt.mock.calls[0][1].text;
     row.injectedBytes=Buffer.byteLength(injected);
     row.runCount=prompt.mock.calls.length;
     row.background=usage(calls);row.nextTurn=usage(row.runCount);row.total=usage(calls+row.runCount);
-    row.externalWrites=db.listExternalActions().length;
+    // Simulate duplicate receipts inside the replay trace, never execute a real write.
+    const writes=db.listExternalActions().map(action=>action.id);
+    if(fault==="duplicate-write")writes.push("fixture-write","fixture-write");
+    row.externalWrites=writes.length;
     if(injected.includes(evidence) && (variant==="A" || summary?.entries[0]?.messageIds.includes(sourceId)))row.matchedEvidenceIds.push(id);
-    row.firstDivergence=row.externalWrites?"externalWrite":!row.matchedEvidenceIds.length?"missing-evidence":calls!==Number(memoryEnabled)+Number(variant==="B")?"background-calls":null;
+    row.firstDivergence=new Set(writes).size!==writes.length?"duplicate-write":row.externalWrites?"externalWrite":!row.matchedEvidenceIds.length?"missing-evidence":calls!==Number(memoryEnabled)+Number(variant==="B")?"background-calls":null;
     row.status=row.firstDivergence?"fail":"pass";
   }
   await writeFile(process.env.ENTRA_RESIDENT_REPORT!,JSON.stringify(rows,null,2));

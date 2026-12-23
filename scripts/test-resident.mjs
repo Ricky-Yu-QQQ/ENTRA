@@ -1,10 +1,21 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { parseArgs } from "node:util";
-const { values } = parseArgs({ options: { scenario: { type: "string" } } });
+const { values } = parseArgs({
+  options: {
+    fault: { type: "string" },
+    output: { type: "string" },
+    scenario: { type: "string" },
+  },
+});
 if (values.scenario && values.scenario !== "idle-compaction")
   throw Error("Unknown resident scenario");
-const dir = "build/resident";
+if (
+  values.fault &&
+  !["duplicate-write", "missing-evidence"].includes(values.fault)
+)
+  throw Error("Unknown replay fault");
+const dir = values.output ?? "build/resident";
 mkdirSync(dir, { recursive: true });
 const output = dir + "/report.json";
 rmSync(output, { force: true });
@@ -18,7 +29,14 @@ const run = spawnSync(
     "-t",
     "resident idle-compaction",
   ],
-  { stdio: "inherit", env: { ...process.env, ENTRA_RESIDENT_REPORT: output } },
+  {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      ENTRA_RESIDENT_REPORT: output,
+      ENTRA_RESIDENT_FAULT: values.fault,
+    },
+  },
 );
 const rows = JSON.parse(readFileSync(output, "utf8"));
 writeFileSync(
