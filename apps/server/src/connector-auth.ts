@@ -69,9 +69,9 @@ export function configuredConnectorOAuth(): ConnectorOAuthOptions {
   };
 }
 
-export function validateApplication(kind: ConnectorKind, application: OAuthApplication) {
+export function validateApplication(kind: "github" | "gmail", application: OAuthApplication) {
   if (kind === "gmail" && !application.secret) throw new ServiceError(400, "Gmail requires a desktop OAuth client secret.");
-  if ((kind !== "outlook" && application.tenant) || (kind === "outlook" && application.secret)) {
+  if (application.tenant || (kind !== "github" && kind !== "gmail")) {
     throw new ServiceError(400, "The OAuth client has fields for a different service.");
   }
   if (kind !== "github" && (application.githubSlug || application.githubRelayUrl)) {
