@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { workspaceItemId, type ConnectorSettings } from "@entra/contracts";
 import { LocalFileStore } from "@entra/storage";
-import { ConnectorOAuth } from "../src/connector-auth.js";
+import { ConnectorOAuth, validateApplication } from "../src/connector-auth.js";
 import { ConnectorService } from "../src/connectors.js";
 import { createEntraServer } from "../src/app.js";
 
@@ -127,6 +127,9 @@ it("joins GitHub App and Gmail independently and renews through the personal Wor
   const initial = new ConnectorService(new LocalFileStore(origin), new ConnectorOAuth(options.connectors));
   initial.setApplication("github", { clientId: "sample", githubSlug: "demo", githubRelayUrl: relay });
   initial.setApplication("gmail", { clientId: "sample", secret: "sensitive-fixture" });
+  expect(()=>validateApplication("gmail",{clientId:"demo",secret:"fixture",tenant:"common"})).toThrow(/different service/);
+  // @ts-expect-error Retired kinds are only valid when decoding historical settings.
+  expect(()=>validateApplication("outlook",{clientId:"demo",tenant:"common"})).toThrow(/different service/);
   expect(()=>initial.setApplication("outlook", { clientId: "sample", tenant: "common" })).toThrow(/retired/);
   const accounts = [];
   for (const kind of ["github", "gmail"] as const) {
