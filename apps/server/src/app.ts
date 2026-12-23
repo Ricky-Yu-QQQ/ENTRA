@@ -659,6 +659,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           if (!["run_finished","run_cancelled","run_failed"].includes(event.type)) return;
           const conversation = db.getConversation(event.conversationId);
           if (!conversation || privacy.hidden(conversation.id)) return;
+          const agent=db.getAgent(conversation.agentId);
+          if (!agent || agent.providerId===dotProviderId) return;
+          if (agent.memoryRuntime ? !options.memoryAdapters?.has(agent.memoryRuntime.providerId)
+            : !(options.dreamProvider || baseURL) || db.sqlite.prepare("SELECT 1 FROM memory_runtime_settings WHERE agent=?").get(agent.id)) return;
           jobs.register({agentId: conversation.agentId, conversationId: conversation.id, purpose: "memory",
             throughSeq: db.latestMessageSeq(conversation.id), dueAt: Date.now()+idleMs});
         });
@@ -673,7 +677,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           const revision = () => db.sqlite.prepare("SELECT revision FROM memory_runtime_settings WHERE agent=?").get(agentId)?.revision;
           const expected = revision();
           if (runtime ? !adapter : expected || !(options.dreamProvider || baseURL)) {
-            jobs.cancel(conversationId);
+            jobs.cancel(conversationId,"memory");
             return;
           }
           const available = () => !job.signal.aborted && !signal.aborted && revision() === expected &&
@@ -692,7 +696,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
           }).completion;
           }).catch(error => {
-            jobs.finish(job, Date.now()+Math.max(idleMs,60_000));
+            jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
             if (!job.signal.aborted) logDreamError(error);
           });
         }, Math.min(idleMs, 5000)).unref();

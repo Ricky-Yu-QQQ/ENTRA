@@ -19,7 +19,7 @@ export type IdleJob = Candidate & {
 export class IdleJobScheduler {
   private active = new Map<
     string,
-    { conversation: string; controller: AbortController }
+    { conversation: string; purpose:string; controller: AbortController }
   >();
   private stopped = false;
   constructor(
@@ -30,6 +30,8 @@ export class IdleJobScheduler {
  conversation TEXT NOT NULL,agent TEXT NOT NULL,purpose TEXT NOT NULL,
  processed INTEGER NOT NULL DEFAULT 0, through_seq INTEGER NOT NULL,due INTEGER,
  token TEXT,expires INTEGER,PRIMARY KEY(conversation,agent,purpose))`);
+    if (!db.prepare("PRAGMA table_info(idle_jobs)").all().some(row=>row.name==="failures"))
+      db.exec("ALTER TABLE idle_jobs ADD COLUMN failures INTEGER NOT NULL DEFAULT 0");
   }
   establishBaseline(agent: string | null = null) {
     this.db
@@ -44,7 +46,7 @@ export class IdleJobScheduler {
     const rows = this.db
       .prepare("SELECT id FROM conversations WHERE agent_id=?")
       .all(agent);
-    for (const { id } of rows) this.cancel(String(id));
+    for (const { id } of rows) this.cancel(String(id),"memory");
     this.db
       .prepare("DELETE FROM idle_jobs WHERE agent=? AND purpose='memory'")
       .run(agent);
@@ -56,7 +58,7 @@ export class IdleJobScheduler {
     this.db
       .prepare(
         `INSERT INTO idle_jobs(conversation,agent,purpose,through_seq,due) VALUES(?,?,?,?,?)
- ON CONFLICT(conversation,agent,purpose) DO UPDATE SET through_seq=max(through_seq,excluded.through_seq),due=excluded.due
+ ON CONFLICT(conversation,agent,purpose) DO UPDATE SET through_seq=max(through_seq,excluded.through_seq),due=excluded.due,failures=CASE WHEN excluded.through_seq>through_seq THEN 0 ELSE failures END
  WHERE excluded.through_seq > processed`,
       )
       .run(c.conversationId, c.agentId, c.purpose, c.throughSeq, c.dueAt);
@@ -76,7 +78,7 @@ export class IdleJobScheduler {
     if (!row) return;
     const controller = new AbortController();
     this.active.set(token, {
-      conversation: String(row.conversationId),
+      conversation: String(row.conversationId),purpose:String(row.purpose),
       controller,
     });
     return {
@@ -85,18 +87,24 @@ export class IdleJobScheduler {
       signal: controller.signal,
     };
   }
-  cancel(conversation: string) {
+  cancel(conversation: string,purpose?:Candidate["purpose"]) {
     if (this.stopped) return;
     this.db
       .prepare(
-        "UPDATE idle_jobs SET token=NULL,expires=NULL,due=NULL WHERE conversation=?",
+        "UPDATE idle_jobs SET token=NULL,expires=NULL,due=NULL WHERE conversation=? AND (? IS NULL OR purpose=?)",
       )
-      .run(conversation);
+      .run(conversation,purpose??null,purpose??null);
     for (const [token, entry] of this.active)
-      if (entry.conversation === conversation) {
+      if (entry.conversation === conversation && (!purpose || purpose===entry.purpose)) {
         entry.controller.abort();
         this.active.delete(token);
       }
+  }
+  fail(job:IdleJob,now:number,baseMs:number) {
+    if (this.stopped || job.signal.aborted || !this.active.delete(job.token)) return;
+    this.db.prepare(`UPDATE idle_jobs SET token=NULL, expires=NULL,
+      failures=failures+1,due=CASE WHEN failures<4 THEN ? + ?*(1<<failures) ELSE NULL END
+      WHERE token=?`).run(now,baseMs,job.token);
   }
   finish(job: IdleJob, retryAt?: number) {
     if (!this.active.delete(job.token) || this.stopped || job.signal.aborted)
@@ -115,7 +123,7 @@ export class IdleJobScheduler {
     return (
       this.db
         .prepare(
-          "UPDATE idle_jobs SET token=NULL,expires=NULL,processed=? WHERE token=?",
+          "UPDATE idle_jobs SET token=NULL,expires=NULL,failures=0,processed=? WHERE token=?",
         )
         .run(job.throughSeq, job.token).changes === 1
     );

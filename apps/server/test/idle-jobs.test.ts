@@ -44,3 +44,25 @@ it("merges idle ranges, yields to the foreground and does not inherit compaction
   expect(scheduler.claimDue(120)).toBeUndefined();
   db.close();
 });
+
+it("isolates purposes and caps durable exponential retries",()=>{
+ const db=new DatabaseSync(":memory:");
+ const scheduler=new IdleJobScheduler(db,()=>true);
+ const item={conversationId:"c",agentId:"a",throughSeq:1,dueAt:1};
+ scheduler.register({...item,purpose:"compact"});
+ scheduler.register({...item,purpose:"memory"});
+ scheduler.cancel("c","memory");
+ const compact=scheduler.claimDue(1)!;
+ expect(compact.purpose).toBe("compact");
+ scheduler.finish(compact);
+ scheduler.register({...item,purpose:"memory"});
+ let at=1;
+ for(let i=0;i<5;i++){
+   const job=scheduler.claimDue(at)!;
+   scheduler.fail(job,at,60000);
+   at+=60000*2**i;
+   expect(scheduler.claimDue(at-1)).toBeUndefined();
+ }
+ expect(new IdleJobScheduler(db).claimDue(at+999999)).toBeUndefined();
+ db.close();
+});
