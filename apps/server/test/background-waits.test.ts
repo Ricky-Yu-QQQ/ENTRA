@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AssistantMessaging } from "@entra/core";
+import { AssistantMessaging, UserInputs } from "@entra/core";
 import { CodexAppServerDriver } from "@entra/providers";
 import { EntraDatabase } from "@entra/storage";
 import { expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
     let app = createEntraServer(fixture.options);
     const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
     const inputs = new Map<string, string>();
+    const allowedWrites:boolean[]=[];
     const side = Promise.withResolvers<void>();
     const hold = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
@@ -31,6 +32,10 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
     const prompt = CodexAppServerDriver.prototype.prompt;
     const stub = vi.spyOn(CodexAppServerDriver.prototype, "prompt").mockImplementation(async function (session, input) {
       inputs.set(input.runId, input.text);
+      if (input.text.includes("Recovered after reboot")) {
+        const context=mounts.mock.calls.find(([ctx])=>ctx.run.id===input.runId)?.[0];
+        if (context?.connectorFence) allowedWrites.push(context.connectorFence()());
+      }
       if (mode === "cancel wait" && input.text.includes('"body":"Parallel check Beta"')) await second.promise;
       if (input.text.includes('"body":"Parallel check ')) await release.promise;
       if (input.text.includes('"body":"Verify inventory"')) await side.promise;
@@ -240,12 +245,17 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         }
         expect(db.getTask(cancelled.waitId)).toBeUndefined();
         expect(db.getTask(group.waitId)).toBeUndefined();
+        if (mode!=="automatic") {
+          const wait=db.sqlite.prepare("SELECT conversation_id FROM background_waits WHERE id=?").get(pending.waitId)!;
+          new UserInputs(db.sqlite).record(String(wait.conversation_id),"later-user-correction");
+        }
         db.sqlite.prepare("UPDATE background_waits SET deadline=0,next_check=0 WHERE id=?").run(pending.waitId);
       } finally { db.close(); }
       app = createEntraServer(fixture.options);
       await app.ready();
       await vi.waitFor(() => expect([...inputs.values()].filter(text => text.includes("Recovered after reboot"))).toHaveLength(1), { timeout: 6000 });
       await idle();
+      expect(allowedWrites).toEqual([mode==="automatic"]);
       expect(wakes()).toHaveLength(1);
     } finally {
       second.resolve();
