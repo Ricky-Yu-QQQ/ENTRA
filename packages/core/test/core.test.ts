@@ -485,8 +485,15 @@ describe("ConversationService", () => {
       expect.objectContaining({ role: "user", excerpt: "Keep going" }),
     );
 
+    memories.updateMemory(access, publicMemory.id, 1, {content:"Use a short numbered list."});
+    const refreshed = await submit("Refresh preferences");
+    expect(refreshed.id).toBe(replacement.id);
+    expect(refreshed.lastPromptHash).toBe(replacement.lastPromptHash);
+    expect(update().memories).toContainEqual(expect.objectContaining({id:publicMemory.id,content:"Use a short numbered list."}));
+    await submit("Continue with preferences");
+    expect(prompt.mock.lastCall![1].text).toBe("Continue with preferences");
     await writeFile(rulesPath, "Use a new rule in the next epoch.\n");
-    memories.updateMemory(access, publicMemory.id, 1, { content: "Use short bullet points." });
+    memories.updateMemory(access, publicMemory.id, 2, { content: "Use short bullet points." });
     const nextEpoch = await submit("Review the new rules");
     const newSystemPrompt = create.mock.lastCall![0].systemPrompt!;
     expect(newSystemPrompt).toContain("Use a new rule in the next epoch.");
@@ -496,7 +503,7 @@ describe("ConversationService", () => {
     expect(newSystemPrompt).toContain("Use short bullet points.");
     expect(update().memories).toHaveLength(1);
     expect(conversations.listMessages(conversation.id).filter(({ role }) => role === "user").map((message) => message.content))
-      .toEqual(["Review the workspace", "Continue reviewing", "Keep going", "Try again", "Review the new rules"]);
+      .toEqual(["Review the workspace", "Continue reviewing", "Keep going", "Try again", "Refresh preferences", "Continue with preferences", "Review the new rules"]);
     expect(await readFile(rulesPath, "utf8")).toBe("Use a new rule in the next epoch.\n");
   });
 

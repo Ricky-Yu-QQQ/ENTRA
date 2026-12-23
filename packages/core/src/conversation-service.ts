@@ -503,6 +503,9 @@ export class ExecutionCoordinator {
       };
     }
     database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS prompt_snapshots(
+        conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        prefix_hash TEXT NOT NULL, rules_hash TEXT NOT NULL, profile_ids TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS message_notifications(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
@@ -1332,7 +1335,18 @@ export class ExecutionCoordinator {
         userPreferences: stable.length ? stable.map(({ title, content }) => `${title}\n${content}`).join("\n\n") : undefined,
         userInput: content,
       };
-      const { systemPrompt, prefixHash } = composePromptPrefix(composeInput);
+      const desired = composePromptPrefix(composeInput);
+      const rules = composePromptPrefix({...composeInput,userPreferences:undefined}).prefixHash;
+      const profileIds = JSON.stringify(stable.map(memory => memory.id).sort());
+      const snapshot = this.database.sqlite.prepare("SELECT * FROM prompt_snapshots WHERE conversation=?").get(conversation.id);
+      // Only a change within the same profile set can ride the next user input.
+      // A changed access boundary, rule or removed source always rebuilds.
+      const overlay = resumable && snapshot?.prefix_hash === baseline.prefix_hash &&
+        snapshot.rules_hash === rules && snapshot.profile_ids === profileIds &&
+        baseline.prefix_hash !== desired.prefixHash;
+      const systemPrompt = overlay ? baseline.system_prompt : desired.systemPrompt;
+      const prefixHash = overlay ? baseline.prefix_hash : desired.prefixHash;
+      if (overlay) memories.unshift(...stable);
       const samePrefix = sameAccess && baseline.system_prompt === systemPrompt && baseline.prefix_hash === prefixHash;
       const epoch = conversation.compactionEpoch
         + Number((baseline?.epoch === conversation.compactionEpoch && !samePrefix) || (!baseline && !!saved));
@@ -1344,6 +1358,8 @@ export class ExecutionCoordinator {
         }
         if (!canResume) {
           if (saved && saved.status !== "closed") this.invalidateSession(saved);
+          this.database.sqlite.prepare("INSERT OR REPLACE INTO prompt_snapshots VALUES(?,?,?,?)")
+            .run(conversation.id,prefixHash,rules,profileIds);
           this.database.sqlite.prepare(`
             INSERT INTO cognition_prompt_baselines (conversation_id, epoch, access_key, system_prompt, prefix_hash, history_after_seq)
             VALUES (?, ?, ?, ?, ?, ?)
