@@ -583,8 +583,12 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const attempt = {messageId:alertReceipt.messageId,version:1,client:randomUUID(),mode:"standard",zone:"Asia/Shanghai"};
       const claim = (extra={})=>api("POST",notifications+"/delivery",{...attempt,...extra});
       expect(await claim({client:randomUUID(),mode:"quiet"})).toMatchObject({decision:"quiet"});
-      expect(await claim({client:randomUUID(),start:0,end:1440})).toMatchObject({decision:"dnd"});
-      expect(await claim({client:randomUUID(),foreground:true})).toMatchObject({decision:"foreground"});
+      for(const [decision,settings] of [["dnd",{start:0,end:1440}],["foreground",{foreground:true}]] as const){
+        const client=randomUUID();
+        expect(await claim({client,...settings})).toMatchObject({decision});
+        expect(await claim({client})).toMatchObject({decision:"duplicate"});
+        expect(await notificationIndex()).toMatchObject({read:false});
+      }
       expect(await claim({messageId:earlier.messageId})).toMatchObject({decision:"superseded"});
       expect(await claim()).toMatchObject({decision:"deliver"});
       expect(await claim()).toMatchObject({decision:"duplicate"});
