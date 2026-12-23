@@ -1517,7 +1517,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     async function validateMemoryRuntime(runtime: z.infer<typeof ConversationRuntimeSchema>) {
       if (!memoryProviders.has(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
       await validateRuntimeModel(agents,runtime);
-      if (nativeEnabled && !await nativeMemory.available(runtime.modelName)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
+      if (nativeEnabled && !await nativeMemory.available()) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
     }
     function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
       if (isGrayAvatarTint(input.avatarDesign?.tint)) throw new ServiceError(400, "Gray is reserved for offline Bots.");
@@ -1599,8 +1599,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const models = [];
       for (const providerId of memoryProviders) {
         if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
+        if (nativeEnabled && !await nativeMemory.available()) continue;
         for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
-          if (nativeEnabled && !await nativeMemory.available(model.id)) continue;
           models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
         }
       }

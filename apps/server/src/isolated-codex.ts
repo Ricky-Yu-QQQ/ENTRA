@@ -13,10 +13,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
+function responseSchema(purpose: Options["purpose"]) {
+  const string = {type:"string"};
+  const strings = {type:"array",items:string};
+  const object = (properties:Record<string,unknown>) => ({
+    type:"object",properties,required:Object.keys(properties),additionalProperties:false,
+  });
+  if (purpose === "recovery_summary") return object({entries:{type:"array",items:object({
+    category:{...string,enum:["goal","constraint","decision","progress","evidence","pending"]},
+    text:string,messageIds:strings,
+  })}});
+  const fields = {
+    id:string,scope:{...string,enum:["agent.private"]},ownerId:string,type:{...string,enum:["note"]},
+    title:string,content:string,evidenceTranscriptId:string,evidenceMessageId:string,
+    evidenceQuote:string,sourceMemoryIds:strings,
+  };
+  return object({proposals:{type:"array",items:{anyOf:[
+    object({...fields,action:{...string,enum:["create"]}}),
+    object({...fields,action:{...string,enum:["update","delete"]},targetMemoryId:string,expectedVersion:{type:"integer"}}),
+  ]}}});
+}
+
 interface Options {
   command: string;
   auth: Buffer;
   model: string;
+  purpose?: "memory_consolidation" | "recovery_summary";
   effort?: string | null;
   prompt: string;
   signal: AbortSignal;
@@ -84,7 +106,9 @@ function parseStream(output: string) {
   }
   if (!usage || typeof text !== "string")
     throw Error("Incomplete native output");
-  return { value: JSON.parse(text) as unknown, usage };
+  // Accept a single complete fenced payload. Never extract JSON from surrounding prose.
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text.trim());
+  return { value: JSON.parse(fenced?.[1] ?? text) as unknown, usage };
 }
 
 const flags = [
@@ -133,9 +157,12 @@ async function isolated(
     mkdirSync(home, { mode: 0o700 });
     mkdirSync(cwd, { mode: 0o500 });
     if (!probe) writeFileSync(join(home, "auth.json"), auth, { mode: 0o600 });
+    const schema = join(root,"response.json");
+    writeFileSync(schema, JSON.stringify(responseSchema(options.purpose)), {mode:0o400});
     const args = [
       "exec",
       ...flags,
+      "--output-schema", schema,
       ...(probe
         ? [
             "-c",

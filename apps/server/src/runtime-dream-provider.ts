@@ -35,19 +35,19 @@ export class NativeMemory {
       .all(start, end);
     return rows.filter((row) => !hidden(String(row.conversation)));
   }
-  private identity(command: string, model: string) {
+  private identity(command: string) {
     const { dev, ino, ctimeMs, size } = statSync(command);
-    return JSON.stringify([command, dev, ino, ctimeMs, size, model]);
+    return JSON.stringify([command, dev, ino, ctimeMs, size]);
   }
-  async available(model: string) {
+  async available() {
     try {
       if (process.platform !== "darwin" || this.shutdown.aborted) return false;
       const login = this.agents.isolatedCodexLogin();
       if (!login) return false;
-      const key = this.identity(login.command, model);
+      const key = this.identity(login.command);
       let check = this.probes.get(key);
       if (!check) {
-        check = probeCodex(login.command, this.shutdown, model);
+        check = probeCodex(login.command, this.shutdown);
         this.probes.set(key, check);
       }
       const verified =
@@ -57,7 +57,7 @@ export class NativeMemory {
           { isolatedProbe: await check },
         ).ephemeralBackgroundRun === "verified";
       if (!verified) this.probes.delete(key);
-      return verified && key === this.identity(login.command, model);
+      return verified && key === this.identity(login.command);
     } catch {
       return false;
     }
@@ -77,11 +77,11 @@ export class NativeMemory {
       const login = this.agents.isolatedCodexLogin();
       if (!login || runtime.providerId !== "codex-app-server")
         throw Error("Memory login unavailable");
-      const key = this.identity(login.command, model);
+      const key = this.identity(login.command);
       if (
-        !(await this.available(model)) ||
+        !(await this.available()) ||
         !this.probes.has(key) ||
-        key !== this.identity(login.command, model)
+        key !== this.identity(login.command)
       )
         throw Error("Memory isolation unavailable");
       const stop = AbortSignal.any([signal, this.shutdown]);
@@ -109,6 +109,7 @@ export class NativeMemory {
       try {
         const { value, usage } = await runIsolatedCodex({
           command: login.command,
+          purpose,
           auth: login.snapshot(),
           model,
           effort: runtime.reasoningEffort,
