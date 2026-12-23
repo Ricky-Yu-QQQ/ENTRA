@@ -91,7 +91,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       supportsSteer: this.steerEnabled("active", this.negotiated.get(rpc)?.version),
       supportsMcp: true,
       supportsMediaInput: record(agent.promptCapabilities).image === true,
-      reportsCacheMetrics: true,
+      reportsCacheMetrics: record(agent.sessionCapabilities).reportsCacheMetrics === true,
     };
   }
 

@@ -1,5 +1,6 @@
 export { classifyCommand } from "./codex-actions.js";
 export * from "./types.js";
+export * from "./runtime-capabilities.js";
 export { buildIsolatedEnv, ensureIsolatedHome, protectConfigPaths, type IsolatedEnvOptions } from "./env-isolation.js";
 export * from "./sandbox.js";
 export { isExecutable } from "./runner-executable.js";

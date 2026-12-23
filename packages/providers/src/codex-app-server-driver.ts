@@ -1,3 +1,4 @@
+import { UsageCounter, type CounterSample } from "./runtime-capabilities.js";
 import { steerEnabled } from "./steer-policy.js";
 import { codexActions } from "./codex-actions.js";
 import { randomUUID } from "node:crypto";
@@ -33,11 +34,13 @@ function isCurrentChannelReply(input: unknown) {
 
 class CodexRun extends ProviderRun {
   context?: { contextWindow: number; contextUsed: number };
-  override metrics() { return { ...super.metrics(), ...this.context }; }
+  override metrics() { return { ...super.metrics(), ...this.context, ...(this.partial && { usagePartial: true }) }; }
   turnId?: string;
   started?: Promise<string>;
   interrupting?: Promise<void>;
-  baseline?: TokenUsage;
+  counter = new UsageCounter();
+  partial = false;
+  compacted = false;
   readonly messages = new Map<string, string>();
   readonly phases = new Map<string,"commentary"|"final_answer">();
   readonly channelReplies = new Set<string>();
@@ -46,7 +49,7 @@ class CodexRun extends ProviderRun {
 }
 
 interface CodexState {
-  total?: TokenUsage;
+  total?: CounterSample;
 }
 type CodexSession = LiveSession<CodexRun, CodexState>;
 
@@ -304,7 +307,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const content = codexInput(input);
     const run = new CodexRun(input.runId);
     run.updateUsage(zeroUsage());
-    run.baseline = session.state.total;
+    run.counter = new UsageCounter(session.state.total);
     this.begin(session, run);
     run.started = session.rpc.request("turn/start", {
       threadId: session.handle.externalSessionId,
@@ -605,6 +608,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     } else if (type === "enteredReviewMode" || type === "exitedReviewMode") {
       if (completed) this.emit(session, run, { type: "mode_changed", mode: type === "enteredReviewMode" ? "review" : "default" });
     } else if (TOOL_ITEMS.has(type)) {
+      if (completed && type === "contextCompaction") run.compacted = true;
       const actions = codexActions(item);
       if (completed) {
         this.emit(session, run, { type: "tool_update", toolCallId: itemId, ...(actions && { actions }), status: toolStatus(item.status) ?? "completed",
@@ -624,9 +628,14 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const last = codexUsage(usage.last ?? usage);
     if (usage.total) {
       const total = codexUsage(usage.total);
-      run.baseline ??= usage.last ? difference(total, last) : zeroUsage();
-      session.state.total = total;
-      run.updateUsage(difference(total, run.baseline));
+      if (run.compacted && run.counter.previous && total.inputTokens < run.counter.previous.inputTokens) {
+        run.counter.reset();
+      }
+      run.compacted = false;
+      const { partial, ...snapshot } = run.counter.snapshot(total, usage.last ? last : undefined);
+      run.partial = partial;
+      session.state.total = run.counter.previous;
+      run.updateUsage(snapshot);
     } else {
       run.updateUsage(last);
     }
@@ -666,16 +675,8 @@ function zeroUsage(): TokenUsage {
   return { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 }
 
-function codexUsage(value: unknown): TokenUsage {
+function codexUsage(value: unknown): CounterSample {
   const usage = record(value);
-  return { inputTokens: tokenCount(usage.inputTokens), cachedInputTokens: tokenCount(usage.cachedInputTokens),
+  return { inputTokens: tokenCount(usage.inputTokens), ...(typeof usage.cachedInputTokens === "number" && { cachedInputTokens: tokenCount(usage.cachedInputTokens) }),
     outputTokens: tokenCount(usage.outputTokens) };
-}
-
-function difference(total: TokenUsage, base: TokenUsage): TokenUsage {
-  return {
-    inputTokens: Math.max(0, total.inputTokens - base.inputTokens),
-    cachedInputTokens: Math.max(0, total.cachedInputTokens - base.cachedInputTokens),
-    outputTokens: Math.max(0, total.outputTokens - base.outputTokens),
-  };
 }
