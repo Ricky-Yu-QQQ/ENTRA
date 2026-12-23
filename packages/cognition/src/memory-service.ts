@@ -41,9 +41,76 @@ export class MemoryUserPrecedenceError extends Error {
   readonly statusCode = 409;
 }
 
+type NoteRef = { memoryId: string; expectedVersion: number };
+type NoteWrite = { title: string; content: string; sourceMessageId: string; requestId: string; target?: NoteRef; merge?: NoteRef[] };
+
 export class MemoryService {
+  noteQuota(context: MemoryAccessContext) {
+    if (!context.agentId) throw new MemoryAccessError("Missing Bot");
+    const notes = this.listMemories(context, { scope: "agent.private", ownerId: context.agentId, type: "note" });
+    const bytes = notes.reduce((sum, note) => sum + Buffer.byteLength(note.title + note.content), 0);
+    const count = notes.length;
+    return { count, bytes, maxCount: 200, maxBytes: 65536, maxItemBytes: 2048,
+      promptInjectedBytes: null, hint: count >= 150 || bytes >= 49152 ? "Merge or forget low-value private notes." : undefined };
+  }
+
+  isAutonomous(context: MemoryAccessContext, id: string) {
+    const note = this.getMemory(context, id);
+    return note?.ownerId === context.agentId && note?.scope === "agent.private" && note.editedBy === "agent" &&
+      note.type === "note" && !!this.database.sqlite.prepare("SELECT 1 FROM private_note_requests WHERE memory_id=? AND agent=?").get(id, note.ownerId);
+  }
+
+  forgetNote(context: MemoryAccessContext, ref: NoteRef) {
+    return this.database.transaction(() => {
+      if (!this.isAutonomous(context, ref.memoryId)) throw new MemoryAccessError("Protected note");
+      this.deleteMemory(context, ref.memoryId, ref.expectedVersion, "agent");
+      return { forgotten: ref.memoryId, quota: this.noteQuota(context) };
+    });
+  }
+
+  saveNote(context: MemoryAccessContext, conversationId: string, floor: number, input: NoteWrite) {
+    return this.database.transaction(() => {
+      const { sourceMessageId, requestId, title, content, target, merge = [] } = input;
+      const agent = context.agentId;
+      const message = this.database.getMessage(sourceMessageId);
+      if (!agent || this.database.getConversation(conversationId)?.agentId !== agent ||
+          message?.conversationId !== conversationId || message.seq <= floor || message.role !== "user")
+        throw new MemoryAccessError("Invalid user message source");
+      const digest = hash(JSON.stringify([conversationId,input]));
+      const db = this.database.sqlite;
+      const prior = db.prepare("SELECT * FROM private_note_requests WHERE agent=? AND request=?").get(agent,requestId);
+      if (prior) {
+        if (prior.digest !== digest) throw new MemoryAccessError("Request ID conflict");
+        return JSON.parse(String(prior.result)) as {id:string;version:number;created:boolean;quota:ReturnType<MemoryService["noteQuota"]>};
+      }
+      const before = this.noteQuota(context);
+      if (Buffer.byteLength(title + content) > before.maxItemBytes) throw new MemoryAccessError("Item exceeds quota: 2048 bytes");
+      if (merge.length && !target) throw new MemoryAccessError("Merge requires a target");
+      const sources: MemoryCitation[] = [{ transcriptId: conversationId, messageId: message.id, quote: message.content.slice(0, 240) }];
+      for (const ref of target ? [target,...merge] : []) {
+        const note = this.getMemory(context,ref.memoryId);
+        if (!note || note.version !== ref.expectedVersion || !this.isAutonomous(context,note.id))
+          throw new MemoryAccessError("Changed or protected note");
+        for (const source of note.sources) if (!sources.some(item=>item.messageId===source.messageId)) sources.push(source);
+      }
+      for (const ref of merge) this.forgetNote(context,ref);
+      const data = { title,content,sources,editedBy:"agent" as const };
+      const saved = target ? this.updateMemory(context,target.memoryId,target.expectedVersion,data)
+        : this.createMemory(context,{...data,scope:"agent.private",ownerId:agent,type:"note"});
+      const quota = this.noteQuota(context);
+      if (quota.count > Math.max(before.count,quota.maxCount) || quota.bytes > Math.max(before.bytes,quota.maxBytes))
+        throw new MemoryAccessError("Memory quota full. Merge or forget a note. "+JSON.stringify(before));
+      const result = { id:saved.id,version:saved.version,created:!target,quota };
+      db.prepare("INSERT INTO private_note_requests VALUES (?,?,?,?,?)").run(agent,requestId,digest,saved.id,JSON.stringify(result));
+      return result;
+    });
+  }
+
   constructor(private readonly database: EntraDatabase, private readonly files: LocalFileStore) {
     database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS private_note_requests(
+        agent TEXT NOT NULL, request TEXT NOT NULL, digest TEXT NOT NULL, memory_id TEXT NOT NULL,
+        result TEXT NOT NULL, PRIMARY KEY(agent,request));
       CREATE TABLE IF NOT EXISTS cognition_memory_mirrors (
         relative_path TEXT PRIMARY KEY,
         memory_id TEXT NOT NULL

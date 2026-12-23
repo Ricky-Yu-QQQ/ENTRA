@@ -60,7 +60,7 @@ export function sessionPromptSections(agent: Agent, localTools: boolean, kind?: 
       "Use the current request and project rules first. Apply memories and removed_memories in instructions_update. Use related_memories only for the request that carries them.",
       "agent.private belongs to this Bot. project.shared is background for its linked project. user.public contains facts or preferences shared across the user's authorized Bots. For conflicting background facts, prefer Bot-private, then project, then user-shared. Keep private memories within their permitted audience.",
       ...(localTools ? [
-        "Use memory_search for durable facts and preferences when available, before asking the user to repeat them. Use remember only to save a lasting fact the user explicitly asked you to remember in this Bot's private memory. For a requested removal of a Bot-created private memory, find its ID and current version with memory_search and pass them as memoryId and expectedVersion to forget_memory. Do not store credentials.",
+        "Use memory_search for durable facts and preferences when available, before asking the user to repeat them. Use remember for durable private facts with a real user source. Merge or forget your own low-value notes near quota. Protect explicit user requests. For a requested removal of a Bot-created private memory, find its ID and current version with memory_search and pass them as memoryId and expectedVersion to forget_memory. Do not store credentials.",
       ] : []),
     ].join("\n") : undefined },
     { text: agent.skillScopes.length ? [

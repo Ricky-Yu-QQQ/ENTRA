@@ -795,3 +795,25 @@ describe("Dream providers", () => {
     await expect(provider.proposeChanges(context)).rejects.toThrow("proposals array");
   });
 });
+
+it("binds private notes to real sources, charges UTF-8 and protects edited notes during atomic merge",()=>{
+ const {transcript, memories}=setup();
+ transcript("own","global",["first","second"]);
+ transcript("foreign","alpha",["other"]);
+ const note={title:"好",content:"🦉",sourceMessageId:"own-0",requestId:"one"};
+ const save=(input:typeof note & {target?:{memoryId:string;expectedVersion:number};merge?:{memoryId:string;expectedVersion:number}[]})=>memories.saveNote(publicAccess,"own",0,input);
+ expect(()=>save({...note,sourceMessageId:"foreign-0"})).toThrow(/source/i);
+ const first=save(note);
+ expect(first.quota).toMatchObject({count:1,bytes:7});
+ expect(save(note)).toEqual(first);
+ expect(()=>save({...note,requestId:"big",content:"🦉".repeat(600)})).toThrow(/quota/i);
+ const next=save({...note,content:"abc",sourceMessageId:"own-1",requestId:"two"});
+ const target={memoryId:first.id,expectedVersion:1};
+ const merge=[{memoryId:next.id,expectedVersion:1}];
+ memories.updateMemory(publicAccess,next.id,1,{content:"protected"});
+ expect(()=>save({...note,requestId:"merge",target,merge})).toThrow();
+ expect(memories.getMemory(publicAccess,first.id)?.version).toBe(1);
+ memories.forgetNote(publicAccess,target);
+ expect(memories.noteQuota(publicAccess).count).toBe(1);
+ expect(()=>memories.forgetNote(publicAccess,{memoryId:next.id,expectedVersion:2})).toThrow();
+});

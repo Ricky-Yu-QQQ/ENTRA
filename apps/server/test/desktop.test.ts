@@ -2126,7 +2126,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         expect(await forgetting).toMatchObject(approved ? { forgotten: remembered.id } : { isError: true });
         await api("GET", preview, undefined, 404);
       }
-      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toEqual({ memories: [] });
+      expect(await tool(second, "memory_search", { query: "Alder fixture" })).toMatchObject({ memories: [], quota: {count: expect.any(Number)} });
       const edited = await tool(second, "remember", { title: "Editable fixture", content: "Before the edit." });
       const stale = await requestForget(edited.id);
       const content = "Edited while approval was pending.";

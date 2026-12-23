@@ -226,6 +226,7 @@ export function createRunToolServer(
     inputSchema: z.object({ query, limit }).strict(),
     annotations: readOnly,
   }, ({ query, limit }) => reply(() => ({
+    quota: memories.noteQuota(memoryContext),
     memories: memories.searchMemories(memoryContext, query, { limit })
       .map(({ id, title, content, scope, version, editedBy, sources }) => ({
         id, title: textPage(title, 0, 250).text, content: textPage(content, 0, 1200).text, scope, version, editedBy,
@@ -263,21 +264,28 @@ export function createRunToolServer(
     return { ...skillSummary(skill), version: selected.version, ...page };
   }));
 
+  const noteRef = z.object({ memoryId: id, expectedVersion: version }).strict();
   const remember = mcp.registerTool("remember", {
-    description: "Save a durable fact explicitly requested by the current user in this assistant's private memory. Save facts, never credentials.",
-    inputSchema: z.object({ title: z.string().trim().min(1).max(160), content: z.string().trim().min(1).max(4000) }).strict(),
+    description: "Save a durable private note with sourceMessageId (user) and stable requestId. Update using target, merge other records using merge. Omit both IDs only for explicit user requests. Never save credentials.",
+    inputSchema: z.object({ title: z.string().trim().min(1).max(160), content: z.string().trim().min(1).max(4000),
+      sourceMessageId: id.optional(), requestId: id.optional(), target: noteRef.optional(), merge: z.array(noteRef).max(20).optional() }).strict(),
     annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: true },
-  }, ({ title, content }) => action(() => database.transaction(() => {
+  }, (input) => action(() => database.transaction(() => {
+    const { title, content, sourceMessageId, requestId } = input;
+    if (sourceMessageId || requestId || input.target || input.merge) {
+      if (!sourceMessageId || !requestId) throw new ServiceError(400, "Supply both sourceMessageId and requestId");
+      return memories.saveNote(memoryContext,run.conversationId,historyAfterSeq,{...input,sourceMessageId,requestId});
+    }
     const existing = memories.listMemories(memoryContext, { ...privateMemory, type: "note" })
       .find((memory) => memory.title === title && memory.content === content);
     const saved = existing ?? memories.createMemory(memoryContext, {
       ...privateMemory, title, content, type: "note", editedBy: "agent",
     });
-    return { id: saved.id, version: saved.version, created: !existing };
+    return { id: saved.id, version: saved.version, created: !existing, quota: memories.noteQuota(memoryContext) };
   })));
 
   const forgetMemory = mcp.registerTool("forget_memory", {
-    description: "Request approval to delete a specific agent-created private memory. Use memory_search to find its ID and current version.",
+    description: "Forget your own autonomous note. Protected notes require approval. Use memory_search to find its ID and current version.",
     inputSchema: z.object({ memoryId: id, expectedVersion: version }).strict(),
     annotations: { destructiveHint: true, openWorldHint: false, idempotentHint: true },
   }, ({ memoryId, expectedVersion }, { signal }) => action(async () => {
@@ -293,6 +301,8 @@ export function createRunToolServer(
       return { title: memory.title, content: memory.content };
     };
     preview();
+    if (memories.isAutonomous(memoryContext,memoryId))
+      return memories.forgetNote(memoryContext,{memoryId,expectedVersion});
     const approved = await context.requestForgetMemory({
       preview,
       forget: () => {
@@ -301,7 +311,7 @@ export function createRunToolServer(
       },
     }, signal);
     if (!approved) throw new ServiceError(409, "The memory forget request was declined or cancelled.");
-    return { forgotten: memoryId };
+    return { forgotten: memoryId, quota: memories.noteQuota(memoryContext) };
   }));
 
   const collaboration=context.workspace;
