@@ -25,6 +25,7 @@ export interface RuntimeCapabilities {
 export function runtimeCapabilities(
   driver: string,
   caps: Partial<ProviderCapabilities>,
+  evidence: { isolatedProbe?: boolean } = {},
 ): RuntimeCapabilities {
   const codex = driver === "codex-app-server";
   const agy = driver === "antigravity-acp";
@@ -60,7 +61,7 @@ export function runtimeCapabilities(
       observable: known ? "verified" : "unknown",
       interceptable: "unknown",
     },
-    ephemeralBackgroundRun: "unknown",
+    ephemeralBackgroundRun: flag(evidence.isolatedProbe),
   };
 }
 

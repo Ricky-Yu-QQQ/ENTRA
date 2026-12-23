@@ -51,6 +51,14 @@ describe("resident drivers", () => {
     });
     expect(caps.cancellation.afterCancelResume).toBe("unknown");
     expect(caps.ephemeralBackgroundRun).not.toBe("verified");
+    expect(
+      runtimeCapabilities("codex-app-server", {}, { isolatedProbe: true })
+        .ephemeralBackgroundRun,
+    ).toBe("verified");
+    expect(
+      runtimeCapabilities("codex-app-server", {}, { isolatedProbe: false })
+        .ephemeralBackgroundRun,
+    ).toBe("unsupported");
     expect(caps.resumePromptUpdate).toBe("create_only");
     expect(
       runtimeCapabilities("codex-app-server", {
