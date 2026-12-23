@@ -59,3 +59,22 @@ it("presents an uncertain receipt without exposing payload or enabling retry",as
    expect(actionSummary({...row,status:"completed",result:{phase:"confirmed",version:2,receipt:"secret"}})).toEqual({...publicRecord,phase:"confirmed",version:2});
  } finally{db.close();}
 });
+
+it("deduplicates legacy attempts across turns but keeps explicit operation IDs independent",async()=>{
+ const { connectorOperationId }=await import("../src/external-write.js");
+ expect(connectorOperationId("bot","digest")).toEqual(connectorOperationId("bot","digest"));
+ expect(connectorOperationId("bot","digest","one")).not.toBe(connectorOperationId("bot","digest","two"));
+ expect(connectorOperationId("bot","digest","one")).toBe(connectorOperationId("bot","changed","one"));
+});
+it.each([403,422])("keeps provider rejection %i distinct from missing receipts",async status=>{
+ const db=new EntraDatabase();
+ try {
+  const {ProviderRejection,actionSummary}=await import("../src/external-write.js");
+  const input={requestId:"same",digest:"digest",kind:"github_write_issue"};
+  const send=vi.fn(async()=>{throw new ProviderRejection(status)});
+  for(let i=0;i<2;i++) await expect(externalWrite(db,input,send)).rejects.toThrow("HTTP "+status);
+  expect(send).toHaveBeenCalledOnce();
+  expect(actionSummary(db.listExternalActions()[0])).toMatchObject({phase:"rejected",version:2});
+  await expect(externalWrite(db,{...input,requestId:"new"},async()=>({id:3}))).resolves.toEqual({id:3});
+ }finally{db.close()}
+});

@@ -281,7 +281,7 @@ export function AgentTasks(p: AgentSectionProps) {
                   </div>
                   <For each={current()?.externalActions}>{action => (
                     <p class="detail-meta" title={action.actionId}>
-                      {action.kind} · {action.phase === "confirmed" ? t("已确认", "Confirmed") :
+                      {action.kind} · {action.phase === "rejected" ? t("服务方已拒绝", "Rejected by provider") : action.phase === "confirmed" ? t("已确认", "Confirmed") :
                         t("结果未知，待核实。请在服务端核对，勿重复操作。", "Unconfirmed. Check the provider before repeating the action.")}
                     </p>
                   )}</For>

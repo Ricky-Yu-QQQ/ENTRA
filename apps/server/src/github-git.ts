@@ -71,8 +71,8 @@ async function checkCheckout(path: string, signal: AbortSignal) {
 
 export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   const { service, agentId, reply, track, active, workspace } = tools;
-  function callFor(tool: string, args: { connectionId: string; repository: string }, signal: AbortSignal): Call {
-    return { kind: "github", id: args.connectionId, repository: args.repository, tool, signal };
+  function callFor(tool: string, args: { connectionId: string; repository: string; requestId?:string }, signal: AbortSignal): Call {
+    return { kind: "github", id: args.connectionId, requestId:args.requestId,repository: args.repository, tool, signal };
   }
   mcp.registerTool("github_gh", {
     description: "Run a fixed read-only GitHub CLI query in the granted repository. No shell, custom URLs or flags.",
@@ -159,7 +159,7 @@ export function registerGitTools(mcp: McpServer, tools: GitHubTools) {
   if (!tools.canWrite) return;
   mcp.registerTool("github_git_push", {
     description: "Push an exact local commit from the ENTRA checkout to a named branch. No force push, tags or deletes.",
-    inputSchema: z.object({ ...repositoryArgs, branch, sha: commit }).strict(), annotations: writing,
+    inputSchema: z.object({ ...repositoryArgs, requestId:z.string().uuid().optional(),branch, sha: commit }).strict(), annotations: writing,
   }, (a, { signal }) => reply(async () => {
     service.authorize(agentId, a.connectionId, "github", true, a.repository);
     const path = await checkoutPath(workspace, agentId, a);

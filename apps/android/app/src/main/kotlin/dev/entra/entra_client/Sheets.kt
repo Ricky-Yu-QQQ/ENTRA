@@ -92,7 +92,7 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
             SheetLink("处理审批", data?.string("workspaceTitle")) { open(target, null) }
         }
         data?.objects("externalActions")?.forEach { action ->
-            val receipt = if (action.text("phase") == "confirmed") "已确认" else "结果未知，待核实。请在服务端核对，勿重复操作。"
+            val receipt = if (action.text("phase") == "rejected") "服务方已拒绝" else if (action.text("phase") == "confirmed") "已确认" else "结果未知，待核实。请在服务端核对，勿重复操作。"
             Text("${action.text("kind")} · $receipt", style = MaterialTheme.typography.bodySmall)
         }
         data?.optJSONObject("usage")?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->

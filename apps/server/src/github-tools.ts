@@ -55,13 +55,13 @@ const page = { page: number.max(10000).default(1), limit: number.max(30).default
 const fileInfo = z.object({ name: z.string(), type: z.string(), path: z.string(), size: z.number(), sha });
 const check = z.object({ id: number, name: z.string().nullable(), status: z.string(), conclusion: z.string().nullable(),
   html_url: z.string().nullish(), head_sha: sha.optional(), details_url: z.string().nullish() });
-const createCall = (tool: string, args: { connectionId: string; repository: string }, signal: AbortSignal): Call =>
-  ({ kind: "github", id: args.connectionId, repository: args.repository, tool, signal });
+const createCall = (tool: string, args: { connectionId: string; repository: string; requestId?:string }, signal: AbortSignal): Call =>
+  ({ kind: "github", id: args.connectionId, requestId:args.requestId,repository: args.repository, tool, signal });
 
 export function registerGitHubTools(mcp: McpServer, tools: GitHubTools) {
   const { reply, track, read, write, canWrite } = tools;
   registerGitTools(mcp, tools);
-  const repo = repositoryArgs;
+  const repo = {...repositoryArgs,requestId:z.string().uuid().optional()};
   const target = { ...repo, number };
   mcp.registerTool("github_repository", {
     description: "Read a granted repo, directory, text file, branch list, commit history, PR files, reviews, comments or CI. Pass ref for checks and number (run ID) for jobs. List labels, assignees or recent events.",
