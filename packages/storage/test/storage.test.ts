@@ -1037,3 +1037,174 @@ it("validates agent messages before consuming a dedupe key",()=>{
  expect(db.createAssistantMessage(record).body).toBe(record.body)
  }finally{db.close()}
 })
+
+it.each([false, true])("isolates background-wait resume prompts by relational metadata (unified=%s)", (unified) => {
+  const dir = unified ? mkdtempSync(join(tmpdir(), "entra-storage-bg-")) : undefined;
+  const db = unified ? new EntraDatabase(":memory:", { files: new LocalFileStore(dir!) }) : new EntraDatabase(":memory:");
+  try {
+    const { agent, conversation } = seedConversation(db);
+    const side = db.upsertConversation({
+      id: "side-1", agentId: agent.id, title: "Side", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: now, updatedAt: later,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id });
+    const makeRun = (taskId: string, runId: string, conversationId: string, origin: "chat" | "resume" = "chat",
+      source: "chat" | "task" = "chat", status: "COMPLETED" | "FAILED" = "COMPLETED", errorMessage?: string) => {
+      db.upsertTask({
+        id: taskId, conversationId, agentId: agent.id, title: "Turn", description: "desc",
+        status, attemptCount: 1, source, errorMessage: errorMessage ?? null, createdAt: now, updatedAt: later,
+      }, origin);
+      return db.upsertTaskRun({
+        id: runId, taskId, conversationId, agentId: agent.id, providerId: agent.providerId,
+        attempt: 1, status, startedAt: now, finishedAt: later,
+      });
+    };
+
+    const userRun = makeRun("user-task", "user-run", conversation.id, "chat", "chat");
+    const samePrefix = "Background wait ended. QA-human";
+    const userMsg = db.upsertMessage({
+      id: "user-msg", conversationId: conversation.id, runId: userRun.id, role: "user", content: samePrefix, createdAt: now,
+    });
+
+    const waitInsert = db.sqlite.prepare(
+      "INSERT INTO background_waits(id,conversation_id,run_id,spec,deadline,next_check,state) VALUES(?,?,?,?,?,?,?)",
+    );
+    const timerRun = makeRun("wait-timer", "wait-timer-run", conversation.id, "resume", "chat", "FAILED", "boom");
+    waitInsert.run("wait-timer", conversation.id, userRun.id,
+      JSON.stringify({ condition: "timer", onComplete: "resume", timeout: 1 }), 0, 0, "finished");
+    const timerPrompt = db.upsertMessage({
+      id: "timer-prompt", conversationId: conversation.id, runId: timerRun.id, role: "user",
+      content: 'Background wait ended. internal\n{"instruction":"QA-timer","result":"TIMER"}', createdAt: now,
+    });
+    const timerReply = db.upsertMessage({
+      id: "timer-reply", conversationId: conversation.id, runId: timerRun.id, role: "assistant",
+      content: "Timer reply", createdAt: later,
+    });
+
+    const allRun = makeRun("wait-all", "wait-all-run", conversation.id, "resume", "chat");
+    waitInsert.run("wait-all", conversation.id, userRun.id,
+      JSON.stringify({ condition: "all", taskIds: ["x"], onComplete: "resume", timeout: 10 }), 0, 0, "finished");
+    const allPrompt = db.upsertMessage({
+      id: "all-prompt", conversationId: conversation.id, runId: allRun.id, role: "user",
+      content: 'Background wait ended. internal\n{"instruction":"QA-all","result":"x · COMPLETED"}', createdAt: now,
+    });
+    const steeredId = "steered-user-msg";
+    const steeredText = "Background wait ended. Steered human follow-up";
+    db.upsertTask({
+      id: steeredId, conversationId: conversation.id, agentId: agent.id, title: "Steer", description: steeredText,
+      status: "COMPLETED", attemptCount: 0, source: "chat",
+      checkpointJson: JSON.stringify({ type: "chat-prompt", artifacts: [] }), createdAt: now, updatedAt: later,
+    }, "chat");
+    const steeredMsg = db.upsertMessage({
+      id: steeredId, conversationId: conversation.id, runId: allRun.id, role: "user", content: steeredText, createdAt: later,
+    });
+    if (unified) {
+      expect(db.sqlite.prepare("SELECT 1 FROM confirmed_steers WHERE message_id=? AND run_id=?").get(steeredId, allRun.id)).toBeTruthy();
+    }
+
+    const notifyMsg = db.upsertMessage({
+      id: "notify-msg", conversationId: conversation.id, runId: null, role: "system",
+      content: "← Builder\n设定的 1 秒提醒已到。", createdAt: later,
+      assistantInteraction: { requestId: "wait-notify", kind: "reply", peerAgentId: agent.id, peerName: agent.name, backgroundNotice: true },
+    });
+
+    const orphanedRun = makeRun("wait-orphaned", "wait-orphaned-run", conversation.id, "resume", "chat");
+    const orphanedPrompt = db.upsertMessage({
+      id: "orphaned-prompt", conversationId: conversation.id, runId: orphanedRun.id, role: "user",
+      content: 'Background wait ended. orphaned\n{"instruction":"QA-orphaned"}', createdAt: later,
+    });
+
+    const sideOriginRun = makeRun("side-origin", "side-origin-run", side.id, "chat", "task");
+    const sideWakeRun = makeRun("side-wake", "side-wake-run", side.id, "resume", "chat");
+    db.createAssistantMessage({
+      id: "side-wake-mail", dedupeKey: "background:side-wake", senderRunId: sideOriginRun.id,
+      recipientAgentId: agent.id, recipientWorkspacePath: agent.workspacePath, body: "internal wake",
+      taskId: "side-wake", route: "task", expectsReply: true, createdAt: now,
+    });
+    const sideWakePrompt = db.upsertMessage({
+      id: "side-wake-prompt", conversationId: side.id, runId: sideWakeRun.id, role: "system",
+      content: "← Builder\ninternal wake JSON", createdAt: now,
+    });
+    const sideWakeReply = db.upsertMessage({
+      id: "side-wake-reply", conversationId: side.id, runId: sideWakeRun.id, role: "assistant",
+      content: "Side reply", createdAt: later,
+    });
+    const branched = db.upsertConversation({
+      id: "side-branch", agentId: agent.id, title: "Branch", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: later, updatedAt: later,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: side.id });
+    const branchCopy = db.upsertMessage({
+      id: "branch-copy", conversationId: branched.id, runId: null, role: "user",
+      content: timerPrompt.content, createdAt: later,
+    });
+    db.recordBranchSource(branchCopy.id, timerPrompt.id);
+
+    const visibleMain = db.listMessages(conversation.id).map((m) => m.id);
+    expect(visibleMain).toContain(userMsg.id);
+    expect(visibleMain).toContain(timerReply.id);
+    expect(visibleMain).toContain(steeredMsg.id);
+    expect(visibleMain).toContain(notifyMsg.id);
+    expect(visibleMain).not.toContain(timerPrompt.id);
+    expect(visibleMain).not.toContain(allPrompt.id);
+    if (unified) expect(visibleMain).not.toContain(orphanedPrompt.id);
+
+    expect(db.listMessages(side.id).map((m) => m.id)).toEqual([sideWakeReply.id]);
+    expect(db.listMessages(branched.id)).toEqual([]);
+
+    expect(db.isBackgroundWaitResumeTask("wait-timer", conversation.id)).toBe(true);
+    expect(db.isBackgroundWaitResumeTask("side-wake", side.id)).toBe(true);
+    expect(db.isBackgroundWaitResumeTask("wait-orphaned", conversation.id)).toBe(unified);
+    expect(db.isInternalTask("wait-timer")).toBe(true);
+    expect(db.isInternalTask("side-wake")).toBe(true);
+    expect(db.isInternalTask("user-task")).toBe(false);
+
+    expect(db.isHiddenBackgroundWaitPrompt(userMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(timerPrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(allPrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(steeredMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(notifyMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(sideWakePrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(branchCopy.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(orphanedPrompt.id)).toBe(unified);
+
+    expect(db.hasUserPrompt(userRun)).toBe(true);
+    expect(db.hasUserPrompt(timerRun)).toBe(false);
+    expect(db.hasUserPrompt(allRun)).toBe(true);
+    expect(db.hasUserPrompt(sideWakeRun)).toBe(false);
+    expect(db.promptReceipt(conversation.id, timerRun.id)).toBeUndefined();
+    expect(db.promptReceipt(conversation.id, timerRun.id, timerPrompt.id)).toBeUndefined();
+    expect(db.promptReceipt(conversation.id, userRun.id)?.id).toBe(userMsg.id);
+    expect(db.promptFailures(conversation.id)[timerPrompt.id]).toBeUndefined();
+    expect(db.promptFailures(conversation.id)[timerReply.id]).toBe("failed");
+
+    expect(db.latestConversationPreviews()[conversation.id]?.content).toBe(unified ? steeredText : orphanedPrompt.content);
+    expect(db.latestAssistantReplies()[side.id]).toBe(sideWakeReply.seq);
+
+    const historyIds = db.sqlite.prepare(
+      `SELECT id FROM messages WHERE conversation_id = ? AND ${db.threadHistoryFilter("messages")} ORDER BY seq`,
+    ).all(conversation.id).map((r) => String(r.id));
+    expect(historyIds).toContain(userMsg.id);
+    expect(historyIds).toContain(timerReply.id);
+    expect(historyIds).toContain(steeredMsg.id);
+    expect(historyIds).not.toContain(timerPrompt.id);
+    expect(historyIds).not.toContain(allPrompt.id);
+    if (unified) expect(historyIds).not.toContain(orphanedPrompt.id);
+
+    const child = db.upsertConversation({
+      id: "child-ws", agentId: agent.id, title: "Child", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: now, updatedAt: now,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id });
+    db.upsertTask({
+      id: "child-task", conversationId: child.id, agentId: agent.id, title: "Child", description: "work",
+      status: "RUNNING", attemptCount: 0, source: "task", createdAt: now, updatedAt: now,
+    }, "task");
+    db.createAssistantMessage({
+      id: "child-mail", dedupeKey: "child-mail", senderRunId: timerRun.id, recipientAgentId: agent.id,
+      recipientWorkspacePath: agent.workspacePath, body: "work", taskId: "child-task", route: "task",
+      expectsReply: true, createdAt: now,
+    });
+    expect(db.singleActiveWorkspaceTask(conversation.id, child.id)).toBeUndefined();
+  } finally {
+    db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
