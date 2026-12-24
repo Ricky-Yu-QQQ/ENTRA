@@ -36,16 +36,41 @@ export type AssistantMessageRecord = typeof schema.assistantMessages.$inferSelec
 type AssistantChatScope = Pick<Conversation, "agentId" | "projectId" | "workspacePath">;
 export type ChannelDelivery = typeof schema.channelDeliveries.$inferSelect;
 
-export const threadHistoryRoles = `(role IN ('user', 'assistant') OR (role = 'system' AND (
-  id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
-  OR id IN (SELECT message_id FROM thread_branch_messages)
+function isBackgroundWaitTaskSql(runAlias: string, conversationExpr: string, unified: boolean): string {
+  const unifiedMatch = unified
+    ? ` OR EXISTS (SELECT 1 FROM turn_metadata bg_tm WHERE bg_tm.id = ${runAlias}.task_id AND bg_tm.origin_kind = 'resume' AND bg_tm.source = 'chat')`
+    : "";
+  return `(EXISTS (SELECT 1 FROM background_waits bg_w WHERE bg_w.id = ${runAlias}.task_id AND bg_w.conversation_id = ${conversationExpr} AND coalesce(json_extract(bg_w.spec, '$.onComplete'), 'resume') = 'resume') OR EXISTS (SELECT 1 FROM assistant_messages bg_mail WHERE bg_mail.task_id = ${runAlias}.task_id AND bg_mail.dedupe_key = 'background:' || ${runAlias}.task_id)${unifiedMatch})`;
+}
+
+function directHiddenBackgroundWaitPromptSql(alias: string, unified: boolean): string {
+  const realPromptTask = `EXISTS (SELECT 1 FROM tasks bg_q WHERE bg_q.id = ${alias}.id AND bg_q.conversation_id = ${alias}.conversation_id AND bg_q.source = 'chat' AND CASE WHEN json_valid(bg_q.checkpoint_json) THEN json_extract(bg_q.checkpoint_json, '$.type') = 'chat-prompt' ELSE 0 END)`;
+  const confirmedSteer = unified
+    ? ` OR EXISTS (SELECT 1 FROM confirmed_steers bg_cs WHERE bg_cs.message_id = ${alias}.id AND bg_cs.run_id = ${alias}.run_id)`
+    : "";
+  const waitTaskUser = isBackgroundWaitTaskSql("bg_r", `${alias}.conversation_id`, unified);
+  const waitTaskSystem = isBackgroundWaitTaskSql("bg_r", `${alias}.conversation_id`, false);
+  return `((${alias}.role = 'user' AND ${alias}.run_id IS NOT NULL AND NOT (${realPromptTask}${confirmedSteer}) AND EXISTS (SELECT 1 FROM task_runs bg_r WHERE bg_r.id = ${alias}.run_id AND bg_r.conversation_id = ${alias}.conversation_id AND ${waitTaskUser})) OR (${alias}.role = 'system' AND ${alias}.run_id IS NOT NULL AND coalesce(json_extract(${alias}.assistant_interaction, '$.backgroundNotice'), 0) = 0 AND json_extract(${alias}.assistant_interaction, '$.approvalId') IS NULL AND coalesce(json_extract(${alias}.assistant_interaction, '$.kind'), '') NOT IN ('sent', 'reply') AND EXISTS (SELECT 1 FROM task_runs bg_r WHERE bg_r.id = ${alias}.run_id AND bg_r.conversation_id = ${alias}.conversation_id AND ${waitTaskSystem})))`;
+}
+
+export function hiddenBackgroundWaitPromptSql(alias = "messages", unified = false): string {
+  return `(${directHiddenBackgroundWaitPromptSql(alias, unified)} OR (${alias}.run_id IS NULL AND EXISTS (SELECT 1 FROM thread_branch_messages bg_bm JOIN messages bg_src ON bg_src.id = bg_bm.source_message_id WHERE bg_bm.message_id = ${alias}.id AND ${directHiddenBackgroundWaitPromptSql("bg_src", unified)})))`;
+}
+
+function threadHistoryRolesSql(alias = "messages"): string {
+  return `(${alias}.role IN ('user', 'assistant') OR (${alias}.role = 'system' AND (
+  ${alias}.id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+  OR ${alias}.id IN (SELECT message_id FROM thread_branch_messages)
   OR EXISTS (
-    SELECT 1 FROM task_runs r WHERE r.id = messages.run_id AND (
+    SELECT 1 FROM task_runs r WHERE r.id = ${alias}.run_id AND (
       EXISTS (SELECT 1 FROM assistant_messages mail WHERE mail.task_id = r.task_id)
       OR EXISTS (SELECT 1 FROM channel_deliveries room WHERE room.task_id = r.task_id)
     )
   )
 )))`;
+}
+
+export const threadHistoryRoles = `(${threadHistoryRolesSql("messages")} AND NOT ${hiddenBackgroundWaitPromptSql("messages", false)})`;
 
 type MemoryRow = typeof schema.memories.$inferSelect;
 type MemorySourceRow = typeof schema.memorySources.$inferSelect;
@@ -406,11 +431,40 @@ export class EntraDatabase {
     return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
   }
 
+  visibleMessagesFilter(alias = "messages"): string {
+    return `NOT ${hiddenBackgroundWaitPromptSql(alias, this.unified)}`;
+  }
+
+  threadHistoryFilter(alias = "messages"): string {
+    return `(${threadHistoryRolesSql(alias)} AND ${this.visibleMessagesFilter(alias)})`;
+  }
+
+  isBackgroundWaitResumeTask(taskId: string, conversationId?: string): boolean {
+    const scope = conversationId === undefined ? "" : " AND conversation_id = ?";
+    const args = conversationId === undefined ? [taskId] : [taskId, conversationId];
+    if (this.sqlite.prepare(
+      `SELECT 1 FROM background_waits WHERE id = ?${scope} AND coalesce(json_extract(spec, '$.onComplete'), 'resume') = 'resume' LIMIT 1`,
+    ).get(...args)) return true;
+    if (this.sqlite.prepare(
+      "SELECT 1 FROM assistant_messages WHERE task_id = ? AND dedupe_key = 'background:' || ? LIMIT 1",
+    ).get(taskId, taskId)) return true;
+    if (this.unified && this.sqlite.prepare(
+      `SELECT 1 FROM turn_metadata WHERE id = ?${scope} AND origin_kind = 'resume' AND source = 'chat' LIMIT 1`,
+    ).get(...args)) return true;
+    return false;
+  }
+
+  isHiddenBackgroundWaitPrompt(messageId: string): boolean {
+    return !!this.sqlite.prepare(
+      `SELECT 1 FROM messages WHERE id = ? AND ${hiddenBackgroundWaitPromptSql("messages", this.unified)} LIMIT 1`,
+    ).get(messageId);
+  }
+
   latestAssistantReplies(hiddenSources: readonly string[] = []): Record<string, number> {
     const rows = this.sqlite.prepare(`
       WITH excluded AS (SELECT value FROM json_each(?))
       SELECT id, (
-        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND (
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND ${this.visibleMessagesFilter("messages")} AND (
           role = 'assistant' OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
@@ -427,7 +481,7 @@ export class EntraDatabase {
       SELECT c.id, m.seq, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND assistant_interaction IS NULL AND (
+        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND ${this.visibleMessagesFilter("messages")} AND assistant_interaction IS NULL AND (
           role IN ('user', 'assistant')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
@@ -468,15 +522,17 @@ export class EntraDatabase {
 
   getMessage = (id: string): MessageRecord | undefined => this.messages.get(id);
   listMessages = (conversationId: string): MessageRecord[] => this.messages.list(
-    eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
+    and(eq(schema.messages.conversationId, conversationId), sql.raw(this.visibleMessagesFilter("messages"))),
+    [asc(schema.messages.seq)],
   );
 
   promptReceipt(conversationId: string, runId: string, requestId?: string): MessageRecord | undefined {
     const id = requestId ?? this.sqlite.prepare(
-      "SELECT id FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' ORDER BY seq LIMIT 1"
+      `SELECT id FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' AND ${this.visibleMessagesFilter("messages")} ORDER BY seq LIMIT 1`
     ).get(conversationId, runId)?.id;
     const message = typeof id === "string" ? this.getMessage(id) : undefined;
-    if (message?.conversationId === conversationId && message.runId === runId && message.role === "user") return message;
+    if (message?.conversationId === conversationId && message.runId === runId && message.role === "user"
+      && !this.isHiddenBackgroundWaitPrompt(message.id)) return message;
   }
 
   // Anchor a safe failure category to the last reply or unanswered prompt. Never expose raw provider errors.
@@ -495,6 +551,7 @@ export class EntraDatabase {
       JOIN messages m ON m.id = (
         SELECT a.id FROM messages a
         WHERE a.conversation_id = r.conversation_id AND a.run_id = r.id
+          AND ${this.visibleMessagesFilter("a")}
           AND (a.role = 'user' OR (a.role = 'assistant' AND length(trim(a.content)) > 0))
         ORDER BY a.seq DESC LIMIT 1
       )
@@ -647,8 +704,9 @@ export class EntraDatabase {
   }
 
   hasUserPrompt(run: Pick<TaskRun, "id" | "conversationId">): boolean {
-    return !!this.sqlite.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' LIMIT 1")
-      .get(run.conversationId, run.id);
+    return !!this.sqlite.prepare(
+      `SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' AND ${this.visibleMessagesFilter("messages")} LIMIT 1`,
+    ).get(run.conversationId, run.id);
   }
 
   shouldSummarizeWorkspace(run: Pick<TaskRun, "id" | "conversationId" | "taskId">): boolean {
@@ -670,7 +728,7 @@ export class EntraDatabase {
       JOIN task_runs sender ON sender.id = mail.sender_run_id AND sender.agent_id = task.agent_id
       WHERE mail.route = 'task' AND sender.conversation_id = ? AND task.conversation_id = ?
         AND task.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
-        AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user')
+        AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user' AND ${this.visibleMessagesFilter("messages")})
       LIMIT 2
     `).all(originId, workspaceId);
     return groups.length === 1 && typeof groups[0].id === "string" ? groups[0].id : undefined;
@@ -758,7 +816,7 @@ export class EntraDatabase {
   isInternalTask(id: string): boolean {
     const message = this.findAssistantMessage({ taskId: id });
     return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id) ||
-      !!this.assistantReplyForTask(id);
+      !!this.assistantReplyForTask(id) || this.isBackgroundWaitResumeTask(id);
   }
 
   pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean, channelPrompt?: string) {

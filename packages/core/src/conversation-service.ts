@@ -297,7 +297,7 @@ export class ConversationService {
         throw new ServiceError(409, "Open a private thread before creating a side thread.");
       }
       const boundary = branchMessageId === undefined ? undefined : this.database.getMessage(branchMessageId);
-      if (branchMessageId && (!boundary || boundary.conversationId !== parent.id)) {
+      if (branchMessageId && (!boundary || boundary.conversationId !== parent.id || this.database.isHiddenBackgroundWaitPrompt(boundary.id))) {
         throw new ServiceError(404, "The branch point was not found in this thread.");
       }
       const floor = boundary ? this.execution.branchHistoryFloor(parent) : 0;
@@ -394,7 +394,7 @@ export class ConversationService {
     }
     const conversation = this.getConversation(conversationId);
     const target = replyToMessageId ? this.database.getMessage(replyToMessageId) : undefined;
-    if (replyToMessageId && target?.conversationId !== conversation.id) {
+    if (replyToMessageId && (target?.conversationId !== conversation.id || this.database.isHiddenBackgroundWaitPrompt(target.id))) {
       throw new ServiceError(404, "The reply target was not found in this conversation.");
     }
     if (target && target.seq <= this.execution.branchHistoryFloor(conversation)) {
@@ -571,7 +571,7 @@ export class ExecutionCoordinator {
     const thread = this.database.getThread(conversationId);
     if (thread?.kind === "channel" || thread?.archivedAt) return;
     const latest = this.database.sqlite.prepare(
-      "SELECT id, run_id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1",
+      `SELECT id, run_id FROM messages WHERE conversation_id = ? AND role = 'user' AND ${this.database.visibleMessagesFilter("messages")} ORDER BY seq DESC LIMIT 1`,
     ).get(conversationId);
     if (typeof latest?.run_id !== "string" || typeof latest.id !== "string") return;
     // Direct prompts record run_started before their initial task update. Scheduled tasks record the claim first.
@@ -580,7 +580,7 @@ export class ExecutionCoordinator {
     ).get(latest.run_id);
     if (firstEvent?.type === "run_started") {
       const first = this.database.sqlite.prepare(
-        "SELECT id FROM messages WHERE run_id = ? AND role = 'user' ORDER BY seq LIMIT 1",
+        `SELECT id FROM messages WHERE run_id = ? AND role = 'user' AND ${this.database.visibleMessagesFilter("messages")} ORDER BY seq LIMIT 1`,
       ).get(latest.run_id);
       if (first?.id === latest.id) return latest.id;
     }
@@ -973,13 +973,14 @@ export class ExecutionCoordinator {
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: channelDelivery ? this.database.getChannelMessage(channelDelivery.promptMessageId)?.artifacts : queued?.artifacts,
       };
+      const backgroundWaitResume = this.database.isBackgroundWaitResumeTask(run.taskId, conversation.id);
       if (queued) {
         const message = this.database.upsertMessage({
           id: task.id, conversationId: conversation.id, runId: run.id, role: "user", content: current.description,
           createdAt: run.startedAt, artifacts: queued.artifacts, replyToMessageId: replyTo?.message.id, replyToPart: queued.replyToPart,
         });
         this.journal.append(runEvent(run, "message_added", { message }, run.startedAt));
-      } else if (!this.database.assistantReplyForTask(run.taskId)) {
+      } else if (!this.database.assistantReplyForTask(run.taskId) && !backgroundWaitResume) {
         this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
       }
       this.database.afterCommit(() => {
@@ -1391,13 +1392,14 @@ export class ExecutionCoordinator {
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
       const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
+      const backgroundWaitResume = this.database.isBackgroundWaitResumeTask(run.taskId, conversation.id);
       const mountMcp = () => {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
           publishUser: (content,kind,to,reviews,intent)=>this.publishUser(execution,content,kind,to,reviews,intent),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
-          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
+          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request || backgroundWaitResume,
           ...(!workspaceInbox?.request && (!execution.assistantRequest ||
               this.database.getTaskRun(execution.assistantRequest.senderRunId)?.agentId === agent.id) &&
             !(execution.channelDelivery && this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?")
@@ -1509,6 +1511,7 @@ export class ExecutionCoordinator {
       });
       execution.backgroundInput = (thread?.kind === "main" && !!(
           this.database.assistantReplyForTask(run.taskId) ||
+          backgroundWaitResume ||
           (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
           workspaceInbox?.request?.manual
         ));

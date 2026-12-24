@@ -874,7 +874,7 @@ export class AssistantMessaging {
     const context = root && this.taskUpdateContext(root);
     if (!root || !context || context.target.id !== source.conversationId || context.origin.id === context.target.id) return;
     const task = tasks.createTask({ agentId: source.agentId, title: root.title, conversationId: source.conversationId,
-      description: "Waiting for a background result", autoStart: true, source: "chat" }, { id, deferStart: true });
+      description: "Waiting for a background result", autoStart: true, source: "chat" }, { id, deferStart: true, origin: "resume" });
     this.recordTaskUpdate(context.run, context.sender, task, "background:" + id, true, root.id);
   }
 
@@ -1644,18 +1644,20 @@ export class AssistantMessaging {
     const resultId = workspaceResultId(noticeTaskId ?? task.id, attemptCount);
     const privateReport = ownWorkspace && !channelWorkspace && !request.promptMessageId && group.length > 0;
     const finalText = privateReport && messageId ? this.database.getMessage(messageId)?.content.trim() || text : text;
+    const label = (memberRequest: AssistantMessageRecord) => memberRequest.dedupeKey.startsWith("background:")
+      ? "Background wait continuation" : memberRequest.body.slice(0, 400);
     const report = request.promptMessageId
-      ? `${status} · ${request.body.slice(0, 400)}\n${errorMessage || (messageId && this.database.getMessage(messageId)?.content) || text}`
+      ? `${status} · ${label(request)}\n${errorMessage || (messageId && this.database.getMessage(messageId)?.content) || text}`
       : pending && !channelWorkspace && status === "COMPLETED"
-      ? [`${status} · ${request.body.slice(0, 400)}\n${finalText}`,
-          ...outstanding.map(item => `Pending · ${item.request.body.slice(0, 400)}`)].join("\n")
+      ? [`${status} · ${label(request)}\n${finalText}`,
+          ...outstanding.map(item => `Pending · ${label(item.request)}`)].join("\n")
       : group.length && !pending && !this.database.getMessage(resultId)
       ? group.filter(item => !item.request.steeredRunId && (channelWorkspace ||
           item.request.replyMessageId !== workspaceResultId(item.task.id, item.request.replyAttempt))).map(({ request: memberRequest, task: member }) => {
         const outcome = member.id === task.id ? { status, content: finalText, messageId } : this.taskOutcome(member);
         const final = privateReport && outcome.messageId ? this.database.getMessage(outcome.messageId)?.content : undefined;
         const result = (privateReport && (member.id === task.id ? errorMessage : member.errorMessage)) || final?.trim() || outcome.content.trim() || this.interruptedSteer(member) || (isTerminalTask(outcome.status) ? terminalReplies[outcome.status] : "");
-        return `${outcome.status} · ${memberRequest.body.slice(0, 400)}\n${result}`;
+        return `${outcome.status} · ${label(memberRequest)}\n${result}`;
       }).join("\n\n") : undefined;
     const groupStatus = group.some(({ task: member }) => member.status === "FAILED") ? "FAILED"
       : group.some(({ task: member }) => member.status === "CANCELLED") ? "CANCELLED" : status;

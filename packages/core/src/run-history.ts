@@ -1,6 +1,6 @@
 import { encodePromptData } from "@entra/cognition";
 import type { TaskRun } from "@entra/contracts";
-import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
+import type { EntraDatabase } from "@entra/storage";
 import type { ThreadSummary } from "./thread-compactions.js";
 
 export const historicalText = `CASE WHEN json_array_length(artifacts)>0 THEN
@@ -43,11 +43,12 @@ export class RunHistory {
     return this.database.transaction(() => {
       const continuation = verifiedScope ? compacted : undefined;
       const olderFloor = continuation?.throughSeq ?? historyAfterSeq;
+      const historyFilter = this.database.threadHistoryFilter("messages");
       const recent = this.database.sqlite.prepare(`
         SELECT id AS messageId, seq, role, substr(${historicalText}, 1, 1000) AS excerpt
         FROM messages
         WHERE conversation_id = ? AND run_id IS NOT ? AND seq > ?
-          AND ${threadHistoryRoles} AND (content <> '' OR json_array_length(artifacts)>0)
+          AND ${historyFilter} AND (content <> '' OR json_array_length(artifacts)>0)
         ORDER BY seq DESC LIMIT ?
       `).all(run.conversationId, run.id, olderFloor, recentLimit) as unknown as HistoryExcerpt[];
       if (!recent.length && !continuation) return input;
@@ -76,10 +77,11 @@ export class RunHistory {
     `).get(run.conversationId) as HistoryCheckpoint | undefined;
     const reusable = checkpoint?.history_after_seq === historyAfterSeq && checkpoint.before_seq <= beforeSeq;
     const prior: string[] = reusable ? JSON.parse(checkpoint.source_ids) : [];
+    const historyFilter = this.database.threadHistoryFilter("messages");
     const readPrior = sqlite.prepare(`
       SELECT id AS messageId, seq, role, substr(${historicalText}, 1, 4000) AS excerpt
       FROM messages WHERE id = ? AND conversation_id = ? AND seq > ? AND seq < ? AND run_id IS NOT ?
-        AND ${threadHistoryRoles} AND (content <> '' OR json_array_length(artifacts)>0)
+        AND ${historyFilter} AND (content <> '' OR json_array_length(artifacts)>0)
     `);
     const previous = prior.flatMap((id) => {
       const row = readPrior.get(id, run.conversationId, historyAfterSeq, beforeSeq, run.id) as HistoryExcerpt | undefined;
@@ -90,7 +92,7 @@ export class RunHistory {
     const incoming = sqlite.prepare(`
       SELECT id AS messageId, seq, role, substr(${historicalText}, 1, 4000) AS excerpt
       FROM messages WHERE conversation_id = ? AND seq >= ? AND seq < ? AND run_id IS NOT ?
-        AND ${threadHistoryRoles} AND (content <> '' OR json_array_length(artifacts)>0)
+        AND ${historyFilter} AND (content <> '' OR json_array_length(artifacts)>0)
       ORDER BY seq ASC
     `).iterate(run.conversationId, fromSeq, beforeSeq, run.id) as unknown as Iterable<HistoryExcerpt>;
     const selected = new Map<string, ReturnType<typeof summarizeMessage>>();

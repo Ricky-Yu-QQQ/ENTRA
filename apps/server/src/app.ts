@@ -2163,7 +2163,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
       const { version } = parseBody(z.object({ version: z.string().regex(/^[a-f0-9]{64}$/u) }), request.query);
       const row = database!.getMessage(messageId);
-      if (!row || row.conversationId !== id) throw new ServiceError(404, "Message not found");
+      if (!row || row.conversationId !== id || database!.isHiddenBackgroundWaitPrompt(row.id)) throw new ServiceError(404, "Message not found");
       const { traceSteps } = MessageSchema.parse(row);
       if (traceVersion(traceSteps) !== version) throw new ServiceError(409, "Message trace changed");
       return processView(traceSteps, parseBody(processQuery, request.query));

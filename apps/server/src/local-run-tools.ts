@@ -4,7 +4,7 @@ import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictErro
   type SkillEngine } from "@entra/cognition";
 import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
-import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
+import type { EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -141,7 +141,8 @@ export function createRunToolServer(
       for (const ref of summary.evidence ?? []) {
         const message = database.getMessage(ref.messageId);
         if (!message || message.conversationId!==run.conversationId || message.seq<=historyAfterSeq ||
-            message.role==="system" || (ref.artifactId && !message.artifacts.some(item=>item.id===ref.artifactId)))
+            message.role==="system" || database.isHiddenBackgroundWaitPrompt(message.id) ||
+            (ref.artifactId && !message.artifacts.some(item=>item.id===ref.artifactId)))
           throw new ServiceError(403,"Evidence unavailable");
       }
       database.sqlite.prepare("INSERT OR IGNORE INTO staged_results VALUES (?,?,?,?,?)").run(run.id,taskId,revision,requestId,data);
@@ -151,12 +152,13 @@ export function createRunToolServer(
     })));
   }
   if (!worker) registerPlanningTools(mcp, context, database, reply);
+  const historyFilter = database.threadHistoryFilter("messages");
   if (connectors) registerConnectorTools(mcp, context, connectors, reply,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
         message.artifacts.some(item => item.id === artifactId) &&
-        !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId);
+        !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${historyFilter}`).get(messageId);
     }, receiptGate.check, database);
 
   mcp.registerTool("history_search", {
@@ -177,7 +179,7 @@ export function createRunToolServer(
       ), hits AS (
         SELECT id, role, seq, created_at, content || coalesce((SELECT char(10)||group_concat(json_extract(value,'$.name'),char(10)) FROM json_each(messages.artifacts)),'') AS content, tid, kind, title, NULL AS authorAgentId
         FROM sources JOIN messages ON conversation_id=tid
-        WHERE cid IS NULL AND seq>lo AND run_id IS NOT ? AND ${threadHistoryRoles}
+        WHERE cid IS NULL AND seq>lo AND run_id IS NOT ? AND ${historyFilter}
         UNION ALL
         SELECT id, CASE WHEN author_agent_id IS NULL THEN 'user' ELSE 'assistant' END, seq, created_at,
           content, tid, kind, title, author_agent_id
@@ -229,14 +231,14 @@ export function createRunToolServer(
     }
     const message = database.getMessage(messageId);
     if (!message || message.conversationId !== conversationId || message.seq <= floor ||
-        !database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId)) {
+        !database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${historyFilter}`).get(messageId)) {
       throw new ServiceError(404, "Message not found in the available conversation history.");
     }
     const nearby = (direction: "before" | "after", count: number) => database.sqlite.prepare(`
       SELECT id, role, seq, created_at AS createdAt, substr(content, 1, 320) AS excerpt
       FROM messages
       WHERE conversation_id = ? AND seq > ? AND seq ${direction === "before" ? "<" : ">"} ?
-        AND ${threadHistoryRoles}
+        AND ${historyFilter}
       ORDER BY seq ${direction === "before" ? "DESC" : "ASC"} LIMIT ?
     `).all(conversationId, floor, message.seq, count) as MessageExcerpt[];
     const { id, role, seq, createdAt, content } = message;

@@ -348,7 +348,7 @@ export class DreamAgent {
       if ((input.conversationId !== undefined && input.conversationId !== conversation.id) ||
           (conversation.projectId ?? null) !== projectId) continue;
       const messages = input.range ? this.database.sqlite.prepare(
-        "SELECT id,role,content,created_at AS createdAt FROM messages WHERE conversation_id=? AND seq>? AND seq<=? AND role IN ('user','assistant') ORDER BY seq"
+        `SELECT id,role,content,created_at AS createdAt FROM messages WHERE conversation_id=? AND seq>? AND seq<=? AND role IN ('user','assistant') AND ${this.database.visibleMessagesFilter("messages")} ORDER BY seq`
       ).all(conversation.id,input.range.afterSeq,input.range.throughSeq) as unknown as DreamTranscriptMessage[] :
         this.database.listMessages(conversation.id)
         .filter(({ role, createdAt }) => {
