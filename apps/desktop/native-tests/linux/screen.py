@@ -584,10 +584,24 @@ def trace_reader(desktop, bot, conversation_id):
                        if node.get_name() == "Reader workspace" and visible(node)), None)))
     desktop.control("消息", Atspi.Role.ENTRY)
     prompt("Fixture trace reader")
-    group = desktop.wait_for("AT-SPI Reader B group", lambda: next((node for node in descendants(desktop.window)
-                             if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
-                             and "Reader B" in (node.get_name() or "")), None))
-    desktop.click(group)
+    def reader_group():
+        return next((node for node in descendants(desktop.window)
+                     if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                     and "Reader A" in (node.get_name() or "")
+                     and "Reader B" in (node.get_name() or "")), None)
+
+    def open_reader_group():
+        node = reader_group()
+        if node is None:
+            return None
+        if has_state(node, Atspi.StateType.EXPANDED):
+            return node
+        desktop.click(node)
+        time.sleep(0.15)
+        node = reader_group()
+        return node if node is not None and has_state(node, Atspi.StateType.EXPANDED) else None
+
+    desktop.wait_for("AT-SPI Reader A/B group expanded", open_reader_group)
     step_a = desktop.wait_for("AT-SPI Reader A step", lambda: next((node for node in descendants(desktop.window)
                               if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
                               and (node.get_name() or "").startswith("Reader A")
