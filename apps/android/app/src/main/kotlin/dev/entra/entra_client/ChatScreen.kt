@@ -544,7 +544,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     if (showLoadError) Box(Modifier.fillMaxWidth().padding(top = headerHeight)) {
-                        transcript.error?.let { RetryRow(it, "重试") { model.load(chat) } }
+                        transcript.error?.let { RetryRow(it, "重试") { model.load(chat, force = true) } }
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = null, indication = null) {
                         selectedRowId = null

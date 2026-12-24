@@ -70,6 +70,9 @@ it("persists compact pages and versioned traces separately and clears them on re
     rows.push(message(31));
     const delta = historyPage(rows, {}, {}, page.historyVersion, { limit: 30 });
     rememberPeerRead(cache, "first", hostId, resource + page.historyVersion, { ...delta, promptFailures: {} });
+    // A stale HTTP 200 full snapshot with a lower max seq must not overwrite the newer cached entry.
+    const stale = historyPage(rows.slice(0, 31), {}, {}, "0", { limit: 30 });
+    rememberPeerRead(cache, "first", hostId, resource + "0", { ...stale, promptFailures: {} });
     db.close();
     db = new DatabaseSync(file);
     cache = new PeerChatCache(db);
