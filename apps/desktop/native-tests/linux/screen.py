@@ -668,7 +668,7 @@ def local_stream_scroll(desktop, bot, conversation_id, channel_id):
 
     desktop.click(desktop.control("Linux Scroll Room"))
     desktop.click(desktop.control("知道了"))
-    composer = desktop.control("发送群聊消息")
+    composer = desktop.control("群聊消息", Atspi.Role.ENTRY)
     room_url = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/channels/{channel_id}"
 
     def send_group(content):
