@@ -370,6 +370,177 @@ test("keeps the Bot menu in view below a caret near the top of the window", asyn
   await expect(sent).toHaveAttribute("data-source", token);
 });
 
+test("deletes resolved Bot mentions atomically without reopening the menu", async ({ page, request }) => {
+  for (const name of ["Alpha", "Alpha Pro", "重名核验", "重名核验"]) {
+    await expect(await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } })).toBeOK();
+  }
+  await page.reload();
+  const source = page.locator(".composer textarea");
+  const inline = page.locator(".inline-draft");
+  const editor = page.getByRole("textbox", { name: "消息", exact: true });
+  const menu = page.getByRole("listbox", { name: "提及 Bot" });
+  const mentions = inline.locator(".message-bot-mention");
+  const pick = async (name: string) => {
+    await menu.getByRole("option").filter({ has: page.getByText(name, { exact: true }) }).click();
+  };
+  const selection = () => source.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd]);
+
+  // Only mention + auto trailing space: 1st Backspace removes space without reopening menu,
+  // 2nd Backspace is intercepted atomically and clears mention + binding with caret at 0.
+  await editor.fill("@");
+  await expect(menu).toBeVisible();
+  await pick("Alpha");
+  await expect(inline).toBeVisible();
+  await expect(mentions).toHaveText(["@Alpha"]);
+  await expect(source).toHaveValue("@Alpha ");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("@Alpha");
+  await expect(mentions).toHaveText(["@Alpha"]);
+  await expect(menu).toBeHidden();
+  await inline.evaluate((node) => {
+    const events: string[] = [];
+    (window as unknown as { __beforeInputs: string[] }).__beforeInputs = events;
+    node.addEventListener("beforeinput", (event) => {
+      events.push((event as InputEvent).inputType);
+    });
+  });
+  await editor.press("Backspace");
+  expect(await page.evaluate(() => (window as unknown as { __beforeInputs: string[] }).__beforeInputs)).toEqual([]);
+  await expect(inline).toBeHidden();
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("");
+  expect(await selection()).toEqual([0, 0]);
+  await expect(menu).toBeHidden();
+
+  // Duplicate-name mention: 1st Backspace removes trailing space, 2nd removes mention + Bot ID binding.
+  await editor.fill("@重名核验");
+  await expect(menu.getByRole("option")).toHaveCount(2);
+  await editor.press("Enter");
+  await expect(mentions).toHaveText(["@重名核验"]);
+  await expect(source).toHaveValue(/^@重名核验 \(Bot ID [^)]+\) $/u);
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(source).toHaveValue(/^@重名核验 \(Bot ID [^)]+\)$/u);
+  await expect(mentions).toHaveText(["@重名核验"]);
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(inline).toBeHidden();
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("");
+  expect(await selection()).toEqual([0, 0]);
+  await expect(menu).toBeHidden();
+
+  // Caret immediately right of mention with surrounding text: one Backspace removes the mention and keeps caret at start.
+  await editor.fill("前文 @");
+  await pick("Alpha");
+  await page.keyboard.insertText("后文");
+  await expect(source).toHaveValue("前文 @Alpha 后文");
+  for (let i = 0; i < 3; i++) await editor.press("ArrowLeft");
+  expect(await selection()).toEqual([9, 9]);
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(inline).toBeHidden();
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("前文  后文");
+  expect(await selection()).toEqual([3, 3]);
+  await expect(menu).toBeHidden();
+  await page.keyboard.insertText("中");
+  await expect(source).toHaveValue("前文 中 后文");
+
+  // Caret immediately left of mention: one Delete removes the mention and keeps caret at start.
+  await editor.fill("前文 @");
+  await pick("Alpha");
+  await page.keyboard.insertText("后文");
+  await expect(source).toHaveValue("前文 @Alpha 后文");
+  await editor.evaluate((field) => window.getSelection()?.collapse(field, 0));
+  for (let i = 0; i < 3; i++) await editor.press("ArrowRight");
+  expect(await selection()).toEqual([3, 3]);
+  await editor.press("Delete");
+  await expect(inline).toBeHidden();
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("前文  后文");
+  expect(await selection()).toEqual([3, 3]);
+  await expect(menu).toBeHidden();
+
+  // Esc before Backspace: menu stays closed and mention deletes cleanly.
+  await editor.fill("@");
+  await pick("Alpha");
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("@Alpha");
+  await expect(menu).toBeHidden();
+  await editor.press("Escape");
+  await editor.press("Backspace");
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("");
+  expect(await selection()).toEqual([0, 0]);
+  await expect(menu).toBeHidden();
+
+  await editor.fill("@");
+  await pick("Alpha");
+  await page.keyboard.insertText("@");
+  await expect(menu).toBeVisible();
+  await editor.press("Escape");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("@Alpha ");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("@Alpha");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(source).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue("");
+  expect(await selection()).toEqual([0, 0]);
+  await expect(menu).toBeHidden();
+
+  // Prefix-sharing Bot: typing after "@Alpha " does not open menu; typing "@Pro" before an existing mention does.
+  await editor.fill("@");
+  await pick("Alpha");
+  await page.keyboard.insertText("P");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await editor.press("Backspace");
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("");
+  expect(await selection()).toEqual([0, 0]);
+
+  await editor.fill(" @");
+  await pick("Alpha");
+  await expect(source).toHaveValue(" @Alpha ");
+  await editor.evaluate((field) => window.getSelection()?.collapse(field, 0));
+  await editor.press("ArrowLeft");
+  expect(await selection()).toEqual([0, 0]);
+  await page.keyboard.insertText("@Pro");
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await expect(menu.getByRole("option")).toContainText("Alpha Pro");
+  await editor.press("Escape");
+  await expect(menu).toBeHidden();
+  await editor.press("ControlOrMeta+a");
+  await editor.press("Backspace");
+  await expect(source).toHaveValue("");
+
+  // Two mentions: deleting trailing space and second mention keeps the first mention focused in inline-draft.
+  await editor.fill("@");
+  await pick("Alpha Pro");
+  await page.keyboard.insertText("@");
+  await pick("Alpha");
+  await expect(mentions).toHaveText(["@Alpha Pro", "@Alpha"]);
+  await editor.press("Backspace");
+  await expect(menu).toBeHidden();
+  await editor.press("Backspace");
+  await expect(mentions).toHaveText(["@Alpha Pro"]);
+  await expect(source).toHaveValue("@Alpha Pro ");
+  await expect(inline).toBeFocused();
+  await expect(menu).toBeHidden();
+});
+
 test("fits and switches draft and sent images in a narrow gallery", async ({ page }, info) => {
   await page.setViewportSize({ width: 395, height: 620 });
   const editor = page.getByRole("textbox", { name: "消息", exact: true });

@@ -2,7 +2,7 @@ import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
 import { TaskRow } from "./task-row";
 import { DotConnection, DotReceipt } from "./dot-activity";
-import { For, Index, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createRenderEffect, createResource, createSignal, on, onCleanup, type Accessor, type JSX } from "solid-js";
 import {
   Archive,
   ArrowUp,
@@ -184,7 +184,7 @@ export function Chat(p: {
   let inline!: HTMLDivElement;
   let syncInline: () => void;
   const surface = () => editor?.hidden ? inline : editor;
-  const mentions = createBotMentions(() => w.agents().filter(({ status }) => status !== "paused"), w.writeDraft, (id) => w.hostFor(id)?.name, surface);
+  const mentions = createBotMentions(w.agents, w.writeDraft, (id) => w.hostFor(id)?.name, surface);
   const mainChat = () => w.threadFor(w.id())?.kind === "main";
   const sendMode = (ctrl = false) => workbench() && queueOnEnter() !== ctrl ? "queue" : "steer";
   function editorKeyDown(e: KeyboardEvent) {
@@ -197,9 +197,10 @@ export function Chat(p: {
         if (pasteCount === sequence && surface() === document.activeElement) void pasteNativeImage(key);
       }, 50);
     }
-    if (e.isComposing || composing || e.keyCode === 229 || mentions.keydown(e) || e.key !== "Enter") return;
+    if (e.isComposing || composing || e.keyCode === 229) return;
+    if (e.key === "Enter" || e.key === "Backspace" || e.key === "Delete") syncInline();
+    if (mentions.keydown(e, editor) || e.key !== "Enter") return;
     if (e.shiftKey) {
-      syncInline();
       if (continueOrderedList(editor, w.writeDraft)) e.preventDefault();
       else if (editor.hidden) {
         e.preventDefault();
@@ -233,10 +234,7 @@ export function Chat(p: {
     onPaste: paste,
     onCompositionStart() { composing = true; mentions.dismiss(); },
     onCompositionEnd() { composing = false; editorEvents.onInput(); },
-    onKeyDown(e: KeyboardEvent) {
-      if (!composing && e.key === "Enter") syncInline();
-      editorKeyDown(e);
-    },
+    onKeyDown: editorKeyDown,
   };
   const hasContent = () => !!w.draft().trim() || w.attachments().length > 0;
   const showStop = () => w.canStop() && (w.sendBusy() || w.stopping() || !hasContent());
@@ -1113,6 +1111,10 @@ export function Chat(p: {
         <textarea
           ref={(element) => {
             editor = element;
+            createRenderEffect(() => {
+              const value = w.draft();
+              if (element.value !== value) element.value = value;
+            });
             fitChatEditor(element, w.draft);
           }}
           rows={1}
@@ -1123,7 +1125,6 @@ export function Chat(p: {
           placeholder={w.workspaceTitle()
             ? t("在「" + w.workspaceTitle() + "」中发消息", "Message in " + w.workspaceTitle())
             : t("发消息给", "Message") + " " + (w.agent()?.name || "ENTRA")}
-          value={w.draft()}
           {...editorEvents}
         />
         <div ref={(element) => {
