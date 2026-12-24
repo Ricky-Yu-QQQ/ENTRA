@@ -60,6 +60,10 @@ export function encodeAttachment(file: File) {
 
 const noChats: readonly Conversation[] = [];
 const emptyHistory: ChatHistory = { messages: [] };
+const remoteCatchupDelays = [200, 400, 800, 1600, 3200] as const;
+const positiveSeq = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0 ? value as number : 0;
+const latestVisibleSeq = (messages: readonly Message[]) =>
+  messages.reduce((max, item) => Math.max(max, positiveSeq(item.seq)), 0);
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
 type ChatIndex = {
   notifications?:Record<string,{messageId:string;seq:number;read:boolean;version:number}>;
@@ -421,7 +425,48 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     save(`${draftKey()}.reply`, value ?? null);
   }
   let executionRefresh: ReturnType<typeof setTimeout> | undefined;
-  const remoteHistoryPending = new Map<string, { again: boolean; promise: Promise<void> }>();
+  const remoteHistoryPending = new Map<string, { again: boolean; forced: boolean; promise: Promise<void> }>();
+  type RemoteCatchup = { hostId: string; conversationId: string; targetSeq: number; attempt: number; timer?: ReturnType<typeof setTimeout> };
+  let remoteCatchup: RemoteCatchup | undefined;
+  const remoteExpectedSeq = (conversationId: string) => {
+    const peer = parseWorkspaceItemId(conversationId);
+    const index = peer && remoteIndexes().get(peer.hostId);
+    return index ? Math.max(positiveSeq(index.previews?.[conversationId]?.seq), positiveSeq(index.replySeqs?.[conversationId])) : 0;
+  };
+  function stopRemoteCatchup(conversationId?: string) {
+    if (!remoteCatchup || (conversationId !== undefined && remoteCatchup.conversationId !== conversationId)) return;
+    clearTimeout(remoteCatchup.timer);
+    remoteCatchup = undefined;
+  }
+  function scheduleRemoteCatchup(conversationId: string, expectedSeq: number, options?: { immediate?: boolean; reset?: boolean }) {
+    const peer = parseWorkspaceItemId(conversationId);
+    if (disposed || !peer || conversationId !== id() || hostFor(conversationId)?.online === false || historySync[conversationId]) return;
+    const actualSeq = latestVisibleSeq((histories.get(conversationId) ?? remoteCache.read(conversationId))?.messages ?? []);
+    if (actualSeq >= expectedSeq) {
+      stopRemoteCatchup(conversationId);
+      return;
+    }
+    const same = !options?.reset && remoteCatchup?.hostId === peer.hostId
+      && remoteCatchup.conversationId === conversationId && remoteCatchup.targetSeq >= expectedSeq;
+    if (same) {
+      if (remoteCatchup!.timer || remoteCatchup!.attempt >= remoteCatchupDelays.length) return;
+    } else {
+      stopRemoteCatchup();
+    }
+    if (historyRequests.has(conversationId)) {
+      if (!same) remoteCatchup = { hostId: peer.hostId, conversationId, targetSeq: expectedSeq, attempt: 0 };
+      return;
+    }
+    const attempt = same ? remoteCatchup!.attempt : 0;
+    const immediate = Boolean(options?.immediate && attempt === 0);
+    remoteCatchup = {
+      hostId: peer.hostId, conversationId, targetSeq: expectedSeq, attempt: immediate ? 0 : attempt + 1,
+      timer: setTimeout(() => {
+        remoteCatchup!.timer = undefined;
+        if (id() === conversationId && !historyRequests.has(conversationId)) void history(true).catch(report);
+      }, immediate ? 0 : remoteCatchupDelays[attempt]),
+    };
+  }
   // Bound repair reads independently of ordinary refreshes and peer backoff.
   let repair: { conversation: string; attempt: number; timer?: ReturnType<typeof setTimeout> } | undefined;
   function stopRepair() {
@@ -445,14 +490,18 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const pending = remoteHistoryPending.get(target);
     if (pending && historyRequests.has(target)) {
       pending.again = true;
+      if (!background) pending.forced = true;
       return pending.promise;
     }
-    const job = { again: false, promise: Promise.resolve() };
+    const job = { again: false, forced: false, promise: Promise.resolve() };
     remoteHistoryPending.set(target, job);
     job.promise = readHistory().finally(() => {
       if (remoteHistoryPending.get(target) !== job) return;
       remoteHistoryPending.delete(target);
-      if (job.again && !disposed && target === id() && !historySync[target]) return history();
+      if (job.again && !disposed && target === id() && (job.forced || !historySync[target])) {
+        if (job.forced) retryAfter.delete(target);
+        return history(!job.forced);
+      }
     });
     return job.promise;
   }
@@ -481,8 +530,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const version = cached?.historyVersion;
     const suffix = peer ? "&historyVersion=" + (version && /^\d+-[a-f0-9]{64}$/u.test(version) ? version : "0") + "&limit=30" : "&compact=1";
     if (peer && historySync[current] === "saved") setHistorySync(current, undefined);
+    let catchupSeq = 0;
     try {
       const delta = await api<ChatHistory & { from?: number; executionPending?: boolean }>(`conversations/${encodeURIComponent(current)}/messages?replyParts=1${suffix}`);
+      if (disposed || historyRequests.get(current) !== request) return;
       // Acknowledged prompts may extend the cached prefix. Replace that tail with the authoritative delta.
       // A user may have paged backwards while this delta was in flight.
       const latest = histories.get(current);
@@ -494,7 +545,29 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         replyParts: { ...cached.replyParts, ...delta.replyParts },
         replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
       } : delta;
-      if (disposed || historyRequests.get(current) !== request) return;
+      if (peer) {
+        const existing = latest ?? cached;
+        const existingSeq = existing ? latestVisibleSeq(existing.messages) : 0;
+        const expectedSeq = remoteExpectedSeq(current);
+        const mismatched = delta.messages.some((message) => message.conversationId !== current);
+        const incomingSeq = mismatched ? -1 : latestVisibleSeq(result.messages);
+        if (mismatched || incomingSeq < existingSeq) {
+          catchupSeq = expectedSeq > existingSeq ? expectedSeq : 0;
+          if (!catchupSeq) stopRemoteCatchup(current);
+          return;
+        }
+        if (incomingSeq < expectedSeq) {
+          catchupSeq = expectedSeq;
+          if (existing && incomingSeq === existingSeq) {
+            retryAfter.delete(current);
+            setHistorySync(current, undefined);
+            if (current === id()) setHistoryChecked(true);
+            return;
+          }
+        } else {
+          stopRemoteCatchup(current);
+        }
+      }
       // Request order does not imply snapshot order. Even an equal-length
       // snapshot may contain segment two while omitting the saved first one.
       // A local snapshot taken before the active prompt cannot replace its
@@ -573,13 +646,17 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (transient) {
           const delay = Math.min(30_000, (retryAfter.get(current)?.delay ?? 500) * 2);
           retryAfter.set(current, { delay, at: Date.now() + delay });
+        } else {
+          stopRemoteCatchup(current);
         }
         setHistorySync(current, transient ? "retrying" : "failed");
         return;
       }
       throw error;
     } finally {
-      if (historyRequests.get(current) === request) historyRequests.delete(current);
+      const active = historyRequests.get(current) === request;
+      if (active) historyRequests.delete(current);
+      if (active && catchupSeq > 0 && !remoteHistoryPending.get(current)?.again) scheduleRemoteCatchup(current, catchupSeq);
     }
   }
   const [olderPending, setOlderPending] = createSignal("");
@@ -622,7 +699,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select("", agent()?.id, false, { parentId, title, key: requestId() });
   }
   function select(value: string, forAgent?: string, remember = true, workspace?: SideDraft) {
-    if (value !== id()) stopRepair();
+    if (value !== id()) {
+      stopRepair();
+      stopRemoteCatchup();
+    }
     selectionVersion++;
     const owner = value ? chats().find(({ id }) => id === value)?.agentId : forAgent ?? agent()?.id;
     batch(() => {
@@ -782,10 +862,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         histories.delete(id);
         retryAfter.delete(id);
         historyRequests.delete(id);
+        stopRemoteCatchup(id);
         setHistorySync(id, undefined);
       } else if (offlinePeers.has(peer.hostId)) {
         // Responses from before the outage cannot acknowledge a refresh after it.
         historyRequests.delete(id);
+        stopRemoteCatchup(id);
         if (histories.get(id)?.messages.length) setHistorySync(id, "saved");
       }
     }
@@ -844,6 +926,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
             setRemoteIndexes((previous) => new Map(previous).set(host.id, index));
             showIndexes(indexes(), false, publishedIds);
           });
+          const current = id();
+          if (parseWorkspaceItemId(current)?.hostId === host.id) {
+            if (initialize) retryAfter.delete(current);
+            const expectedSeq = remoteExpectedSeq(current);
+            if (expectedSeq > 0) scheduleRemoteCatchup(current, expectedSeq, { immediate: true, reset: initialize });
+          }
           if (initialize && index.maxSeq !== undefined && index.journalGeneration) {
             const through = index.maxSeq;
             const events = await readActive(index, through);
@@ -1127,13 +1215,21 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     stopJournal = followJournal(
       {
         event: apply,
-        synced: queueRefresh,
+        synced() {
+          const current = id();
+          if (parseWorkspaceItemId(current)) {
+            retryAfter.delete(current);
+            stopRemoteCatchup(current);
+          }
+          queueRefresh();
+        },
         status: setOnline,
         reset() {
           batch(() => {
             for (const key of reactionTimers.keys()) reactToRun(key);
             handoffs = new WeakMap();
             stopRepair();
+            stopRemoteCatchup();
             setLive({});
             setApprovals({});
             setApprovalDecisions({});
@@ -1393,21 +1489,41 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       });
     }
   }
+  function revalidateCurrent() {
+    const current = !disposed && loaded() && !restartingDaemon() ? id() : "";
+    if (!current) return;
+    if (parseWorkspaceItemId(current)) {
+      retryAfter.delete(current);
+      stopRemoteCatchup(current);
+      setHistorySync(current, undefined);
+      void Promise.all([refresh(), history()]).catch(report);
+    } else {
+      void history().catch(report);
+    }
+  }
+  const onVisibilityChange = () => {
+    if (!document.hidden) revalidateCurrent();
+  };
   const syncReadReplies = (event: StorageEvent) => {
     if (event.key === `entra.${replyMarksKey}`) setReadReplies(readReplyMarks(replyMarksKey));
   };
-  onMount(() => window.addEventListener("storage", syncReadReplies));
+  onMount(() => {
+    window.addEventListener("storage", syncReadReplies);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  });
   onCleanup(() => {
     disposed = true;
     for(const alert of alerts.values()) alert.close();
     clearTimeout(executionRefresh);
     stopRepair();
+    stopRemoteCatchup();
     if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
     stopJournal?.();
     clearTimeout(refreshTimer);
     for (const timer of reactionTimers.values()) clearTimeout(timer);
     clearInterval(remoteTimer);
     window.removeEventListener("storage", syncReadReplies);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
   });
   return {
     agents,
