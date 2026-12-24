@@ -568,16 +568,16 @@ export class EntraDatabase {
     return row.seq ?? 0;
   }
 
-  listReplyPositions(conversationId: string): Record<string, ReplyPosition> {
+  listReplyPositions(conversationId: string, runId?: string): Record<string, ReplyPosition> {
     // The completed reply keeps the anchor from its first delta in the durable journal.
     const rows = this.sqlite.prepare(`
       SELECT json_extract(payload, '$.message.id') AS id,
         json_extract(payload, '$.replyPosition') AS position
       FROM task_events
-      WHERE conversation_id = ? AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
+      WHERE conversation_id = ? AND (? IS NULL OR run_id = ?) AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
         AND json_type(payload, '$.replyPosition') = 'object'
       ORDER BY seq
-    `).all(conversationId);
+    `).all(conversationId, runId ?? null, runId ?? null);
     return Object.fromEntries(rows.flatMap(({ id, position }) => {
       if (typeof id !== "string" || typeof position !== "string") return [];
       const parsed = ReplyPositionSchema.safeParse(JSON.parse(position));
@@ -797,10 +797,20 @@ export class EntraDatabase {
 
   runSteps(run: TaskRun): TaskRun["traceSteps"] {
     if (!run.finishedAt || run.traceSteps.length) return run.traceSteps;
-    // Completed turns store each step once, with the reply it belongs to.
+    // Completed turns store each step once, with the message boundary it precedes.
     const rows = this.sqlite.prepare(`
-      SELECT trace_steps FROM messages WHERE run_id = ? AND role = 'assistant' ORDER BY seq
-    `).all(run.id);
+      SELECT id, seq, trace_steps FROM messages
+      WHERE conversation_id = ? AND run_id = ? AND trace_steps <> '[]'
+      ORDER BY seq
+    `).all(run.conversationId, run.id) as { id: string; seq: number; trace_steps: string }[];
+    if (rows.length > 1) {
+      const positions = this.listReplyPositions(run.conversationId, run.id);
+      rows.sort((left, right) => {
+        const leftOrder = positions[left.id] ? positions[left.id].afterMessageSeq + 0.5 : left.seq;
+        const rightOrder = positions[right.id] ? positions[right.id].afterMessageSeq + 0.5 : right.seq;
+        return leftOrder - rightOrder || left.seq - right.seq;
+      });
+    }
     return rows.flatMap(row => JSON.parse(String(row.trace_steps)) as TaskRun["traceSteps"]);
   }
 

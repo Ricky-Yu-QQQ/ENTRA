@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
@@ -216,6 +217,33 @@ describe("EntraDatabase", () => {
     expect(db.listRunReplies(run.id)).toMatchObject([
       { id: "first", traceSteps: [steps[0]] }, { id: "last", traceSteps: [steps[1]], replyToMessageId: "first" },
     ]);
+  });
+
+  it("aggregates runSteps across assistant replies and steered user messages in timeline order", () => {
+    const { run } = seedRun(db);
+    const t1 = "2026-12-24T12:00:01.000Z";
+    const t2 = "2026-12-24T12:00:02.000Z";
+    const t3 = "2026-12-24T12:00:03.000Z";
+    const makeStep = (id: string, startedAt: string) => ({
+      id, kind: "tool" as const, label: id, status: "completed" as const, startedAt, durationMs: 10,
+    });
+    const [s1, s2, s3] = [makeStep("s1", t1), makeStep("s2", t2), makeStep("s3", t3)];
+    // Initial user prompt (seq 1).
+    db.upsertMessage({ id: "u1", conversationId: run.conversationId, runId: run.id, role: "user", content: "Start", createdAt: now });
+    // Steered user message persisted mid-run (seq 2), owns s2 before the steer.
+    db.upsertMessage({ id: "u2", conversationId: run.conversationId, runId: run.id, role: "user", content: "Follow up", createdAt: t2, traceSteps: [s2] });
+    // Earlier progress reply persisted at finish() with higher seq (seq 3), anchored after seq 1.
+    db.upsertMessage({ id: "p1", conversationId: run.conversationId, runId: run.id, role: "assistant", content: "Progress 1", createdAt: t1, traceSteps: [s1] });
+    // Final assistant reply (seq 4), owns s3.
+    db.upsertMessage({ id: "p2", conversationId: run.conversationId, runId: run.id, role: "assistant", content: "Done", createdAt: t3, traceSteps: [s3] });
+    db.appendEvent({
+      id: randomUUID(), taskId: run.taskId, runId: run.id, conversationId: run.conversationId,
+      type: "message_added", createdAt: t3,
+      payload: { message: { id: "p1" }, replyPosition: { afterMessageSeq: 1, createdAt: t1 } },
+    });
+    const completed = db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: t3, traceSteps: [] });
+    expect(db.runSteps(completed).map(step => step.id)).toEqual(["s1", "s2", "s3"]);
+    expect(db.listReplyPositions(run.conversationId, run.id)).toEqual({ p1: { afterMessageSeq: 1, createdAt: t1 } });
   });
 
   it("migrates all tables and enables WAL, foreign keys, and the busy timeout", () => {

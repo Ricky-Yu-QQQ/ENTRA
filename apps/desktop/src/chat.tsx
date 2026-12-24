@@ -323,9 +323,10 @@ export function Chat(p: {
     const adjacentStream = (offset: number) => timeline().liveParts.has(timeline().ids[index() + offset]);
     return <Show when={livePart(id)}>{(part) => <>
       {dateDivider(index, part().createdAt)}
-      <Show when={timeline().liveParts.keys().next().value === id}>{liveProcess()}</Show>
+      {liveProcess(() => traceLayout().liveSegments.get(id))}
       <div class="turn message-turn assistant live-message" tabIndex={-1} data-message-id={id} classList={{
-        "message-joined-previous": adjacentStream(-1), "message-joined-next": adjacentStream(1),
+        "message-joined-previous": !traceLayout().liveSegments.has(id) && adjacentStream(-1),
+        "message-joined-next": adjacentStream(1) && !traceLayout().liveSegments.has(timeline().ids[index() + 1]),
       }}>
         <div class="message-line">
           <div class="message-content">
@@ -339,7 +340,7 @@ export function Chat(p: {
       </div>
     </>}</Show>;
   }
-  // A run may persist several replies, each owning a consecutive slice of its trace.
+  // A run may persist several replies or steered prompts, each owning a consecutive slice of its trace.
   const readings = createMemo(on(w.id, () => new Map<string, TraceReading>()));
   function liveReading(id: string) {
     const map = readings();
@@ -350,29 +351,58 @@ export function Chat(p: {
     }
     return map.get(id)!;
   }
-  const traceRanges = createMemo(() => {
-    const ends = new Map<string, number>(), starts = new Map<string, number>();
-    for (const m of w.messages()) {
-      if (m.role !== "assistant" || !m.runId) continue;
-      const start = ends.get(m.runId) ?? 0;
-      starts.set(m.id, start);
-      ends.set(m.runId, start + (w.traceRef(m.id)?.count || m.traceSteps?.length || 0));
+  type LiveSegment = { start: number; steps: NonNullable<ReturnType<Workspace["run"]>>["steps"]; closed: boolean };
+  const hasSavedTrace = (m: Message) => (m.role === "assistant" || m.role === "user") && !m.assistantInteraction &&
+    Boolean(w.traceRef(m.id)?.count || m.traceSteps?.length);
+  const traceLayout = createMemo(() => {
+    const savedStarts = new Map<string, number>(), runEnds = new Map<string, number>();
+    const liveSegments = new Map<string, LiveSegment>();
+    const run = workbench() ? w.run() : undefined;
+    if (run && run.steps.length) liveReading(run.id).steps = run.steps;
+    let liveCursor = 0;
+    for (const id of timeline().ids) {
+      const m = messagesById().get(id);
+      if (m) {
+        if (!m.runId) continue;
+        const savedCount = hasSavedTrace(m) ? (w.traceRef(m.id)?.count || m.traceSteps?.length || 0) : 0;
+        if (savedCount > 0) {
+          const start = runEnds.get(m.runId) ?? 0;
+          savedStarts.set(m.id, start);
+          runEnds.set(m.runId, start + savedCount);
+          if (run && m.runId === run.id) liveCursor = Math.max(liveCursor, start + savedCount);
+        } else if (run && m.runId === run.id) {
+          const stepEnd = run.userBoundaries.get(m.id);
+          if (stepEnd !== undefined) {
+            const end = Math.min(stepEnd, run.steps.length);
+            if (end > liveCursor) {
+              liveSegments.set(m.id, { start: liveCursor, steps: run.steps.slice(liveCursor, end), closed: true });
+              liveCursor = end;
+            }
+          }
+        }
+      } else if (run) {
+        const part = livePart(id);
+        if (part) {
+          const end = Math.min(part.stepEnd, run.steps.length);
+          if (end > liveCursor) {
+            liveSegments.set(id, { start: liveCursor, steps: run.steps.slice(liveCursor, end), closed: true });
+            liveCursor = end;
+          }
+        }
+      }
     }
-    return { starts, ends };
+    const tail: LiveSegment | undefined = run && run.steps.length > liveCursor
+      ? { start: liveCursor, steps: run.steps.slice(liveCursor), closed: false } : undefined;
+    return { savedStarts, liveSegments, tail };
   });
-  const processSteps = createMemo(() => {
-    const run = workbench() && w.run();
-    if (!run || !run.steps.length) return;
-    const reading = liveReading(run.id);
-    reading.steps = run.steps;
-    const start = traceRanges().ends.get(run.id);
-    return start ? run.steps.slice(start) : run.steps;
-  });
-  function liveProcess() {
-    return <Show when={p.active && !!processSteps()?.length && w.run()?.id} keyed>{id =>
-      <Show when={processSteps()?.[0]?.id} keyed>{_first =>
-        <RunProcess live reading={liveReading(id)} reply={{ steps: processSteps() ?? [], start: traceRanges().ends.get(id),
-          resource: `runs/${encodeURIComponent(id)}/trace?live=1` }} report={w.report} />
+  const hasRenderedProcess = (msg: Message | undefined) => !!msg && workbench() && (hasSavedTrace(msg) || traceLayout().liveSegments.has(msg.id));
+  function liveProcess(segment: Accessor<LiveSegment | undefined>) {
+    return <Show when={p.active && !!segment()?.steps.length && w.run()?.id} keyed>{id =>
+      <Show when={segment()?.steps[0]?.id} keyed>{_first =>
+        <RunProcess live closed={segment()?.closed} reading={liveReading(id)} reply={{
+          steps: segment()?.steps ?? [], start: segment()?.start,
+          resource: `runs/${encodeURIComponent(id)}/trace?live=1`,
+        }} report={w.report} />
       }</Show>
     }</Show>;
   }
@@ -381,12 +411,13 @@ export function Chat(p: {
     const starts = new Map<string, string>();
     const result = new Map<string, Pick<ReplyTrace, "durationMs" | "metrics">>();
     const seen = new Set<string>();
-    for (const m of w.messages()) {
-      if (!m.runId || m.assistantInteraction) continue;
-      if (m.role === "assistant") {
-        const metrics = seen.has(m.runId) ? undefined : m.traceMetrics;
+    for (const id of timeline().ids) {
+      const m = messagesById().get(id);
+      if (!m || !m.runId || m.assistantInteraction) continue;
+      if (m.role === "assistant" || hasSavedTrace(m)) {
+        const metrics = !seen.has(m.runId) && m.traceMetrics ? m.traceMetrics : undefined;
+        if (metrics) seen.add(m.runId);
         result.set(m.id, { durationMs: elapsedBetween(starts.get(m.runId), m.createdAt) ?? metrics?.durationMs, metrics });
-        seen.add(m.runId);
       }
       starts.set(m.runId, m.createdAt);
     }
@@ -401,7 +432,7 @@ export function Chat(p: {
   function savedTrace(message: Message): ReplyTrace {
     const ref = w.traceRef(message.id);
     const reading = message.runId && readings().get(message.runId);
-    const start = traceRanges().starts.get(message.id) ?? 0;
+    const start = traceLayout().savedStarts.get(message.id) ?? 0;
     const preview = ref && reading && reading.groups.size ? reading.steps.slice(start, start + ref.count) : undefined;
     return {
       count: ref?.count, steps: preview ?? message.traceSteps ?? [], ...replyTiming().get(message.id),
@@ -729,8 +760,8 @@ export function Chat(p: {
                     </Show>
                     <article class={`turn message-turn ${m.role}${activity === "origin" ? " workspace-origin-message" : ""}`} classList={{
                       "collaboration-message": !!peer(),
-                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || (consecutiveReplies(previous(), m, !!w.traceRef(previous()?.id ?? ""))),
-                      "message-joined-next": !lastPart(partIndex) || (consecutiveReplies(m, next(), !!w.traceRef(m.id))),
+                      "message-joined-previous": (partIndex !== undefined && partIndex > 0) || (!hasRenderedProcess(m) && consecutiveReplies(previous(), m, !!w.traceRef(previous()?.id ?? ""))),
+                      "message-joined-next": !lastPart(partIndex) || (!hasRenderedProcess(next()) && consecutiveReplies(m, next(), !!w.traceRef(m.id))),
                     }}
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
@@ -832,7 +863,7 @@ export function Chat(p: {
                 );
                 return <>
                   {dateDivider(i, createdAt())}
-                  <Show when={p.active && workbench() && m.role === "assistant" && (w.traceRef(m.id)?.count || m.traceSteps?.length)}>
+                  <Show when={p.active && workbench() && hasSavedTrace(m)} fallback={liveProcess(() => traceLayout().liveSegments.get(m.id))}>
                     <RunProcess reading={m.runId ? readings().get(m.runId) : undefined} reply={savedTrace(m)} report={w.report} />
                   </Show>
                   <Show when={peer()} fallback={
@@ -960,7 +991,7 @@ export function Chat(p: {
                 </>;
               }}
             </For>
-            <Show when={!timeline().liveParts.size}>{liveProcess()}</Show>
+            {liveProcess(() => traceLayout().tail)}
             <Show when={dot() && w.dotActivity()?.agentId === w.agent()?.id}><DotConnection state={w.dotActivity()} /></Show>
             <Show when={w.run()}>
               {(r) => (

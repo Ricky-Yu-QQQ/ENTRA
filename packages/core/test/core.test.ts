@@ -1377,3 +1377,143 @@ it("isolates background-wait resume inputs from user messages, history, memory, 
   expect(recovered).toContain(samePrefix);
   expect(recovered).not.toContain(legacyMarker);
 });
+
+describe("tool step segmentation", () => {
+  async function setupControlledProvider() {
+    const { db, agents, driver, journal, conversations } = await setup({ worktrees: false });
+    const listeners = new Set<(event: import("@entra/providers").ProviderEvent) => void>();
+    const emit = (event: import("@entra/providers").ProviderEvent) => {
+      for (const listener of listeners) listener(event);
+    };
+    let activeRunId = "";
+    const sessionId = "seg-session";
+    const promptStarted = Promise.withResolvers<string>();
+    const origSteer = (driver as import("@entra/providers").AgentProvider).steer;
+    vi.spyOn(driver, "subscribe").mockImplementation(async (_sessionId, listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    vi.spyOn(driver, "createSession").mockImplementation(async (config) => ({
+      id: sessionId, externalSessionId: sessionId, providerId: "simulated",
+      workspacePath: config.workspacePath, compactionEpoch: config.compactionEpoch ?? 0,
+      isolatedHomeDir: "", supportsResume: false, supportsSteer: true, supportsMediaInput: false,
+    }));
+    vi.spyOn(driver, "prompt").mockImplementation(async (_sessionId, input) => {
+      activeRunId = input.runId ?? "";
+      promptStarted.resolve(activeRunId);
+    });
+    vi.spyOn(driver, "cancel").mockResolvedValue(undefined);
+    vi.spyOn(driver, "close").mockResolvedValue(undefined);
+    (driver as import("@entra/providers").AgentProvider).steer = async () => {};
+    cleanups.push(async () => {
+      (driver as import("@entra/providers").AgentProvider).steer = origSteer;
+      vi.restoreAllMocks();
+    });
+    journal.subscribe((event) => {
+      if (event.type === "run_failed") promptStarted.reject(new Error(String(event.payload.error)));
+    });
+    const agent = agents.createAgent({ name: "Seg Bot", providerId: "simulated" });
+    const main = conversations.createConversation(agent.id, "Main", { kind: "main" });
+    const { conversation: side } = conversations.createSideThread(main.id, "Side");
+    return {
+      db, journal, conversations, side,
+      emit: (event: Omit<Extract<import("@entra/providers").ProviderEvent, { runId: string; sessionId: string }>, "runId" | "sessionId">) =>
+        emit({ ...event, runId: activeRunId, sessionId } as import("@entra/providers").ProviderEvent),
+      waitPrompt: () => promptStarted.promise,
+    };
+  }
+
+  it("segments multiple progress replies and preserves cross-message completions in place (boundary A)", async () => {
+    const ctx = await setupControlledProvider();
+    const run = ctx.conversations.startPromptRun(ctx.side.id, "Run boundary A");
+    await ctx.waitPrompt();
+    ctx.emit({ type: "tool_call", toolCallId: "tool-a", toolName: "toolA", status: "running", args: "a" });
+    ctx.emit({ type: "tool_update", toolCallId: "tool-a", status: "completed", output: "out-a" });
+    ctx.emit({ type: "message_delta", itemId: "p1", delta: "Progress 1" });
+    ctx.emit({ type: "tool_call", toolCallId: "tool-b", toolName: "toolB", status: "running", args: "b" });
+    ctx.emit({ type: "tool_call", toolCallId: "tool-c", toolName: "toolC", status: "running", args: "c" });
+    ctx.emit({ type: "message_delta", itemId: "p2", delta: "Progress 2" });
+    // tool-b and tool-c complete after Progress 2 already started.
+    ctx.emit({ type: "tool_update", toolCallId: "tool-b", status: "completed", output: "out-b" });
+    ctx.emit({ type: "tool_update", toolCallId: "tool-c", status: "completed", output: "out-c" });
+    ctx.emit({ type: "run_finished" });
+    await waitForEvent(ctx.journal, run.runId, "run_finished");
+
+    const deltas = ctx.journal.listEventsSince(0, { runId: run.runId }).filter(e => e.type === "message_delta");
+    expect(deltas.map(e => e.payload.stepEnd)).toEqual([1, 3]);
+    const replies = ctx.conversations.listMessages(ctx.side.id).filter(m => m.role === "assistant");
+    expect(replies.map(m => [m.content, m.traceSteps.map(s => [s.id, s.status])])).toEqual([
+      ["Progress 1", [["tool-a", "completed"]]],
+      ["Progress 2", [["tool-b", "completed"], ["tool-c", "completed"]]],
+    ]);
+    expect(ctx.conversations.getRunTrace(run.runId).traceSteps.map(s => s.id)).toEqual(["tool-a", "tool-b", "tool-c"]);
+  });
+
+  it("segments pre-steer commands onto the steered user message and post-steer commands onto the reply (boundary B)", async () => {
+    const ctx = await setupControlledProvider();
+    const run = ctx.conversations.startPromptRun(ctx.side.id, "Run boundary B");
+    await ctx.waitPrompt();
+    ctx.emit({ type: "message_delta", itemId: "p1", delta: "Running 6 commands" });
+    for (let i = 1; i <= 5; i++) {
+      ctx.emit({ type: "tool_call", toolCallId: `cmd-${i}`, toolName: "commandExecution", status: "running", args: `echo ${i}` });
+      ctx.emit({ type: "tool_update", toolCallId: `cmd-${i}`, status: "completed", output: `ok ${i}` });
+    }
+    ctx.emit({ type: "tool_call", toolCallId: "cmd-6", toolName: "commandExecution", status: "running", args: "echo 6" });
+    const steerId = randomUUID();
+    const receipt = await ctx.conversations.submitChatPrompt(ctx.side.id, "Report results", undefined, undefined, {
+      runId: steerId, followUpMode: "steer",
+    });
+    expect(receipt).toEqual({ requestId: steerId, runId: run.runId, taskId: run.taskId, conversationId: ctx.side.id, delivery: "steered" });
+    // cmd-6 completes after the steer, then cmd-7 runs after the steer.
+    ctx.emit({ type: "tool_update", toolCallId: "cmd-6", status: "completed", output: "ok 6" });
+    ctx.emit({ type: "tool_call", toolCallId: "cmd-7", toolName: "commandExecution", status: "running", args: "echo 7" });
+    ctx.emit({ type: "tool_update", toolCallId: "cmd-7", status: "completed", output: "ok 7" });
+    ctx.emit({ type: "trace_metrics", metrics: {
+      ttftMs: 10, outputTokensPerSec: 20, inputTokens: 100, cachedInputTokens: 0, outputTokens: 15, cacheHitRate: 0, durationMs: 200,
+    } });
+    ctx.emit({ type: "message_delta", itemId: "reply", delta: "All done" });
+    ctx.emit({ type: "run_finished" });
+    await waitForEvent(ctx.journal, run.runId, "run_finished");
+
+    const addedSteer = ctx.journal.listEventsSince(0, { runId: run.runId })
+      .find(e => e.type === "message_added" && (e.payload.message as { id?: string } | undefined)?.id === steerId);
+    expect(addedSteer?.payload.stepEnd).toBe(6);
+
+    const messages = ctx.conversations.listMessages(ctx.side.id);
+    const p1 = messages.find(m => m.content === "Running 6 commands")!;
+    const steered = messages.find(m => m.id === steerId)!;
+    const reply = messages.find(m => m.content === "All done")!;
+    expect(p1.traceSteps).toEqual([]);
+    expect(steered.traceSteps.map(s => [s.id, s.status])).toEqual([
+      ["cmd-1", "completed"], ["cmd-2", "completed"], ["cmd-3", "completed"],
+      ["cmd-4", "completed"], ["cmd-5", "completed"], ["cmd-6", "completed"],
+    ]);
+    expect(reply.traceSteps.map(s => [s.id, s.status])).toEqual([["cmd-7", "completed"]]);
+    expect(reply.traceMetrics?.outputTokens).toBe(15);
+    expect(ctx.conversations.getRunTrace(run.runId).traceSteps.map(s => s.id))
+      .toEqual(["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7"]);
+  });
+
+  it("keeps pre-steer steps on the steered user message when a turn cancels without a post-steer reply", async () => {
+    const ctx = await setupControlledProvider();
+    const run = ctx.conversations.startPromptRun(ctx.side.id, "Cancel after steer");
+    await ctx.waitPrompt();
+    ctx.emit({ type: "message_delta", itemId: "p1", delta: "Started" });
+    ctx.emit({ type: "tool_call", toolCallId: "cmd-1", toolName: "commandExecution", status: "running", args: "echo 1" });
+    const steerId = randomUUID();
+    await ctx.conversations.submitChatPrompt(ctx.side.id, "Stop here", undefined, undefined, {
+      runId: steerId, followUpMode: "steer",
+    });
+    ctx.emit({ type: "run_cancelled" });
+    await waitForEvent(ctx.journal, run.runId, "run_cancelled");
+
+    const messages = ctx.conversations.listMessages(ctx.side.id);
+    const p1 = messages.find(m => m.content === "Started")!;
+    const steered = messages.find(m => m.id === steerId)!;
+    expect(p1.traceSteps).toEqual([]);
+    expect(steered.traceSteps.map(s => [s.id, s.status])).toEqual([["cmd-1", "failed"]]);
+    const positions = ctx.db.listReplyPositions(ctx.side.id, run.id);
+    expect(positions[p1.id].afterMessageSeq).toBeLessThan(steered.seq);
+    expect(ctx.conversations.getRunTrace(run.runId).traceSteps.map(s => s.id)).toEqual(["cmd-1"]);
+  });
+});
