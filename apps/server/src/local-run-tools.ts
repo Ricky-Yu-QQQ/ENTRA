@@ -364,8 +364,7 @@ export function createRunToolServer(
       description:"Look up a pending Bot delivery by deliveryId. For a local explicit reply pass the original requestId as deliveryId. Check reply separately from delivery. Never repeat work while awaiting a reply.",
       inputSchema:z.object({deliveryId:z.string().uuid()}).strict(),annotations:readOnly,
     }, ({ deliveryId }) => reply(() => {
-      const scope = { owner: run.agentId, thread: run.conversationId };
-      if (collaboration.receipts.has(deliveryId)) return collaboration.receipts.get(scope, deliveryId);
+      if (collaboration.receipts.has(deliveryId)) return collaboration.getDelivery(run, deliveryId, historyAfterSeq);
       const request = database.getAssistantMessage(deliveryId);
       const source = request && database.getTaskRun(request.senderRunId);
       if (!request || request.route !== "message" || source?.agentId !== run.agentId ||
@@ -441,7 +440,15 @@ export function createRunToolServer(
       if(input.replyTo) {
         if(!collaboration || input.target.type!=="agent" || !input.priority)
           throw new ServiceError(400,"A reply requires an agent target, priority and text");
-        return collaboration.reply(run,input.replyTo,input.message,input.target.id,input.artifactIds,historyAfterSeq);
+        return collaboration.reply(
+          run,
+          input.replyTo,
+          input.message,
+          input.target.id,
+          input.artifactIds,
+          historyAfterSeq,
+          () => context.authorize(true),
+        );
       }
       if(input.target.type==="channel") {
         if(input.artifactIds?.length) throw new ServiceError(400,"Cross-channel attachments are not authorized");

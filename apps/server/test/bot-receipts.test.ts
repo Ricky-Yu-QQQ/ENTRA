@@ -123,3 +123,86 @@ it("reconciles only the exact follow-up after restart, independently of parent s
     expect(receipts.get(scope,pending.deliveryId).status).toBe("delivered");
   } finally { db.close(); }
 });
+
+it("reconciles pending cross-host reply receipts against workspace_reply_log", () => {
+  const cases = [
+    ["delivered", "delivered"],
+    ["offline", "offline"],
+    ["rejected", "rejected"],
+    ["cancelled", "cancelled"],
+    ["unknown", "timeout"],
+  ] as const;
+  for (const [logStatus, expected] of cases) {
+    const db = new EntraDatabase();
+    try {
+      const owner = randomUUID(), thread = randomUUID(), task = randomUUID(), request = randomUUID();
+      const host = "a".repeat(64), target = host + "~peer";
+      db.sqlite.exec("PRAGMA foreign_keys=OFF");
+      db.sqlite.prepare(
+        "INSERT INTO tasks(id,conversation_id,agent_id,title,description,status,attempt_count,created_at,updated_at) VALUES (?,?,?,?,?,'COMPLETED',1,'now','now')",
+      ).run(task, thread, owner, "t", "d");
+      db.sqlite.prepare("INSERT INTO workspace_incoming VALUES (?,?,?,?)").run(
+        host,
+        request,
+        task,
+        JSON.stringify({ hostId: host, id: request, manual: true, expectsReply: true, sourceAgentId: "peer" }),
+      );
+      db.sqlite.prepare("INSERT INTO workspace_reply_log VALUES (?,?,?,?,?,?)").run(
+        task,
+        task,
+        "reply text",
+        logStatus,
+        "now",
+        Date.now() + 60_000,
+      );
+      const receipts = new BotReceipts(db, "internal", async () => true);
+      const pending = receipts.open({ owner, thread }, request, target, Date.now() + 60_000);
+      receipts.tick();
+      expect(receipts.get({ owner, thread }, pending.deliveryId).status, logStatus).toBe(expected);
+      receipts.stop();
+    } finally {
+      db.close();
+    }
+  }
+});
+
+it("manages latest, exposeExisting, exposePending, and waitReserved lifecycle without fabricating receipts", async () => {
+  const db = new EntraDatabase();
+  const receipts = new BotReceipts(db, "internal", async () => true);
+  const scope = { owner: randomUUID(), thread: randomUUID() };
+  const request = randomUUID(), target = "b".repeat(64) + "~peer";
+  vi.useFakeTimers();
+  try {
+    expect(receipts.latest(scope, request, target)).toBeUndefined();
+    expect(receipts.exposeExisting(scope, request, target)).toBeUndefined();
+
+    const deadline = Date.now() + botDeliveryTimeoutMs;
+    const provisional = receipts.open(scope, request, target, deadline, randomUUID(), true);
+    expect(receipts.latest(scope, request, target)).toBeUndefined();
+    const exposed = receipts.exposeExisting(scope, request, target, -1);
+    expect(exposed).toMatchObject({ deliveryId: provisional.deliveryId, status: "pending" });
+    expect(receipts.latest(scope, request, target)?.deliveryId).toBe(provisional.deliveryId);
+
+    const pendingSame = receipts.exposePending(scope, request, target, deadline, 0);
+    expect(pendingSame.deliveryId).toBe(provisional.deliveryId);
+
+    const work = Promise.withResolvers<ReturnType<typeof delivery>>();
+    const slow = receipts.open(scope, randomUUID(), target, deadline, randomUUID(), true);
+    let notified = false;
+    const waiting = receipts.waitReserved(slow, work.promise, () => {
+      notified = true;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const res = await waiting;
+    expect(notified).toBe(true);
+    expect(res).toMatchObject({ deliveryId: slow.deliveryId, status: "pending" });
+    expect(receipts.has(slow.deliveryId)).toBe(true);
+    work.resolve(delivery("delivered"));
+    await Promise.resolve();
+    expect(receipts.get(scope, slow.deliveryId).status).toBe("delivered");
+  } finally {
+    vi.useRealTimers();
+    receipts.stop();
+    db.close();
+  }
+});

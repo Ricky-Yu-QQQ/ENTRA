@@ -19,6 +19,58 @@ import type { TaskEngine } from "./task-engine.js";
 
 export const botDeliveryTimeoutMs = 5 * 60_000;
 export type DeliveryStatus = "pending" | "delivered" | "duplicate" | "offline" | "timeout" | "cancelled" | "rejected";
+export type ReplyClaimOutcome = "claimed" | "duplicate" | "conflict";
+export type ExistingReplyStatus = "delivered" | "pending" | "offline" | "unknown" | "rejected" | "cancelled";
+export type ReplyReason =
+  | "duplicate_reply"
+  | "reply_content_conflict"
+  | "reply_from_original_chat"
+  | "automatic_return"
+  | "run_inactive"
+  | "reply_not_authorized"
+  | "reply_target_mismatch"
+  | "reply_permission_revoked"
+  | "reply_not_expected"
+  | "request_cancelled"
+  | "origin_unavailable"
+  | "peer_offline"
+  | "delivery_timeout"
+  | "peer_rejected"
+  | "payload_unsupported"
+  | "attachment_unavailable";
+
+export interface ReplyReceipt {
+  status: DeliveryStatus;
+  delivered: boolean;
+  retryable: boolean;
+  canWatchPresence: boolean;
+  reason?: ReplyReason;
+  message?: string;
+  nextStep?: string;
+  botId?: string;
+  requestId?: string;
+  deliveryId?: string;
+  deadline?: string;
+  receipt?: "confirmed" | "unknown";
+  existingStatus?: ExistingReplyStatus;
+  existingDeliveryId?: string;
+  existingReceipt?: "confirmed";
+}
+
+export function replyFingerprint(text: string, files: string[] = []): string {
+  return createHash("sha256").update(files.length ? JSON.stringify([text, [...files].sort()]) : text).digest("hex");
+}
+
+export function replyRejected(
+  reason: ReplyReason,
+  message: string,
+  extra: Omit<
+    Partial<ReplyReceipt>,
+    "status" | "delivered" | "retryable" | "canWatchPresence" | "reason" | "message" | "deliveryId"
+  > = {},
+): ReplyReceipt {
+  return { ...delivery("rejected"), reason, message, ...extra };
+}
 
 export function delivery(status: DeliveryStatus) {
   const delivered = status === "delivered" || status === "duplicate";
@@ -158,7 +210,7 @@ export class AssistantMessaging {
   }
 
   explicitReply(taskId: string) {
-    return this.database.sqlite.prepare("SELECT fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
+    return this.database.sqlite.prepare("SELECT request, fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
   }
 
   publishPeerReviews() {
@@ -182,56 +234,175 @@ export class AssistantMessaging {
     });
   }
 
-  claimReply(taskId: string, requestId: string, text: string, runId?: string, files: string[] = []) {
-    const fingerprint = createHash("sha256").update(files.length ? JSON.stringify([text, [...files].sort()]) : text).digest("hex");
-    this.database.sqlite.prepare("INSERT OR IGNORE INTO bot_reply_attempts VALUES (?,?,?)").run(taskId, requestId, fingerprint);
-    if(this.explicitReply(taskId)?.fingerprint !== fingerprint) return false;
+  claimReplyOutcome(taskId: string, requestId: string, text: string, runId?: string, files: string[] = []): ReplyClaimOutcome {
+    const fingerprint = replyFingerprint(text, files);
+    const inserted = Number(
+      this.database.sqlite.prepare("INSERT OR IGNORE INTO bot_reply_attempts VALUES (?,?,?)").run(taskId, requestId, fingerprint).changes,
+    ) > 0;
+    const existing = this.explicitReply(taskId);
+    if (!existing || existing.request !== requestId || existing.fingerprint !== fingerprint) return "conflict";
     if (runId && this.database.unified)
-      this.database.transaction(()=>preparePeerReport(this.database.sqlite,runId,taskId,text));
-    return true;
+      this.database.transaction(() => preparePeerReport(this.database.sqlite, runId, taskId, text));
+    return inserted ? "claimed" : "duplicate";
   }
 
-  replyMessage(run: TaskRun, requestId: string, text: string, artifacts: ArtifactRef[] = []) {
+  claimReply(taskId: string, requestId: string, text: string, runId?: string, files: string[] = []) {
+    return this.claimReplyOutcome(taskId, requestId, text, runId, files) !== "conflict";
+  }
+
+  replyMessage(
+    run: TaskRun,
+    requestId: string,
+    text: string,
+    artifacts: ArtifactRef[] = [],
+    options?: { target?: string; floor?: number },
+  ): ReplyReceipt {
     return this.journal.commit(append => {
-      this.requireOrigin(run);
+      const current = this.database.getConversation(run.conversationId);
+      if (!current || current.agentId !== run.agentId || current.activeRunId !== run.id) {
+        return replyRejected(
+          "run_inactive",
+          "Not sent. This run is no longer active in this conversation. Do not resend from an inactive context.",
+        );
+      }
       const request = this.database.getAssistantMessage(requestId);
-      const task = request?.taskId && this.database.getTask(request.taskId);
-      const sender = request && this.database.getTaskRun(request.senderRunId);
-      const origin = sender && this.database.getConversation(sender.conversationId);
+      const task = request?.taskId ? this.database.getTask(request.taskId) : undefined;
+      const sender = request ? this.database.getTaskRun(request.senderRunId) : undefined;
       if (
         !request ||
         !task ||
-        !request.expectsReply ||
-        !origin ||
         !sender ||
         request.recipientAgentId !== run.agentId ||
         task.conversationId !== run.conversationId ||
-        (task.id !== run.taskId && !this.explicitReply(task.id) && !this.manual(requestId)) ||
-        origin.agentId !== sender.agentId ||
-        request.route !== "message" ||
-        this.database.getThread(origin.id)?.archivedAt
-      )
-        return delivery("rejected");
-      if (task.status === "CANCELLED") return delivery("cancelled");
-      const files = artifacts.map(file => file.id).sort();
-      if (request.replyMessageId)
-        return delivery(
-          JSON.stringify((this.database.getMessage(request.replyMessageId)?.artifacts ?? []).map(file => file.id).sort()) === JSON.stringify(files) &&
-          this.database.getMessage(request.replyMessageId)?.content.split("\n").slice(1).join("\n") === text
-            ? "duplicate"
-            : "rejected",
+        request.route !== "message"
+      ) {
+        return replyRejected(
+          "reply_not_authorized",
+          "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
         );
+      }
+      const floor = options?.floor ?? 0;
+      if (
+        floor > 0 &&
+        !this.database.sqlite.prepare(`SELECT 1 FROM messages
+          WHERE conversation_id=? AND seq>? AND json_extract(assistant_interaction,'$.requestId')=?
+          AND json_extract(assistant_interaction,'$.kind')='received'
+          AND json_extract(assistant_interaction,'$.peerAgentId')=?`)
+          .get(run.conversationId, floor, requestId, sender.agentId)
+      ) {
+        return replyRejected(
+          "reply_not_authorized",
+          "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+        );
+      }
+      const targetMatches = !options?.target || options.target === sender.agentId;
       const agent = this.database.getAgent(run.agentId);
       if (
         !agent ||
+        agent.status === "paused" ||
         agent.workspacePath !== request.recipientWorkspacePath ||
-        (agent.projectId ?? null) !== request.recipientProjectId
-      )
-        return delivery("rejected");
-      if (!this.claimReply(task.id, requestId, text, run.id, files)) return delivery("rejected");
+        (agent.projectId ?? null) !== request.recipientProjectId ||
+        this.database.getThread(run.conversationId)?.archivedAt
+      ) {
+        return targetMatches
+          ? replyRejected(
+              "reply_permission_revoked",
+              "Not sent. Reply permission for this request is no longer valid because workspace, project, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+            )
+          : replyRejected(
+              "reply_not_authorized",
+              "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+            );
+      }
+      if (!targetMatches) {
+        return replyRejected(
+          "reply_target_mismatch",
+          "Not sent. The target Bot does not match the original requester for this request. Verify the requester Bot ID; do not resend blindly.",
+        );
+      }
+      if (!request.expectsReply) {
+        return replyRejected(
+          "reply_not_expected",
+          "Not sent. The original request did not request a reply. Do not resend.",
+          { requestId, botId: sender.agentId },
+        );
+      }
+      if (task.id !== run.taskId && !this.explicitReply(task.id) && !this.manual(requestId)) {
+        return replyRejected(
+          "automatic_return",
+          "Automatic return owns this request. Check the original receipt before any further action. Do not resend.",
+          { requestId, botId: sender.agentId },
+        );
+      }
+      if (task.status === "CANCELLED") {
+        return {
+          ...delivery("cancelled"),
+          reason: "request_cancelled",
+          requestId,
+          botId: sender.agentId,
+          message: "Not sent. The original request was cancelled. Do not resend.",
+        };
+      }
+      const files = artifacts.map(file => file.id).sort();
+      if (request.replyMessageId) {
+        const existingMsg = this.database.getMessage(request.replyMessageId);
+        const sameFiles = JSON.stringify((existingMsg?.artifacts ?? []).map(file => file.id).sort()) === JSON.stringify(files);
+        const sameText = existingMsg?.content.split("\n").slice(1).join("\n") === text;
+        if (sameFiles && sameText) {
+          return {
+            ...delivery("duplicate"),
+            reason: "duplicate_reply",
+            requestId,
+            botId: sender.agentId,
+            message: "This exact reply was already delivered for this request. No duplicate message was sent.",
+          };
+        }
+        return replyRejected(
+          "reply_content_conflict",
+          "Not sent. This request already has a different reply (existing status: delivered). The new content was not delivered.",
+          {
+            requestId,
+            botId: sender.agentId,
+            existingStatus: "delivered",
+            nextStep: "Do not treat this new message as delivered and do not retry with replyTo. If additional authorized information must be sent, send a new message without replyTo.",
+          },
+        );
+      }
+      const origin = this.database.getConversation(sender.conversationId);
+      if (!origin || origin.agentId !== sender.agentId || this.database.getThread(origin.id)?.archivedAt) {
+        return replyRejected(
+          "origin_unavailable",
+          "Not sent. The requester's originating conversation is no longer available. Do not resend.",
+          { requestId, botId: sender.agentId },
+        );
+      }
+      if (!this.claimReply(task.id, requestId, text, run.id, files)) {
+        const destination = this.database.getAgent(sender.agentId);
+        const destOffline = !destination || destination.status === "paused" || this.database.getProvider(destination.providerId)?.status !== "ready";
+        const existingStatus: ExistingReplyStatus = destOffline ? "offline" : "unknown";
+        return replyRejected(
+          "reply_content_conflict",
+          `Not sent. This request already has a different reply attempt (existing status: ${existingStatus}). The new content was not delivered.`,
+          {
+            requestId,
+            botId: sender.agentId,
+            existingStatus,
+            nextStep: destOffline
+              ? "Do not treat this new message as delivered and do not retry different content with replyTo. Retry the original reply content once the requester is online, or send a new message without replyTo if authorized."
+              : "Do not treat this new message as delivered and do not retry different content with replyTo. Check the existing reply status before taking further action, or send a new message without replyTo if authorized.",
+          },
+        );
+      }
       const destination = this.database.getAgent(sender.agentId);
-      if (!destination || destination.status === "paused" || this.database.getProvider(destination.providerId)?.status !== "ready")
-        return { ...delivery("offline"), botId: sender.agentId };
+      if (!destination || destination.status === "paused" || this.database.getProvider(destination.providerId)?.status !== "ready") {
+        return {
+          ...delivery("offline"),
+          reason: "peer_offline",
+          requestId,
+          botId: sender.agentId,
+          message: "Not delivered because the requester Bot is offline. Watch presence or retry the same reply when online.",
+        };
+      }
       const reply = this.publishMessage(
         append,
         origin,
@@ -254,7 +425,7 @@ export class AssistantMessaging {
       });
       this.publishPeerReviews();
       this.respondToReply?.(reply);
-      return delivery("delivered");
+      return { ...delivery("delivered"), requestId, botId: sender.agentId };
     });
   }
 
