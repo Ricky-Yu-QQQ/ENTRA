@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
+import { ManagedRunnerIdSchema, parseWorkspaceItemId, resolveBotIdentity, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   Archive,
   ArrowLeft,
@@ -40,6 +40,7 @@ import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
+import { cloudReasonLabel } from "./cloud-identity";
 import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
 type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
@@ -725,7 +726,29 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                     const agent = () => sidebarAgents().get(agentId);
                     const chosen = () => chatActive() && w.agent()?.id === agentId;
                     const cloud = () => agent()?.providerId === "external-dot-mcp";
-                    const host = () => cloud() ? undefined : w.hostFor(agentId);
+                    const host = () => w.hostFor(agentId);
+                    const dotIdentity = () => {
+                      const item = agent();
+                      return item && cloud() ? resolveBotIdentity({
+                        id: item.id, name: item.name, providerId: item.providerId,
+                        hostId: host()?.id, hostName: host()?.name, cloudIdentity: item.cloudIdentity,
+                      }) : undefined;
+                    };
+                    const verifiedCloudHosts = () => {
+                      const item = agent();
+                      return dotIdentity()?.kind === "cloud_verified" ? item?.cloudIdentity?.hosts ?? [] : [];
+                    };
+                    const cloudBadgeHint = () => {
+                      const identity = dotIdentity();
+                      if (identity?.kind === "cloud_verified") {
+                        const hosts = verifiedCloudHosts().map((h) => h.hostName).join("、");
+                        return [t("已核验云端主体", "Verified cloud identity"), identity.accountLabel, hosts].filter(Boolean).join(" · ");
+                      }
+                      if (identity?.kind === "cloud_unverified") {
+                        return [t("待核验", "Pending verification"), cloudReasonLabel(identity.reason)].join(" · ");
+                      }
+                      return "";
+                    };
                     const hostLabel = () => {
                       const device = host();
                       return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
@@ -757,8 +780,19 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                         <span class="sidebar-agent-content">
                           <span class="sidebar-agent-summary">
                             <span class="sidebar-agent-name">{agent()?.name}</span>
-                            <Show when={cloud()}><span class="sidebar-agent-host">{t("云端", "Cloud")}</span></Show>
-                            <Show when={host()}>{(device) => (
+                            <Show when={dotIdentity()?.kind === "cloud_verified"}>
+                              <span class="sidebar-agent-host" data-hint={cloudBadgeHint()}>
+                                {verifiedCloudHosts().length > 1
+                                  ? t(`云端 · ${verifiedCloudHosts().length} 台主机`, `Cloud · ${verifiedCloudHosts().length} hosts`)
+                                  : t("云端", "Cloud")}
+                              </span>
+                            </Show>
+                            <Show when={dotIdentity()?.kind === "cloud_unverified"}>
+                              <span class="sidebar-agent-host host-unverified" data-hint={cloudBadgeHint()}>
+                                {host() ? host()!.name + " · " : ""}{t("待核验", "Unverified")}
+                              </span>
+                            </Show>
+                            <Show when={!cloud() && host()}>{(device) => (
                               <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} data-hint={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>

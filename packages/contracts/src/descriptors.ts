@@ -115,6 +115,29 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
     ],
   },
   {
+    name: "CloudIdentityHostBinding",
+    fields: [
+      { name: "hostId", type: "String" },
+      { name: "hostName", type: "String" },
+      { name: "agentId", type: "String" },
+      { name: "online", type: "bool" },
+    ],
+  },
+  {
+    name: "AgentCloudIdentity",
+    fields: [
+      { name: "principalId", type: "String", nullable: true },
+      { name: "source", type: "String" },
+      { name: "status", type: "String" },
+      { name: "reason", type: "String", nullable: true },
+      { name: "issuer", type: "String", nullable: true },
+      { name: "accountLabel", type: "String", nullable: true },
+      { name: "authEpoch", type: "String", nullable: true },
+      { name: "proof", type: "String", nullable: true },
+      { name: "hosts", type: "List<CloudIdentityHostBinding>", nullable: true },
+    ],
+  },
+  {
     name: "AgentModel",
     fields: [
       { name: "id", type: "String" },
@@ -132,6 +155,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "memoryScopes", type: "List<String>" },
       { name: "skillScopes", type: "List<String>" },
       { name: "toolPermissions", type: "List<String>" },
+      { name: "cloudIdentity", type: "AgentCloudIdentity", nullable: true },
+      { name: "connectorCapabilities", type: "List<String>", nullable: true },
       { name: "workspacePath", type: "String" },
       { name: "status", type: "String" },
       { name: "createdAt", type: "String" },

@@ -1,7 +1,8 @@
 import { AgentMemoryRuntimeRow } from "./memory-runtime-picker";
 import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { Agent, ArtifactRef, ProviderProfile } from "@entra/contracts";
+import { resolveBotIdentity, type Agent, type ArtifactRef, type ProviderProfile } from "@entra/contracts";
+import { cloudReasonLabel } from "./cloud-identity";
 import { api, RemoteHostConnectionError } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
@@ -177,6 +178,13 @@ function AgentSummary(p: {
     if (!target?.modelName) return t("未设置", "Not set");
     return `${target.modelName} · ${target.reasoningEffort ? reasoningLabel(target.reasoningEffort) : t("默认强度", "Default effort")}`;
   };
+  const dotIdentity = () => p.agent.providerId === "external-dot-mcp"
+    ? resolveBotIdentity({
+        id: p.agent.id, name: p.agent.name, providerId: p.agent.providerId,
+        hostId: p.w.hostFor(p.agent.id)?.id, hostName: p.w.hostFor(p.agent.id)?.name,
+        cloudIdentity: p.agent.cloudIdentity,
+      })
+    : undefined;
   return (
     <>
       <Show when={p.agent.id} keyed>
@@ -228,6 +236,37 @@ function AgentSummary(p: {
               </Show>
             </dd>
           </div>
+          <Show when={dotIdentity()}>{(identity) => {
+            const detail = () => {
+              const current = identity();
+              return current.kind === "cloud_verified"
+                ? current.accountLabel ?? current.principalId
+                : cloudReasonLabel(p.agent.cloudIdentity?.reason);
+            };
+            return (<>
+            <div>
+              <dt>{t("云端主体身份", "Cloud identity")}</dt>
+              <dd class="context-host-stack">
+                <span classList={{ "host-unverified": !identity().verified }}>
+                  {identity().verified ? t("已核验", "Verified") : t("待核验", "Pending verification")}
+                </span>
+                <small>{detail()}</small>
+              </dd>
+            </div>
+            <Show when={identity().kind === "cloud_verified" && p.agent.cloudIdentity?.hosts?.length}>
+              <div>
+                <dt>{t("关联主机", "Bound hosts")}</dt>
+                <dd class="context-host-stack">
+                  <For each={p.agent.cloudIdentity!.hosts!}>{(binding) => (
+                    <small>{binding.hostName} · {binding.hostId === p.w.directory()?.hostId
+                      ? t("此电脑", "This computer")
+                      : binding.online ? t("在线", "Online") : t("离线", "Offline")}</small>
+                  )}</For>
+                </dd>
+              </div>
+            </Show>
+          </>);
+          }}</Show>
           <Show when={p.agent.providerId !== "external-dot-mcp"}>
             <div>
               <dt>{t("新工作区默认模型", "New workspace model")}</dt>

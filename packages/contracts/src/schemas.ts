@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { ApprovalInteractionSchema } from "./approval.js";
+import { AgentCloudIdentitySchema } from "./cloud-identity.js";
+import { ConnectorKindSchema } from "./connectors.js";
 
 export const ProviderKindSchema = z.enum([
   "grok-acp",
@@ -151,6 +153,8 @@ export const AgentSchema = z.object({
   memoryScopes: z.array(MemoryScopeSchema),
   skillScopes: z.array(SkillScopeSchema),
   toolPermissions: z.array(z.string()),
+  cloudIdentity: AgentCloudIdentitySchema.nullish(),
+  connectorCapabilities: z.array(ConnectorKindSchema).optional(),
   workspacePath: z.string(),
   status: z.enum(["active", "idle", "paused"]),
   createdAt: z.string(),

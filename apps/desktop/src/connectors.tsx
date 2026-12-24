@@ -1,5 +1,7 @@
-import { GitHubOperationSchema, type ConnectorAccount, type ConnectorGrant,
+import { GitHubOperationSchema, groupBotIdentities, parseWorkspaceItemId, supportsConnectorCapability,
+  type ConnectorAccount, type ConnectorBotInfo, type ConnectorGrant,
   type ConnectorRuntime, type ConnectorSettings } from "@entra/contracts";
+import { cloudReasonLabel, hostScopeLabel } from "./cloud-identity";
 import { createSignal, For, Show } from "solid-js";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { GitHubAutomation } from "./github-connector";
@@ -39,7 +41,8 @@ function permissionLabel(account: ConnectorAccount, access: BotAccess) {
     : t("读写 · 每次审批", "Read and write · ask every time");
 }
 
-type GrantEditor = { account: ConnectorAccount; bot: boolean; grant?: ConnectorGrant; choices: { value: string; label: string }[] };
+type GrantEditor = { account: ConnectorAccount; bot: boolean; grant?: ConnectorGrant; choices: { value: string; label: string; group?: string }[] };
+type ResolvedConnectorBot = ConnectorBotInfo & { hostId?: string; hostName?: string; isLocal: boolean };
 
 function MailGrant(p: GrantEditor & { close(): void; changed(): void }) {
   const [agent, setAgent] = createSignal(p.grant?.agentId ?? p.choices[0]?.value);
@@ -86,11 +89,57 @@ export function ConnectorsPage(p: ManagementProps) {
   const [signIn, setSignIn] = createSignal<{
     kind: DesktopConnector; another: boolean; account?: ConnectorAccount;
   }>();
-  const bots = (data: ConnectorSettings, id: string) => [
-    ...p.w.agents().filter(bot => !bot.id.includes("~")).map(({ id, name }) => ({ id, name })),
-    ...(data.connectorHosts ?? []).filter(host => host.accounts.includes(id))
-      .flatMap(host => host.bots.map(bot => ({ id: bot.id, name: bot.name + " · " + host.name }))),
-  ];
+  const accountBots = (data: ConnectorSettings, id: string, includeAllHosts = false): ResolvedConnectorBot[] => {
+    const localHost = data.selfHost;
+    const local: ResolvedConnectorBot[] = (data.localBots ?? p.w.agents().filter(bot => !bot.id.includes("~"))).map(bot => ({
+      id: bot.id, name: bot.name, providerId: bot.providerId,
+      cloudIdentity: bot.cloudIdentity ?? undefined,
+      connectorCapabilities: bot.connectorCapabilities,
+      hostId: localHost?.id, hostName: localHost?.name, isLocal: true,
+    }));
+    const remote = (data.connectorHosts ?? [])
+      .filter(host => includeAllHosts || host.accounts.includes(id))
+      .flatMap(host => host.bots.map(bot => ({
+        ...bot, hostId: host.id, hostName: host.name, isLocal: false,
+      })));
+    return [...local, ...remote];
+  };
+  const resolveGrantBot = (allBots: ResolvedConnectorBot[], agentId: string): ResolvedConnectorBot => {
+    const found = allBots.find(bot => bot.id === agentId);
+    if (found) return found;
+    const parsed = parseWorkspaceItemId(agentId);
+    return {
+      id: agentId, name: agentName(p.w, agentId),
+      hostId: parsed?.hostId, hostName: parsed ? p.w.hostFor(agentId)?.name : undefined, isLocal: !parsed,
+    };
+  };
+  const grantChoices = (data: ConnectorSettings, account: ConnectorAccount, grant?: ConnectorGrant) => {
+    const eligible = grant
+      ? [resolveGrantBot(accountBots(data, account.id, true), grant.agentId)]
+      : accountBots(data, account.id).filter(bot =>
+          supportsConnectorCapability(bot, account.kind) &&
+          !data.grants.some(g => g.connectionId === account.id && g.agentId === bot.id));
+    return groupBotIdentities(eligible).flatMap(group => {
+      if (group.identity.kind === "cloud_verified") {
+        const header = [
+          group.items[0]!.name,
+          t("已核验云端主体", "Verified cloud identity"),
+          group.identity.accountLabel,
+        ].filter(Boolean).join(" · ");
+        return group.items.map(bot => ({
+          value: bot.id,
+          label: bot.name + " · " + hostScopeLabel(bot.hostName, bot.isLocal),
+          group: header,
+        }));
+      }
+      return group.items.map(bot => ({
+        value: bot.id,
+        label: group.identity.kind === "cloud_unverified"
+          ? bot.name + " · " + hostScopeLabel(bot.hostName, bot.isLocal) + " · " + t("待核验", "Unverified")
+          : bot.isLocal ? bot.name : bot.name + " · " + hostScopeLabel(bot.hostName, false),
+      }));
+    });
+  };
   const available = (data: ConnectorSettings, kind: DesktopConnector) => data.availableAccounts?.filter(a => a.kind === kind) ?? [];
   function joinAccount(account: ConnectorAccount) {
     p.act(async () => {
@@ -173,9 +222,7 @@ export function ConnectorsPage(p: ManagementProps) {
 
   const [editing, setEditing] = createSignal<GrantEditor>();
   function editGrant(data: ConnectorSettings, account: ConnectorAccount, bot: boolean, grant?: ConnectorGrant) {
-    const choices = bots(data, account.id).filter(item => grant || !data.grants.some(g =>
-      g.connectionId === account.id && g.agentId === item.id)).map(({ id, name }) => ({ value: id, label: name }));
-    setEditing({ account, bot, grant, choices });
+    setEditing({ account, bot, grant, choices: grantChoices(data, account, grant) });
   }
 
   function confirmRemove(title: string, path: string) {
@@ -343,11 +390,57 @@ export function ConnectorsPage(p: ManagementProps) {
             <p class="connector-empty">{t("尚未连接账号", "No connected accounts")}</p>
           </Show>
           <For each={accounts()}>{(account) => {
-            const choices = () => bots(settings(), account.id);
-            const botName = (id: string) => choices().find(bot => bot.id === id)?.name ?? agentName(p.w, id);
+            const allBots = () => accountBots(settings(), account.id, true);
+            const candidates = () => grantChoices(settings(), account);
             const members = () => settings().connectorHosts?.filter(h => h.accounts.includes(account.id) || h.blocked.includes(account.id)) ?? [];
             const supportsApp = () => settings().github?.managedAccounts?.includes(account.id) ?? true;
             const grants = () => settings().grants.filter(({ connectionId }) => connectionId === account.id);
+            const grantGroups = () => groupBotIdentities(grants().map(grant => {
+              const bot = resolveGrantBot(allBots(), grant.agentId);
+              return { ...bot, grant, bot };
+            }));
+            const renderGrant = (entry: { grant: ConnectorGrant; bot: ResolvedConnectorBot }, grouped: boolean) => {
+              const { grant, bot } = entry;
+              const canEdit = () => supportsConnectorCapability(bot, account.kind);
+              const title = () => grouped
+                ? hostScopeLabel(bot.hostName, bot.isLocal)
+                : bot.providerId === "external-dot-mcp"
+                  ? bot.name + " · " + hostScopeLabel(bot.hostName, bot.isLocal)
+                  : bot.isLocal ? bot.name : bot.name + " · " + hostScopeLabel(bot.hostName, false);
+              return <><div class="connector-account-line connector-grant">
+                <div class="library-copy">
+                  <div class="connector-identity">
+                    <strong>{title()}</strong>
+                    <Show when={!grouped && bot.providerId === "external-dot-mcp"}>
+                      <span class="connector-badge connector-badge-unverified">{t("待核验", "Unverified")}</span>
+                    </Show>
+                  </div>
+                  <small>{grantSummary(account, grant)}{grant.repositories.length ? " · " + grant.repositories.join(", ") : ""}</small>
+                  <Show when={!grouped && bot.providerId === "external-dot-mcp"}>
+                    <small>{cloudReasonLabel(bot.cloudIdentity?.reason)}</small>
+                  </Show>
+                  <Show when={!canEdit()}>
+                    <small>{t(`无 ${names[kind()]} 工具能力 · 仅可查看和撤销`, `No ${names[kind()]} tool capability · view and revoke only`)}</small>
+                  </Show>
+                  <Show when={grant.githubMobile === "manage"}><small>{t("已共享给配对设备", "Shared with paired devices")}</small></Show>
+                  <Show when={grant.githubIdentity === "bot"}><small>GitHub App [bot]</small></Show>
+                  <Show when={grant.writeRepositories?.length}>
+                    <small>{t("可写仓库 ", "Writable repositories ")}{grant.writeRepositories?.join(", ")}</small>
+                  </Show>
+                </div>
+                <Show when={canEdit()}>
+                  <button type="button" onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot, grant)}>{t("编辑权限", "Edit access")}</button>
+                </Show>
+                <button type="button" onClick={() => grant.agentId.includes("~") ? confirmChange(t("撤销 Bot 权限", "Revoke Bot access"),
+                  "/grants/revoke", "POST", { connectionId: account.id, agentId: grant.agentId }) : confirmRemove(t("撤销 Bot 权限", "Revoke Bot access"),
+                  resource + "/grants/" + grant.connectionId + "/" + encodeURIComponent(grant.agentId))}>{t("撤销", "Revoke")}</button>
+              </div>
+                <Show when={account.kind === "github" && supportsApp() && settings().github}>{github =>
+                  <GitHubAutomation github={github()} grant={grant} name={bot.name} changed={changed}
+                    remove={id => confirmRemove(t("移除 GitHub 自动化", "Remove GitHub automation"), resource + "/github/rules/" + id)} />}
+                </Show>
+              </>;
+            };
             return <div class="connector-account">
               <div class="connector-account-line">
                 <div class="library-copy">
@@ -362,7 +455,7 @@ export function ConnectorsPage(p: ManagementProps) {
                   <Show when={!grants().length}><small>{t("尚未授权 Bot", "No Bot access")}</small></Show>
                 </div>
                 <Show when={!account.needsSignIn}>
-                  <button type="button" disabled={!choices().some(bot => !grants().some(g => g.agentId === bot.id))} onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot)}>
+                  <button type="button" disabled={!candidates().length} onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot)}>
                     {t("授权 Bot", "Grant Bot access")}
                   </button>
                 </Show>
@@ -396,26 +489,24 @@ export function ConnectorsPage(p: ManagementProps) {
                   }}</For>
                 </details>
               </Show>
-              <For each={grants()}>{(grant) => <><div class="connector-account-line connector-grant">
-                <div class="library-copy">
-                  <strong>{botName(grant.agentId)}</strong>
-                  <small>{grantSummary(account, grant)}{grant.repositories.length ? " · " + grant.repositories.join(", ") : ""}</small>
-                  <Show when={grant.githubMobile === "manage"}><small>{t("已共享给配对设备", "Shared with paired devices")}</small></Show>
-                  <Show when={grant.githubIdentity === "bot"}><small>GitHub App [bot]</small></Show>
-                  <Show when={grant.writeRepositories?.length}>
-                    <small>{t("可写仓库 ", "Writable repositories ")}{grant.writeRepositories?.join(", ")}</small>
-                  </Show>
-                </div>
-                <button type="button" onClick={() => editGrant(settings(), account, supportsApp() && !!settings().github?.bot, grant)}>{t("编辑权限", "Edit access")}</button>
-                <button type="button" onClick={() => grant.agentId.includes("~") ? confirmChange(t("撤销 Bot 权限", "Revoke Bot access"),
-                  "/grants/revoke", "POST", { connectionId: account.id, agentId: grant.agentId }) : confirmRemove(t("撤销 Bot 权限", "Revoke Bot access"),
-                  resource + "/grants/" + grant.connectionId + "/" + encodeURIComponent(grant.agentId))}>{t("撤销", "Revoke")}</button>
-              </div>
-                <Show when={account.kind === "github" && supportsApp() && settings().github}>{github =>
-                  <GitHubAutomation github={github()} grant={grant} name={botName(grant.agentId)} changed={changed}
-                    remove={id => confirmRemove(t("移除 GitHub 自动化", "Remove GitHub automation"), resource + "/github/rules/" + id)} />}
-                </Show>
-              </>}</For>
+              <For each={grantGroups()}>{(group) =>
+                <Show when={group.identity.kind === "cloud_verified" ? group.identity : undefined} fallback={
+                  <For each={group.items}>{(entry) => renderGrant(entry, false)}</For>
+                }>{(verified) => (
+                  <div class="connector-grant-group">
+                    <div class="connector-grant-group-head">
+                      <strong>{group.items[0]!.bot.name}</strong>
+                      <span class="connector-badge">{t("已核验云端主体", "Verified cloud identity")}</span>
+                      <small>{[
+                        verified().accountLabel,
+                        account.label,
+                        t(`${group.items.length} 台主机`, `${group.items.length} host${group.items.length === 1 ? "" : "s"}`),
+                      ].filter(Boolean).join(" · ")}</small>
+                    </div>
+                    <For each={group.items}>{(entry) => renderGrant(entry, true)}</For>
+                  </div>
+                )}</Show>
+              }</For>
             </div>;
           }}</For>
           <details class="connector-advanced">
@@ -457,7 +548,7 @@ export function ConnectorsPage(p: ManagementProps) {
           configure={() => configureOAuth(request.kind, true)}
           grant={account => {
             const data = settings();
-            if (!bots(data, account.id).some(bot => !data.grants.some(g => g.connectionId === account.id && g.agentId === bot.id))) return;
+            if (!grantChoices(data, account).length) return;
             return () => {
               setSignIn(undefined);
               editGrant(data, account, !!data.github?.bot && (data.github.managedAccounts?.includes(account.id) ?? true));

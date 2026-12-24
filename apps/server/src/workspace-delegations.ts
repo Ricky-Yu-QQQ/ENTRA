@@ -2,7 +2,7 @@ import {workspacePayloadLimit} from "./workspace-wire.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
+  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, resolveBotIdentity, workspaceItemId,
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
@@ -174,11 +174,21 @@ export class WorkspaceDelegations {
     return hosts.flatMap((host) => host.agents.filter((agent) => agent.status !== "paused" &&
       !ancestors.has(workspaceItemId(host.id, agent.id)) &&
       terms.every((term) => `${agent.name} ${agent.role} ${host.name} ${host.platform}`.toLowerCase().includes(term)))
-      .map((agent) => ({
-        id: host.id === this.hosts.id ? agent.id : workspaceItemId(host.id, agent.id),
-        name: agent.name, role: agent.role,
-        host: agent.providerId === "external-dot-mcp" ? "Cloud" : host.name, platform: host.platform, online: host.online,
-      }))).slice(0, limit);
+      .map((agent) => {
+        const identity = resolveBotIdentity({
+          id: agent.id,
+          name: agent.name,
+          providerId: agent.providerId,
+          hostId: host.id,
+          hostName: host.name,
+          cloudIdentity: agent.cloudIdentity,
+        });
+        return {
+          id: host.id === this.hosts.id ? agent.id : workspaceItemId(host.id, agent.id),
+          name: agent.name, role: agent.role,
+          host: identity.kind === "cloud_verified" ? "Cloud" : host.name, platform: host.platform, online: host.online,
+        };
+      })).slice(0, limit);
   }
 
   // Probe only for messages above the previous protocol limit. A failed probe

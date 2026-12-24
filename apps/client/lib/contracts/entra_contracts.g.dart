@@ -366,6 +366,90 @@ class AgentAvatarDesign {
   }
 }
 
+class CloudIdentityHostBinding {
+  final String hostId;
+  final String hostName;
+  final String agentId;
+  final bool online;
+
+  const CloudIdentityHostBinding({
+    required this.hostId,
+    required this.hostName,
+    required this.agentId,
+    required this.online,
+  });
+
+  factory CloudIdentityHostBinding.fromJson(Map<String, dynamic> json) {
+    return CloudIdentityHostBinding(
+      hostId: (json['hostId'] as String?) ?? '',
+      hostName: (json['hostName'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? '',
+      online: (json['online'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'hostId': hostId,
+      'hostName': hostName,
+      'agentId': agentId,
+      'online': online,
+    };
+  }
+}
+
+class AgentCloudIdentity {
+  final String? principalId;
+  final String source;
+  final String status;
+  final String? reason;
+  final String? issuer;
+  final String? accountLabel;
+  final String? authEpoch;
+  final String? proof;
+  final List<CloudIdentityHostBinding>? hosts;
+
+  const AgentCloudIdentity({
+    this.principalId,
+    required this.source,
+    required this.status,
+    this.reason,
+    this.issuer,
+    this.accountLabel,
+    this.authEpoch,
+    this.proof,
+    this.hosts,
+  });
+
+  factory AgentCloudIdentity.fromJson(Map<String, dynamic> json) {
+    return AgentCloudIdentity(
+      principalId: json['principalId'] as String?,
+      source: (json['source'] as String?) ?? '',
+      status: (json['status'] as String?) ?? '',
+      reason: json['reason'] as String?,
+      issuer: json['issuer'] as String?,
+      accountLabel: json['accountLabel'] as String?,
+      authEpoch: json['authEpoch'] as String?,
+      proof: json['proof'] as String?,
+      hosts: (json['hosts'] as List<dynamic>?)?.map((e) => CloudIdentityHostBinding.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'principalId': principalId,
+      'source': source,
+      'status': status,
+      'reason': reason,
+      'issuer': issuer,
+      'accountLabel': accountLabel,
+      'authEpoch': authEpoch,
+      'proof': proof,
+      'hosts': hosts?.map((e) => e.toJson()).toList(),
+    };
+  }
+}
+
 class AgentModel {
   final String id;
   final String name;
@@ -382,6 +466,8 @@ class AgentModel {
   final List<String> memoryScopes;
   final List<String> skillScopes;
   final List<String> toolPermissions;
+  final AgentCloudIdentity? cloudIdentity;
+  final List<String>? connectorCapabilities;
   final String workspacePath;
   final String status;
   final String createdAt;
@@ -403,6 +489,8 @@ class AgentModel {
     required this.memoryScopes,
     required this.skillScopes,
     required this.toolPermissions,
+    this.cloudIdentity,
+    this.connectorCapabilities,
     required this.workspacePath,
     required this.status,
     required this.createdAt,
@@ -426,6 +514,8 @@ class AgentModel {
       memoryScopes: (json['memoryScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
       skillScopes: (json['skillScopes'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
       toolPermissions: (json['toolPermissions'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList(),
+      cloudIdentity: json['cloudIdentity'] is Map ? AgentCloudIdentity.fromJson(Map<String, dynamic>.from(json['cloudIdentity'] as Map)) : null,
+      connectorCapabilities: (json['connectorCapabilities'] as List<dynamic>?)?.map((e) => e.toString()).toList(),
       workspacePath: (json['workspacePath'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
       createdAt: (json['createdAt'] as String?) ?? '',
@@ -450,6 +540,8 @@ class AgentModel {
       'memoryScopes': memoryScopes,
       'skillScopes': skillScopes,
       'toolPermissions': toolPermissions,
+      'cloudIdentity': cloudIdentity?.toJson(),
+      'connectorCapabilities': connectorCapabilities,
       'workspacePath': workspacePath,
       'status': status,
       'createdAt': createdAt,

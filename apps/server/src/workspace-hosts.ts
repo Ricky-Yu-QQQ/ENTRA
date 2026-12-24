@@ -2,11 +2,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  AgentSchema, workspaceItemId, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
+  AgentSchema, groupBotIdentities, workspaceItemId, WorkspaceHostIdSchema, WorkspaceHostIdentitySchema, WorkspaceHostSchema, WorkspaceInviteSchema,
   WorkspaceSelectionSchema, type Agent, type Device, type WorkspaceHost, type WorkspaceInvite,
   type WorkspaceJoinAttempt, type WorkspaceSelection,
   type WorkspaceTailnetLink,
 } from "@entra/contracts";
+import { verifyDotCloudIdentity, type DotCloudVerifier } from "./dot-mcp/identity.js";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
 import { cachedTrace, rememberPeerRead } from "./peer-history.js";
 import { PeerUsageRelay } from "./peer-usage.js";
@@ -136,6 +137,7 @@ export class WorkspaceHosts {
       pingTailnet(host: string): Promise<WorkspaceTailnetLink | null>;
       embeddedAddress(hostname: string | null): void;
       listAgents(): Agent[];
+      dotVerifier?(): DotCloudVerifier | undefined;
       handle(call: WorkspaceCall, originHostId: string): unknown | Promise<unknown>;
       changed(): void;
       deviceChanged(id: string): Promise<void>;
@@ -469,12 +471,75 @@ export class WorkspaceHosts {
     await this.flushState();
   }
 
+  selfInfo(): { id: string; name: string } {
+    return { id: this.id, name: this.self.name };
+  }
+
+  cachedAgent(hostId: string, agentId: string): Agent | undefined {
+    return this.cachedDirectory().hosts.find((host) => host.id === hostId)?.agents.find((agent) => agent.id === agentId);
+  }
+
   private visibleDirectory(directory: Directory) {
-    const cloud = directory.hosts.find(host => host.id === this.id)?.agents.find(agent => agent.providerId === "external-dot-mcp");
-    if (!cloud) return directory;
-    return { ...directory, hosts: directory.hosts.map(host => host.id === this.id ? host : {
-      ...host, agents: host.agents.filter(agent => agent.id !== cloud.id),
-    }) };
+    const verifier = this.options.dotVerifier?.();
+    const verifiedAgents = directory.hosts.map((host) => ({
+      host,
+      agents: host.agents.map((agent) =>
+        agent.providerId === "external-dot-mcp"
+          ? {
+              ...agent,
+              cloudIdentity: verifyDotCloudIdentity({
+                raw: agent.cloudIdentity,
+                hostId: host.id,
+                agentId: agent.id,
+                isLocal: host.id === this.id,
+                verifier,
+              }),
+            }
+          : agent,
+      ),
+    }));
+    const flattened = verifiedAgents.flatMap(({ host, agents }) =>
+      agents.map((agent) => ({
+        host,
+        agent,
+        id: agent.id,
+        name: agent.name,
+        providerId: agent.providerId,
+        hostId: host.id,
+        hostName: host.name,
+        cloudIdentity: agent.cloudIdentity,
+      })),
+    );
+    const hidden = new Set<string>();
+    const primaryHosts = new Map<string, NonNullable<Agent["cloudIdentity"]>["hosts"]>();
+    for (const group of groupBotIdentities(flattened)) {
+      if (group.identity.kind !== "cloud_verified") continue;
+      const primary = group.items.find((item) => item.host.id === this.id) ?? group.items.find((item) => item.host.online) ?? group.items[0]!;
+      primaryHosts.set(
+        `${primary.host.id}:${primary.agent.id}`,
+        group.items.map((item) => ({
+          hostId: item.host.id,
+          hostName: item.host.name,
+          agentId: item.host.id === this.id ? item.agent.id : workspaceItemId(item.host.id, item.agent.id),
+          online: item.host.online,
+        })),
+      );
+      for (const item of group.items) {
+        if (item !== primary) hidden.add(`${item.host.id}:${item.agent.id}`);
+      }
+    }
+    return {
+      ...directory,
+      hosts: verifiedAgents.map(({ host, agents }) => ({
+        ...host,
+        agents: agents.flatMap((agent) => {
+          const key = `${host.id}:${agent.id}`;
+          if (hidden.has(key)) return [];
+          const hosts = primaryHosts.get(key);
+          return [hosts && agent.cloudIdentity ? { ...agent, cloudIdentity: { ...agent.cloudIdentity, hosts } } : agent];
+        }),
+      })),
+    };
   }
 
   async overview(cached = false) {

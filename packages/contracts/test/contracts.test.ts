@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  AgentSchema, AgentAvatarDesignSchema, avatarTricks, isGrayAvatarTint,
+  AgentSchema, AgentAvatarDesignSchema, AgentCloudIdentitySchema, avatarTricks, isGrayAvatarTint,
   ApprovalSchema,
   ConversationSchema,
   DailyTokenUsageSchema,
@@ -16,6 +16,9 @@ import {
   parseWorkspaceItemId,
   restrictedUsageId,
   workspaceItemId,
+  groupBotIdentities,
+  resolveBotIdentity,
+  supportsConnectorCapability,
 } from "../src/index.js";
 
 describe("@entra/contracts", () => {
@@ -263,5 +266,88 @@ describe("@entra/contracts", () => {
 
   it("exposes all Dart contract descriptors", () => {
     expect(DART_CONTRACT_MODELS.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it("resolves, groups, and capability-checks cloud Bot identities", () => {
+    const verifiedA = {
+      id: "dot-id",
+      name: "OpenAI Dot",
+      providerId: "external-dot-mcp",
+      hostId: "host-a",
+      hostName: "Mac",
+      cloudIdentity: AgentCloudIdentitySchema.parse({
+        principalId: "dot:v1:abc",
+        source: "dot_worker_mesh",
+        status: "verified",
+        issuer: "https://entra-dot-0123456789abcdef.example.workers.dev",
+        accountLabel: "entra-dot-0123456789abcdef.example.workers.dev",
+        authEpoch: "a".repeat(24),
+      }),
+    };
+    const verifiedB = {
+      ...verifiedA,
+      id: "host-b~dot-id",
+      hostId: "host-b",
+      hostName: "Linux",
+    };
+    const otherPrincipal = {
+      ...verifiedA,
+      id: "dot-other",
+      hostId: "host-c",
+      cloudIdentity: { ...verifiedA.cloudIdentity, principalId: "dot:v1:xyz" },
+    };
+    const switchedEpoch = {
+      ...verifiedA,
+      id: "dot-epoch",
+      hostId: "host-d",
+      cloudIdentity: { ...verifiedA.cloudIdentity, authEpoch: "b".repeat(24) },
+    };
+    const legacyA = {
+      id: "dot-id",
+      name: "OpenAI Dot",
+      providerId: "external-dot-mcp",
+      hostId: "host-e",
+      cloudIdentity: { source: "dot_legacy" as const, status: "unverified" as const, reason: "legacy_binding" as const },
+    };
+    const legacyB = {
+      ...legacyA,
+      hostId: "host-f",
+    };
+    const missingCloud = {
+      id: "dot-missing",
+      name: "OpenAI Dot",
+      providerId: "external-dot-mcp",
+      hostId: "host-g",
+    };
+    const localBot = {
+      id: "local-1",
+      name: "OpenAI Dot",
+      providerId: "codex-app-server",
+    };
+
+    expect(resolveBotIdentity(localBot)).toEqual({ kind: "local", groupKey: "agent:local-1", verified: true });
+    expect(resolveBotIdentity(missingCloud)).toEqual({
+      kind: "cloud_unverified",
+      groupKey: "unverified:host-g:dot-missing",
+      reason: "missing_identity",
+      verified: false,
+    });
+
+    const groups = groupBotIdentities([verifiedA, verifiedB, otherPrincipal, switchedEpoch, legacyA, legacyB, missingCloud, localBot]);
+    expect(groups.map((g) => [g.identity.kind, g.items.length])).toEqual([
+      ["cloud_verified", 2],
+      ["cloud_verified", 1],
+      ["cloud_verified", 1],
+      ["cloud_unverified", 1],
+      ["cloud_unverified", 1],
+      ["cloud_unverified", 1],
+      ["local", 1],
+    ]);
+
+    expect(supportsConnectorCapability({ providerId: "external-dot-mcp" }, "gmail")).toBe(false);
+    expect(supportsConnectorCapability({ providerId: "external-dot-mcp", connectorCapabilities: [] }, "gmail")).toBe(false);
+    expect(supportsConnectorCapability({ providerId: "external-dot-mcp", connectorCapabilities: ["gmail"] }, "gmail")).toBe(true);
+    expect(supportsConnectorCapability({ providerId: "codex-app-server" }, "gmail")).toBe(true);
+    expect(supportsConnectorCapability({ providerId: "codex-app-server", connectorCapabilities: ["github"] }, "gmail")).toBe(false);
   });
 });
