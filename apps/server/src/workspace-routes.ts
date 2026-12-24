@@ -52,6 +52,7 @@ const getRoutes = [
   /^routines\/[\w.-]+\/runs$/u,
 ];
 const postRoutes = [
+  /^conversations\/usage$/u,
   /^conversations\/[\w.-]+\/notifications\/(?:read|delivery)$/u,
   /^message-files$/u,
   /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
@@ -137,6 +138,10 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
   return result;
 }
 
+function accessScopeFor(request: FastifyRequest): string {
+  return request.authPrincipal?.kind === "device" ? `device:${request.authPrincipal.deviceId}` : "admin";
+}
+
 export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
   hosts(): WorkspaceHosts;
   delegations(): WorkspaceDelegations;
@@ -147,7 +152,10 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
 }): void {
   const { hosts, delegations, requireAdmin, requireAuthenticatedMode } = options;
   routes.get<{ Querystring: { cached?: string } }>("/api/workspace", async (request, reply) =>
-    reply.header("Cache-Control", "no-store").send(await hosts().overview(request.query.cached === "1")));
+    reply.header("Cache-Control", "no-store").send({
+      ...await hosts().overview(request.query.cached === "1"),
+      accessScope: accessScopeFor(request),
+    }));
   routes.get("/api/workspace/tailscale", async (request, reply) => {
     requireAdmin(request);
     return reply.header("Cache-Control", "no-store").send({ hosts: await hosts().measureTailnetConnections() });
@@ -238,7 +246,7 @@ export function registerWorkspaceRoutes(routes: FastifyInstance, options: {
     return reply.header("Cache-Control", "no-store").send({ cached: hosts().cachedChat(parse(hostParams, request.params).id, conversation) });
   });
   routes.post("/api/workspace/hosts/:id/relay", { bodyLimit: maxChatRequestBytes }, (request) => hosts().relay(parse(hostParams, request.params).id, {
-    ...parse(relay, request.body), admin: request.authPrincipal?.kind === "admin",
+    ...parse(relay, request.body), admin: request.authPrincipal?.kind === "admin", accessScope: accessScopeFor(request),
   }));
   routes.get("/api/workspace/hosts/:id/events", (request) => hosts().call(parse(hostParams, request.params).id, "events", parse(cursor, request.query)));
   routes.get("/api/workspace/hosts/:hostId/artifacts/:artifactId", async (request, reply) => {

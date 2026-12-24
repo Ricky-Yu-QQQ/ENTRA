@@ -1,5 +1,6 @@
 import { createDotActivity } from "./dot-activity";
 import { createRemoteRecords } from "./remote-records";
+import { createUsageStore } from "./usage-store";
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { createRuntimeCatalog } from "./runtime-catalog";
 import {
@@ -106,6 +107,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   let handoffs = new WeakMap<ChatHistory, { runId: string; ids: Set<string> }>();
   const remoteRecords = createRemoteRecords(scope);
   const remoteCache = createRemoteChatCache(scope);
+  const usage = createUsageStore(scope);
   const historyRequests = new Map<string, number>();
   const [historySync, writeHistorySync] = createStore<Partial<Record<string, HistorySync>>>({});
   const setHistorySync = (conversationId: string, status: HistorySync | undefined) => writeHistorySync(conversationId, status);
@@ -796,6 +798,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const publishedIds = new Set(publishedAgents.map(({ id }) => id));
     batch(() => {
       remoteRecords.sync(workspace);
+      if (workspace) usage.sync(workspace);
       setDirectory(workspace);
       setRemoteIndexes(known);
       if (clearHistory) {
@@ -813,6 +816,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       }));
       setProviders(p.providers);
       showIndexes(indexes(), false, publishedIds);
+      if (workspace) usage.reconcileConversations(workspace.hostId, c.conversations);
     });
     for (const host of others) {
       if (known.has(host.id)) continue;
@@ -836,6 +840,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           const index = await readRemoteIndex(host.id, initialize);
           if (disposed || request !== indexRequest) return;
           remoteCache.reconcile(host.id, index.conversations, index.threads ?? []);
+          usage.reconcileConversations(host.id, index.conversations);
           for (const conversation of index.conversations) {
             const history = histories.get(conversation.id);
             if (history) remoteCache.remember(conversation, index.threads?.find(({ id }) => id === conversation.id), history);
@@ -966,6 +971,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           if (page.reset) {
             remoteCursors.delete(id);
             clearHostRuns(id);
+            usage.markHostStale(id);
             queueRefresh();
             return;
           }
@@ -1021,6 +1027,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       queueRefresh();
     if (!conversationId || !runId) return;
     if (type === "run_finished" || type === "run_failed" || type === "run_cancelled") {
+      if (!replay) usage.markFinished(conversationId);
       for (const approval of Object.values(approvals())) if (approval.runId === runId) removeApproval(approval.id);
       const current = currentRuns[conversationId];
       if (!replay && (!current || current.id === runId)) {
@@ -1034,6 +1041,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (!replay) queueRefresh();
       return;
     }
+    if (!replay && type === "trace_metrics") usage.markChanged(conversationId);
     if (type === "run_started" && !replay) queueRefresh();
     const current = currentRuns[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
@@ -1128,7 +1136,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       {
         event: apply,
         synced: queueRefresh,
-        status: setOnline,
+        status(connected) {
+          setOnline(connected);
+          usage.setDaemonOnline(connected);
+        },
         reset() {
           batch(() => {
             for (const key of reactionTimers.keys()) reactToRun(key);
@@ -1138,6 +1149,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
             setApprovals({});
             setApprovalDecisions({});
           });
+          usage.markAllStale();
           queueRefresh();
         },
       },
@@ -1413,6 +1425,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     agents,
     directory,
     remoteRecords,
+    usage,
     hostFor,
     providers,
     runtimeCatalog,

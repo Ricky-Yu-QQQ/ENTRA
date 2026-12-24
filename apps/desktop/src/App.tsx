@@ -35,6 +35,7 @@ import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, UpdateNotice, textField, type ActionForm } from "./ui";
+import { clearUsageSnapshots } from "./usage-store";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
@@ -558,7 +559,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"} summary={chatDescription()}
           mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
-          selected={w.id()} pinned={pinned()} activity={chatActivity}
+          selected={w.id()} pinned={pinned()} usage={w.usage} activity={chatActivity}
           open={(id) => { close(true); openChat(id); }} archiveAction={archiveAction}
           archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} originLabel={workspaceOriginLabel}
           preview={(id) => w.previewFor(id)?.content}
@@ -1037,6 +1038,7 @@ export default function App() {
     }
   }
   const unauthorized = () => {
+    if (scope()) clearUsageSnapshots(scope());
     dismissLaunch?.();
     setScope("");
     setToken("");

@@ -1549,6 +1549,10 @@ details[open].timeline-tasks > .timeline-link {
 .usage-tip div { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--text-secondary); }
 .usage-tip div:nth-child(2) { border-bottom: 1px solid var(--border-subtle); padding-bottom: 10px; }
 .usage-tip b { font-weight: 500; color: var(--text); }
+.usage-ring.degraded { opacity: 0.72; }
+.usage-ring.loading svg { opacity: 0.65; }
+.usage-tip-status { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-secondary); }
+.usage-tip-status.degraded { color: var(--warning); }
 .composer-stacked .composer-toolbar > :is(.send, .stop) { order: 1; }
 @media (max-width: 440px) {
   .composer:has(.usage-ring) { column-gap: 2px; padding-inline: 4px; }

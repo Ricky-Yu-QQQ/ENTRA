@@ -9,6 +9,7 @@ import {
 } from "@entra/contracts";
 import { InvalidPairingCodeError, maxPairingTtlSeconds, ServiceError, type PairingService } from "@entra/core";
 import { cachedTrace, rememberPeerRead } from "./peer-history.js";
+import { PeerUsageRelay } from "./peer-usage.js";
 import { PeerChatCache, type DeviceRecord, type EntraDatabase } from "@entra/storage";
 import type { WebSocket as ServerSocket } from "@fastify/websocket";
 import type { Dispatcher } from "undici";
@@ -100,6 +101,7 @@ export class WorkspaceHosts {
   readonly id: string;
   private readonly self: HostIdentity;
   private readonly chatCache: PeerChatCache;
+  private readonly peerUsage: PeerUsageRelay;
   private readonly chatReads = new Map<string, Promise<unknown>>();
   private readonly replica: WorkspaceReplica;
   private readonly inbound = new Map<string, Link>();
@@ -141,6 +143,7 @@ export class WorkspaceHosts {
     },
   ) {
     this.chatCache = new PeerChatCache(database.sqlite);
+    this.peerUsage = new PeerUsageRelay(this.chatCache);
     this.id = pairing.fingerprint;
     const profile = database.sqlite.prepare("SELECT display_name FROM workspace_host_profile WHERE singleton = 1").get();
     this.self = {
@@ -362,6 +365,7 @@ export class WorkspaceHosts {
         this.chatCache.clear();
         this.replica.reset(host.workspaceId ?? host.id);
       });
+      this.peerUsage.clearAll();
       this.membership = { endpoint, public_key: invite.serverPubKey, name: host.name, embedded_tailnet: embedded };
       this.replica.put({ kind: "host", ...this.self, publicKey: this.pairing.serverPubKey, revoked: false }, true);
       this.replica.put({ kind: "host", id: host.id, name: host.name, platform: host.platform,
@@ -531,19 +535,48 @@ export class WorkspaceHosts {
     return this.chatCache.read(this.replica.id, id, conversation ? "history" : "index", conversation ?? "") ?? null;
   }
 
-  async relay(id: string, input: { method: string; resource: string; admin: boolean }) {
-    const { resource } = input;
-    if (input.method !== "GET" || !/^conversations(?:\?|\/[\w.-]+\/messages(?:\?|\/[\w.-]+\/trace\?))/u.test(resource)
-      || this.replica.get("host", id)?.revoked !== false) return this.call(id, "api", input);
+  private isDeviceActive(deviceId: string): boolean {
+    const replicated = this.replica.get("device", deviceId)?.device;
+    if (replicated && replicated.revoked) return false;
+    const local = this.database.getDevice(deviceId);
+    if (local && local.revoked) return false;
+    return !!(replicated || local);
+  }
+
+  clearDeviceUsageCache(deviceId: string): void {
+    this.peerUsage.clearScope(`device:${deviceId}`);
+  }
+
+  async relay(id: string, input: { method: string; resource: string; body?: unknown; admin: boolean; accessScope?: string }) {
+    const { accessScope = input.admin ? "admin" : "device", ...wireInput } = input;
+    const { resource } = wireInput;
+    if (this.peerUsage.matchResource(wireInput.method, resource) && id !== this.id && this.replica.get("host", id)?.revoked === false) {
+      const workspace = this.replica.id;
+      if (this.replica.get("host", this.id)?.revoked) throw new ServiceError(403, "Host access was revoked");
+      const deviceId = accessScope.startsWith("device:") ? accessScope.slice(7) : undefined;
+      return this.peerUsage.handle({
+        workspace,
+        hostId: id,
+        accessScope,
+        admin: wireInput.admin,
+        isAuthorized: () => !this.stopped && this.replica.id === workspace &&
+          this.replica.get("host", id)?.revoked === false && !this.replica.get("host", this.id)?.revoked &&
+          (!deviceId || this.isDeviceActive(deviceId)),
+        isOnline: () => !!this.link(id) || !!this.legacyPrimary(),
+        callWire: (req) => this.call(id, "api", req),
+      }, wireInput);
+    }
+    if (wireInput.method !== "GET" || !/^conversations(?:\?|\/[\w.-]+\/messages(?:\?|\/[\w.-]+\/trace\?))/u.test(resource)
+      || this.replica.get("host", id)?.revoked !== false) return this.call(id, "api", wireInput);
     const workspace = this.replica.id;
     if (this.replica.get("host", this.id)?.revoked) throw new ServiceError(403, "Host access was revoked");
     const saved = resource.includes("&before=") ? this.chatCache.read(workspace, id, "history", resource)
       : cachedTrace(this.chatCache, workspace, id, resource);
     if (saved) return saved;
-    const key = JSON.stringify([workspace, id, input.admin, resource]);
+    const key = JSON.stringify([workspace, id, wireInput.admin, resource]);
     const pending = this.chatReads.get(key);
     if (pending) return pending;
-    const read = this.call(id, "api", input).then(result => {
+    const read = this.call(id, "api", wireInput).then(result => {
       if (workspace === this.replica.id && this.replica.get("host", id)?.revoked === false) {
         try { rememberPeerRead(this.chatCache, workspace, id, resource, result); }
         catch { /* A failed cache write must not hide a successful remote read. */ }
@@ -672,6 +705,7 @@ export class WorkspaceHosts {
       this.replica.put({ kind: "device", device: { ...current, revoked: true } });
       await this.flushState();
     }
+    this.peerUsage.clearScope(`device:${id}`);
     const { tokenHash: _hash, ...device } = current;
     return { ...device, revoked: true };
   }
@@ -908,6 +942,7 @@ export class WorkspaceHosts {
       this.chatCache.clear();
       this.replica.reset(randomBytes(32).toString("hex"));
     });
+    this.peerUsage.clearAll();
     this.replica.put({ kind: "host", ...this.self, publicKey: this.pairing.serverPubKey, revoked: false }, true);
     if (endpoint) this.replica.put({ kind: "endpoint", id: this.id, endpoint }, true);
     this.membership = undefined;
@@ -920,6 +955,7 @@ export class WorkspaceHosts {
 
   private revokeHost(id: string): void {
     this.chatCache.clear(id);
+    this.peerUsage.clearHost(id);
     const host = this.replica.get("host", id);
     if (host) this.replica.put({ ...host, revoked: true });
     this.database.sqlite.prepare("UPDATE workspace_hosts SET revoked = 1, snapshot = NULL WHERE id = ?").run(id);
@@ -933,6 +969,7 @@ export class WorkspaceHosts {
   private applyState(raw: unknown): void {
     const state = workspaceReplicaState.safeParse(raw);
     if (!state.success || state.data.workspaceId !== this.replica.id) throw new ServiceError(403, "Workspace identity mismatch");
+    const previousDevices = new Map(this.replica.list("device").map(({ device }) => [device.id, device.tokenHash]));
     const changes = this.replica.merge(state.data.records);
     if (!changes.length) return;
     if (this.replica.get("host", this.id)?.revoked) {
@@ -943,6 +980,7 @@ export class WorkspaceHosts {
     for (const change of changes) {
       if (change.kind === "host" && change.revoked) {
         this.chatCache.clear(change.id);
+        this.peerUsage.clearHost(change.id);
         const workspaceId = this.replica.id;
         setImmediate(() => {
           if (this.replica.id === workspaceId && this.replica.get("host", change.id)?.revoked) this.disconnect(change.id);
@@ -953,6 +991,9 @@ export class WorkspaceHosts {
         const { id, revoked, tokenHash } = change.device;
         const local = this.database.getDevice(id);
         if (local && (revoked || tokenHash !== local.tokenHash)) this.database.revokeDevice(id);
+        if (revoked || previousDevices.get(id) !== tokenHash || (local && tokenHash !== local.tokenHash)) {
+          this.peerUsage.clearScope(`device:${id}`);
+        }
         void this.options.deviceChanged(id).catch(() => undefined);
       }
     }

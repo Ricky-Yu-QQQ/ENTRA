@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, migrations,
+  EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, PeerChatCache, migrations,
   type NewMemory,
 } from "../src/index.js";
 import * as schema from "../src/schema.js";
@@ -272,6 +272,35 @@ describe("EntraDatabase", () => {
       inputTokens: 15167798, cacheHitUnavailable: true, cacheHitRate: 0 } });
     expect(db.conversationUsage(conversation.id)).toMatchObject({ cacheHitUnavailable: true, contextWindow: null });
     expect(db.getTaskRun("old")?.traceMetrics?.inputTokens).toBe(15167798);
+
+    const secondConversation = db.upsertConversation({ ...conversation, id: "conv-2" });
+    const emptyConversation = db.upsertConversation({ ...conversation, id: "conv-empty" });
+    const task2 = db.upsertTask({ ...db.getTask(run.taskId)!, id: "task-2", conversationId: secondConversation.id });
+    db.upsertTaskRun({ ...run, id: "run-2", taskId: task2.id, conversationId: secondConversation.id, attempt: 1,
+      traceMetrics: { ...metrics, inputTokens: 1000, cachedInputTokens: 200, outputTokens: 50, contextUsed: 400, contextWindow: 8000 } });
+    expect(db.conversationUsages([])).toEqual({});
+    const batch = db.conversationUsages([conversation.id, secondConversation.id, emptyConversation.id, conversation.id]);
+    expect(Object.keys(batch)).toEqual([conversation.id, secondConversation.id, emptyConversation.id]);
+    expect(batch[conversation.id]).toEqual(db.conversationUsage(conversation.id));
+    expect(batch[secondConversation.id]).toEqual(db.conversationUsage(secondConversation.id));
+    expect(batch[emptyConversation.id]).toEqual({ inputTokens: null, outputTokens: null, cachedInputTokens: null, cacheHitUnavailable: false });
+
+    const cache = new PeerChatCache(db.sqlite);
+    cache.write("ws-1", "host-a", "usage", "admin:conv-1", { usage: batch[conversation.id], fetchedAt: 1 });
+    cache.write("ws-1", "host-a", "usage", "device:dev-1:conv-1", { usage: batch[secondConversation.id], fetchedAt: 2 });
+    cache.write("ws-1", "host-a", "usage", "device:dev-10:conv-1", { usage: batch[emptyConversation.id], fetchedAt: 3 });
+    cache.write("ws-1", "host-b", "usage", "admin:conv-1", { usage: batch[secondConversation.id], fetchedAt: 4 });
+    cache.clearScope("usage", "device:dev-1");
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-1:conv-1")).toBeUndefined();
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-10:conv-1")).toBeDefined();
+    expect(cache.read("ws-1", "host-a", "usage", "admin:conv-1")).toBeDefined();
+    cache.delete("ws-1", "host-a", "usage", "admin:conv-1");
+    expect(cache.read("ws-1", "host-a", "usage", "admin:conv-1")).toBeUndefined();
+    expect(cache.read("ws-1", "host-b", "usage", "admin:conv-1")).toBeDefined();
+    cache.clear("host-b");
+    expect(cache.read("ws-1", "host-b", "usage", "admin:conv-1")).toBeUndefined();
+    cache.clear();
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-10:conv-1")).toBeUndefined();
   });
 
   it("aggregates dated metered replies once and preserves the original runner or unknown attribution", () => {
