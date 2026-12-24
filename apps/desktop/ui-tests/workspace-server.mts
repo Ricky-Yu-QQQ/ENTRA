@@ -11,7 +11,8 @@ const root = await mkdtemp(join(tmpdir(), "entra-paired-workspaces-ui-"));
 const tailnet = await createTailnetFixture(join(root, "tailnet"));
 const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
 const metered = process.argv.includes("--metered");
-const remoteCreate = metered || process.argv.includes("--remote-create");
+const remoteMemory = process.argv.includes("--remote-memory");
+const remoteCreate = metered || remoteMemory || process.argv.includes("--remote-create");
 const useCodex = (index: number) => metered || remoteCreate && index === 1;
 if (remoteCreate) {
   const bin = join(root, "bin"), home = join(root, "codex-home");
@@ -33,6 +34,7 @@ globalThis.fetch = (input, init) => {
 const hosts = ["Mac fixture", "Linux fixture", "备用机 fixture"].map((name, index) => {
   const host: ReturnType<typeof createEntraServer> = createEntraServer({
     dataDir: join(root, String(index)), workspaceName: name, simulatedProviders: !useCodex(index), webDir,
+    memoryAdapters: remoteMemory && index === 1 ? new Map([["codex-app-server", () => ({ proposeChanges: async () => [] })]]) : undefined,
     runnerFetch: async () => new Response(null, { status: 404 }),
     connectors: process.argv.includes("--connector-login") ? { fetch: async (input, init) => {
       const url = String(input);

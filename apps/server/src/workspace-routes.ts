@@ -46,6 +46,7 @@ const getRoutes = [
   /^approvals\/[\w.-]+\/memory$/u,
   /^artifacts\/[\w.-]+$/u,
   /^providers(?:\/[\w.-]+\/models)?$/u,
+  /^memory-runtimes$/u,
   /^providers\/(?:codex-app-server|grok-acp|antigravity-acp)\/quota$/u,
   /^workspace\/delegations$/u,
   /^(?:memories|outcomes|routines)$/u,
@@ -64,7 +65,7 @@ const postRoutes = [
   /^approvals\/[\w.-]+\/resolve$/u,
   /^workspace\/delegations(?:\/[\w.-]+\/(?:cancel|retry|follow-up))?$/u,
 ];
-const patchRoutes = [/^channels\/[\w.-]+$/u, /^conversations\/[\w.-]+\/(?:archive|runtime)$/u, /^agents\/[\w.-]+(?:\/(?:provider|workspace-runtime|instructions))?$/u,
+const patchRoutes = [/^channels\/[\w.-]+$/u, /^conversations\/[\w.-]+\/(?:archive|runtime)$/u, /^agents\/[\w.-]+(?:\/(?:provider|workspace-runtime|memory-runtime|instructions))?$/u,
   /^(?:outcomes|routines)\/[\w.-]+$/u];
 const relay = z.object({
   method: z.enum(["GET", "POST", "PATCH"]),
@@ -114,7 +115,7 @@ async function relayWorkspaceApi(app: FastifyInstance, input: unknown) {
       path.startsWith("artifacts/") && query !== "encoding=base64") {
     throw new ServiceError(403, "This operation is outside the workspace connection");
   }
-  if ((path === "message-files" || path.endsWith("/quota") || path.endsWith("/instructions") || path === "agents/workspace-create" ||
+  if ((path === "message-files" || path === "memory-runtimes" || path.endsWith("/memory-runtime") || path.endsWith("/quota") || path.endsWith("/instructions") || path === "agents/workspace-create" ||
       method !== "GET" && /^(?:outcomes|routines)(?:\/|$)/u.test(path)) && !admin) {
     throw new ServiceError(403, "Admin credentials required");
   }

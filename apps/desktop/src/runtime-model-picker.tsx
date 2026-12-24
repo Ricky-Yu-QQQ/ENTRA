@@ -16,10 +16,21 @@ export const reasoningLabel = (effort: string) => {
   return labels ? t(...labels) : effort;
 };
 
-function modelLabel(model: RuntimeModel) {
+export function modelLabel(model: RuntimeModel) {
   if (!model.id.startsWith("opencode/")) return model.name;
   const name = model.name.replace(/^OpenCode\//u, "");
   return model.free ? name.replace(/ Free$/iu, "") : name;
+}
+
+export function floatingPickerStyle(bounds: DOMRect, width: number, height: number): JSX.CSSProperties {
+  const above = bounds.top - 16, below = height - bounds.bottom - 16;
+  const upward = below < Math.min(380, above);
+  return {
+    right: `${Math.max(16, width - Math.max(bounds.right, Math.min(384, width - 16)))}px`,
+    top: upward ? "auto" : `${bounds.bottom + 6}px`,
+    bottom: upward ? `${height - bounds.top + 6}px` : "auto",
+    "max-height": `${Math.max(0, upward ? above : below)}px`,
+  };
 }
 
 export function RuntimeModelPicker(p: {
@@ -31,8 +42,18 @@ export function RuntimeModelPicker(p: {
   disabled?: boolean;
   close?(): void;
   actions?: JSX.Element;
+  open?: boolean;
+  onOpenChange?(open: boolean): void;
+  triggerLabel?: string;
+  summary?: { label: string; value: string; warning?: boolean };
+  statusNotice?: JSX.Element;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [internalOpen, setInternalOpen] = createSignal(false);
+  const open = () => p.open ?? internalOpen();
+  const setOpen = (next: boolean) => {
+    if (p.open === undefined) setInternalOpen(next);
+    p.onOpenChange?.(next);
+  };
   const [tab, setTab] = createSignal(p.value.providerId);
   const [query, setQuery] = createSignal("");
   const panelId = createUniqueId();
@@ -65,26 +86,43 @@ export function RuntimeModelPicker(p: {
     });
   }
   return (
-    <div class="runtime-picker" classList={{ "runtime-picker-compact": !p.close }}>
+    <div class="runtime-picker" classList={{ "runtime-picker-compact": !p.close, "runtime-picker-summary": !!p.summary }}>
       <Show when={!p.close}>
         <button type="button" class="runtime-picker-trigger" aria-expanded={open()} aria-controls={panelId}
-          aria-label={t("运行时和模型", "Runtime and model")} disabled={p.disabled} onClick={(event) => {
-            const showLevels = !open() && levels().length > 1 && event.target.closest(".runtime-effort-row");
-            setOpen(!open());
-            if (showLevels) requestAnimationFrame(() => {
-              const slider = document.getElementById(panelId)?.querySelector<HTMLInputElement>('input[type="range"]');
-              slider?.closest(".runtime-reasoning")?.scrollIntoView({ block: "nearest" });
-              slider?.focus({ preventScroll: true });
+          aria-label={p.triggerLabel ?? t("运行时和模型", "Runtime and model")} disabled={p.disabled} onClick={(event) => {
+            const next = !open();
+            const showLevels = next && !p.summary && levels().length > 1 && event.target.closest(".runtime-effort-row");
+            setOpen(next);
+            if (next) requestAnimationFrame(() => {
+              const panel = document.getElementById(panelId);
+              if (showLevels) {
+                const slider = panel?.querySelector<HTMLInputElement>('input[type="range"]');
+                slider?.closest(".runtime-reasoning")?.scrollIntoView({ block: "nearest" });
+                slider?.focus({ preventScroll: true });
+              } else {
+                panel?.scrollIntoView({ block: "nearest" });
+              }
             });
           }}>
-            <span class="runtime-select-row"><span>{t("运行时", "Runtime")}</span>
-              <span>{choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime")} <ChevronDown size={13} /></span></span>
-            <span class="runtime-select-row"><span>{t("默认模型", "Default model")}</span>
-              <span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")} <ChevronDown size={13} /></span></span>
-            <span class="runtime-select-row runtime-effort-row"><span>{t("推理强度", "Reasoning effort")}</span>
-              <span>{levels().length ? reasoningLabel(effort() || levels()[0]) : choiceModel() ? t("无可调档位", "No adjustable levels") : t("按模型设置", "Model default")}
-                {levels().length === 1 && t("（固定）", " (fixed)")}
-                <Show when={levels().length > 1}><ChevronDown size={13} /></Show></span></span>
+            <Show when={p.summary} fallback={<>
+              <span class="runtime-select-row"><span>{t("运行时", "Runtime")}</span>
+                <span>{choiceRuntime() ? runnerName(choiceRuntime()!) : t("选择运行时", "Choose a runtime")} <ChevronDown size={13} /></span></span>
+              <span class="runtime-select-row"><span>{t("默认模型", "Default model")}</span>
+                <span>{choiceModel() ? modelLabel(choiceModel()!) : p.value.modelName || t("选择模型", "Choose a model")} <ChevronDown size={13} /></span></span>
+              <span class="runtime-select-row runtime-effort-row"><span>{t("推理强度", "Reasoning effort")}</span>
+                <span>{levels().length ? reasoningLabel(effort() || levels()[0]) : choiceModel() ? t("无可调档位", "No adjustable levels") : t("按模型设置", "Model default")}
+                  {levels().length === 1 && t("（固定）", " (fixed)")}
+                  <Show when={levels().length > 1}><ChevronDown size={13} /></Show></span></span>
+            </>}>
+              {(summary) => (
+                <span class="runtime-select-row">
+                  <span>{summary().label}</span>
+                  <span classList={{ "runtime-summary-warning": summary().warning }}>
+                    {summary().value} <ChevronDown size={13} />
+                  </span>
+                </span>
+              )}
+            </Show>
         </button>
       </Show>
       <Show when={p.close || open()}>
@@ -94,6 +132,7 @@ export function RuntimeModelPicker(p: {
           event.stopPropagation();
           if (!p.disabled) p.close();
         }}>
+          <Show when={p.statusNotice}>{(notice) => <div class="memory-runtime-notice" role="status">{notice()}</div>}</Show>
           <div class="runtime-model-search">
             <span inert><Search size={14} /></span>
             <input type="search" aria-label={t("搜索模型", "Search models")}
@@ -155,7 +194,7 @@ export function RuntimeModelPicker(p: {
             <Show when={levels().length} fallback={<span>{choiceModel() ? t("无可调档位", "No adjustable levels") : t("请选择模型", "Choose a model")}</span>}>
               <button type="button" aria-label={t("重置推理强度", "Reset reasoning effort")} title={t("重置推理强度", "Reset reasoning effort")}
                 disabled={p.disabled} onClick={() => p.change({ ...p.value, reasoningEffort: choiceModel()?.defaultReasoningEffort ?? "" })}>
-                {effort() === "medium" ? "Med" : reasoningLabel(effort()) || t("默认", "Auto")}
+                {effort() === "medium" ? "Med" : reasoningLabel(effort() || (levels().length === 1 ? levels()[0] : "")) || t("默认", "Auto")}
               </button>
               <Show when={levels().length > 1}>
                 <div class="runner-effort-slider" style={{ "--progress": index() / (levels().length - 1) * 100 + "%" }}>
