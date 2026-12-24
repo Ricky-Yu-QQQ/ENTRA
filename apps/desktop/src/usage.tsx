@@ -16,6 +16,7 @@ type Totals = Pick<DailyTokenUsage, "inputTokens" | "cachedInputTokens" | "cache
 type Report = { from: string; until: string; usage: DailyTokenUsage[] };
 const dayMs = 86400000;
 const annualDays = 365;
+const restrictedKey = "\0restricted";
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 function count(value: number) {
   for (const [unit, suffix] of [[1e9, "b"], [1e6, "m"], [1e3, "k"]] as const) {
@@ -178,42 +179,73 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
     return starts.length && starts[0].week - cells[0].week >= 3 ? [cells[0], ...starts] : starts;
   });
   const breakdown = createMemo(() => {
+    const chats = new Map(p.w.chats().map((c) => [c.id, c]));
+    const agents = new Map(p.w.agents().map((a) => [a.id, a]));
+    const providers = new Map(p.w.providers().map((r) => [r.id, r]));
+    const hosts = new Map((p.w.directory()?.hosts ?? []).map((h) => [h.id, h]));
+    const isRestricted = (row: DailyTokenUsage) =>
+      row.restricted === true || (row.conversationTitle === undefined && !chats.has(row.conversationId));
     const groupKey = {
       host: (row: DailyTokenUsage) => parseWorkspaceItemId(row.agentId)?.hostId ?? p.w.directory()?.hostId ?? null,
-      agent: (row: DailyTokenUsage) => row.agentId,
+      agent: (row: DailyTokenUsage) => isRestricted(row) ? restrictedKey : row.agentId,
       provider: (row: DailyTokenUsage) => row.providerId,
-      conversation: (row: DailyTokenUsage) => row.conversationId,
+      conversation: (row: DailyTokenUsage) => isRestricted(row) ? restrictedKey : row.conversationId,
     }[group()];
-    const grouped = new Map<string | null, Totals>();
+    const grouped = new Map<string | null, { value: Totals; meta: DailyTokenUsage }>();
     for (const r of periodUsage()) {
       const id = groupKey(r);
-      const value = grouped.get(id) ?? empty();
-      add(value, r);
-      grouped.set(id, value);
+      const entry = grouped.get(id) ?? { value: empty(), meta: r };
+      add(entry.value, r);
+      grouped.set(id, entry);
     }
     return [...grouped]
-      .map(([id, value]) => {
+      .map(([id, { value, meta }]) => {
         if (group() === "host") {
-          const host = p.w.directory()?.hosts.find(host => host.id === id);
-          return { id, title: host?.name ?? t("本机", "This host"), value, href: undefined, agent: undefined };
+          return { id, title: (id && hosts.get(id)?.name) || t("本机", "This host"), value, href: undefined, agent: undefined, owner: undefined, restricted: false };
         }
-        const record =
-          group() === "conversation"
-            ? p.w.chats().find((c) => c.id === id)
-            : group() === "provider"
-              ? p.w.providers().find((r) => r.id === id)
-              : p.w.agents().find((a) => a.id === id);
-        const title = record
-          ? "title" in record
-            ? p.w.chatTitle(record)
-            : record.name
-          : (id ?? t("未记录运行时", "Runtime not recorded"));
-        const href =
-          record && id
-            ? path(group() === "conversation" ? "chat" : group() === "agent" ? "agents" : "providers", id)
-            : undefined;
-        const owner = group() === "agent" ? id : group() === "conversation" && record && "agentId" in record ? record.agentId : null;
-        return { id, title, value, href, agent: p.w.agents().find((agent) => agent.id === owner) };
+        if (id === restrictedKey) {
+          return { id, title: t("受限工作区", "Restricted workspace"), value, href: undefined, agent: undefined, owner: undefined, restricted: true };
+        }
+        if (group() === "provider") {
+          const record = id ? providers.get(id) : undefined;
+          return {
+            id,
+            title: record?.name ?? (id ?? t("未记录运行时", "Runtime not recorded")),
+            value,
+            href: record && id ? path("providers", id) : undefined,
+            agent: undefined,
+            owner: undefined,
+            restricted: false,
+          };
+        }
+        if (group() === "agent") {
+          const record = id ? agents.get(id) : undefined;
+          return {
+            id,
+            title: record?.name ?? meta.agentName ?? t("受限工作区", "Restricted workspace"),
+            value,
+            href: record && id ? path("agents", id) : undefined,
+            agent: record,
+            owner: undefined,
+            restricted: false,
+          };
+        }
+        const chat = id ? chats.get(id) : undefined;
+        const ownerAgent = agents.get(chat?.agentId ?? meta.agentId);
+        const kind = (id ? p.w.threadFor(id)?.kind : undefined) ?? meta.conversationKind;
+        const ownerName = ownerAgent?.name ?? meta.agentName;
+        const title = chat
+          ? p.w.chatTitle(chat)
+          : (kind === "main" ? ownerName : undefined) ?? meta.conversationTitle ?? t("受限工作区", "Restricted workspace");
+        return {
+          id,
+          title,
+          value,
+          href: chat && id ? path("chat", id) : undefined,
+          agent: ownerAgent,
+          owner: kind !== "main" ? ownerName : undefined,
+          restricted: false,
+        };
       })
       .sort((a, b) => total(b.value) - total(a.value) || a.title.localeCompare(b.title));
   });
@@ -312,7 +344,12 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
                 {(r) => (
                   <tr>
                     <th scope="row">
-                      <Show when={r().href} fallback={<span class="usage-row-title" title={r().title}>{r().title}</span>}>
+                      <Show when={r().href} fallback={
+                        <span class="usage-row-label" classList={{ "usage-row-restricted": r().restricted }} title={r().title}>
+                          <Show when={r().agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
+                          <span class="usage-row-title">{r().title}</span>
+                        </span>
+                      }>
                         {(url) => (
                           <a href={url()} title={r().title}>
                             <Show when={r().agent}>{(agent) => <Avatar agent={agent()} size="tiny" />}</Show>
@@ -321,6 +358,7 @@ function UsageReport(p: { w: Workspace; report: Awaited<ReturnType<typeof loadRe
                           </a>
                         )}
                       </Show>
+                      <Show when={r().owner}>{(owner) => <span class="usage-row-owner" title={owner()}>{owner()}</span>}</Show>
                     </th>
                     <For each={usageColumns}>{(column) => (
                       <td class={column.className} data-hint={column.hint?.(r().value)} data-label={column.label()}>{column.format(r().value)}</td>

@@ -1490,7 +1490,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const start = new Date(end.getTime() - Number(days) * 86400000);
       return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
         background: nativeMemory.usage(start.getTime(),end.getTime(),id=>privacy.hidden(id)),
-        usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
+        usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString(), privacy.hiddenMessageSources()) };
     });
     routes.get("/api/agents", () => ({ agents: listBots() }));
     // Older desktop bookmarks contained only a record ID. Resolve the owning agent without returning other records.

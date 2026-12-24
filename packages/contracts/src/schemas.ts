@@ -190,6 +190,8 @@ export const TraceMetricsSchema = z.object({
 });
 export type TraceMetrics = z.infer<typeof TraceMetricsSchema>;
 
+export const restrictedUsageId = "restricted";
+
 export const DailyTokenUsageSchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
   conversationId: z.string(),
@@ -200,6 +202,10 @@ export const DailyTokenUsageSchema = z.object({
   outputTokens: TraceMetricsSchema.shape.outputTokens,
   cachedInputTokens: TraceMetricsSchema.shape.cachedInputTokens,
   cacheHitUnavailable: TraceMetricsSchema.shape.cacheHitUnavailable,
+  restricted: z.boolean().optional(),
+  conversationTitle: z.string().optional(),
+  conversationKind: z.enum(["main", "side", "task", "channel"]).optional(),
+  agentName: z.string().optional(),
 });
 export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 
