@@ -265,17 +265,30 @@ export class ConversationService {
   createConversation(agentId: string, title: string, scope?: {
     kind: ConversationThread["kind"]; id?: string; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
     workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    runtimeOverride?: ConversationRuntime | null;
   }): Conversation {
     const agent = this.agents.getAgent(agentId);
     if (agent.providerId === dotProviderId && scope?.kind !== "channel" && this.database.defaultConversation(agentId))
       throw new ServiceError(409, "Dot uses one main conversation");
+    const explicitRuntime = scope?.runtimeOverride !== undefined;
+    if (explicitRuntime) {
+      if (agent.providerId === dotProviderId) throw new ServiceError(409, "External Bots cannot switch runtimes");
+      if (scope.runtimeOverride) this.agents.getProvider(scope.runtimeOverride.providerId);
+    }
+    const runtimeOverride = explicitRuntime
+      ? (scope.runtimeOverride && { ...scope.runtimeOverride, reasoningEffort: scope.runtimeOverride.reasoningEffort ?? null })
+      : undefined;
     const now = new Date().toISOString();
     return this.database.transaction(() => {
       const conversation = this.database.upsertConversation({
         id: scope?.id ?? randomUUID(), title: title.trim() || "New conversation", agentId,
         projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
+        ...(explicitRuntime ? { runtimeOverride } : {}),
         createdAt: now, updatedAt: now,
-      }, scope);
+      }, scope ? {
+        kind: scope.kind, spaceId: scope.spaceId, parentThreadId: scope.parentThreadId,
+        branchMessageId: scope.branchMessageId, workspaceOrigin: scope.workspaceOrigin, explicitRuntime,
+      } : undefined);
       this.journal?.append(threadEvent(this.database.getThread(conversation.id)!));
       return conversation;
     });
@@ -283,6 +296,7 @@ export class ConversationService {
 
   createSideThread(parentId: string, title: string, branchMessageId?: string, options?: {
     id?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    runtimeOverride?: ConversationRuntime | null;
   }) {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);

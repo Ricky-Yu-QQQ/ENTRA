@@ -2984,3 +2984,163 @@ test("system alerts report delivery separately from reads and open the originati
   await expect(detailsButton(page)).toHaveAccessibleName(/需要关注的助手/);
   await page.unrouteAll({behavior:"wait"});
 });
+
+test("isolates draft workspace reasoning effort and shows workspace defaults when collapsed @fresh-daemon", async ({ page, request }, info) => {
+  const providerId = "codex-app-server";
+  const createAgent = async (data: object) => {
+    const response = await request.post("/api/agents", { data: { providerId, modelName: "codex-deep", greetingLanguage: "zh-CN", ...data } });
+    await expect(response).toBeOK();
+    return response.json();
+  };
+  const { agent: splitBot, conversation: splitMain } = await createAgent({
+    name: "草稿分档助手", reasoningEffort: "high",
+    workspaceRuntime: { providerId, modelName: "codex-deep", reasoningEffort: "medium" },
+  });
+  const { agent: unsetBot, conversation: unsetMain } = await createAgent({
+    name: "草稿未设助手", reasoningEffort: null,
+  });
+  const chat = page.getByRole("button", { name: "切换运行时", exact: true });
+  const defaults = page.getByRole("button", { name: "新工作区默认模型", exact: true });
+  const picker = page.getByRole("dialog", { name: "切换运行时" });
+  const editor = page.locator(".composer textarea");
+  const startDraft = async (title: string) => {
+    const menu = await openChatPicker(page);
+    await menu.getByRole("button", { name: "新建工作区", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "新建工作区", exact: true });
+    await dialog.getByRole("textbox", { name: "名称" }).fill(title);
+    await dialog.getByRole("button", { name: "创建工作区" }).click();
+    await expect(editor).toHaveAttribute("placeholder", `在「${title}」中发消息`);
+  };
+  const sendAndWaitSaved = async (text: string) => {
+    const saved = page.waitForResponse((response) => response.request().method() === "POST" && /\/api\/conversations\/[^/]+\/side-threads/u.test(new URL(response.url()).pathname) && response.ok());
+    await editor.fill(text);
+    await editor.press("Enter");
+    const response = await saved;
+    const { conversation } = await response.json();
+    await expect(page).toHaveURL(new RegExp(`#chat/${conversation.id}$`));
+    await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toBeVisible();
+    return conversation;
+  };
+  const getAgent = async (id: string) => {
+    const { agents } = await (await request.get("/api/agents")).json();
+    return agents.find((agent: { id: string }) => agent.id === id);
+  };
+  const getConversation = async (id: string) => {
+    const { conversations } = await (await request.get("/api/conversations")).json();
+    return conversations.find((conversation: { id: string }) => conversation.id === id);
+  };
+
+  // 1. Bot=high, workspaceRuntime=medium -> draft shows medium, sends medium, persists medium.
+  await page.goto(`/#chat/${splitMain.id}`);
+  if (!await defaults.isVisible()) await detailsButton(page).click();
+  await expect(defaults).toContainText("codex-deep · 中");
+  await startDraft("默认中档草稿");
+  await expect(chat).toContainText("codex-deep 中");
+  await chat.click();
+  await expect(picker.getByRole("slider", { name: "推理强度" })).toHaveValue("0");
+  await expect(picker.getByRole("button", { name: "使用 Bot 默认" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  const inherited = await sendAndWaitSaved("检查新工作区默认中档");
+  await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toContainText("codex-deep:medium");
+  expect((await getConversation(inherited.id)).runtimeOverride.reasoningEffort).toBe("medium");
+  await expect(chat).toContainText("codex-deep 中");
+  await page.reload();
+  await expect(chat).toContainText("codex-deep 中");
+  await chat.click();
+  await expect(picker.getByRole("slider", { name: "推理强度" })).toHaveValue("0");
+  await page.keyboard.press("Escape");
+
+  // 2. Draft clicks "使用 Bot 默认" -> inherits Bot high and saves runtimeOverride: null.
+  await page.goto(`/#chat/${splitMain.id}`);
+  await startDraft("继承Bot高档");
+  await chat.click();
+  await picker.getByRole("button", { name: "使用 Bot 默认" }).click();
+  await expect(picker).toBeHidden();
+  await expect(chat).toContainText("codex-deep 高");
+  await expect(chat).toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  const botDefault = await sendAndWaitSaved("检查继承Bot默认高档");
+  await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toContainText("codex-deep:high");
+  expect((await getConversation(botDefault.id)).runtimeOverride ?? null).toBeNull();
+  await page.reload();
+  await expect(chat).toContainText("codex-deep 高");
+  await expect(chat).toHaveAttribute("data-hint", /继承 Bot 默认/u);
+  expect((await getAgent(splitBot.id)).workspaceRuntime.reasoningEffort).toBe("medium");
+
+  // 3. Bot=null, workspaceRuntime=null -> collapsed summary shows default state, draft hand-select high only overrides this workspace.
+  await page.goto(`/#chat/${unsetMain.id}`);
+  if (!await defaults.isVisible()) await detailsButton(page).click();
+  await expect(defaults).toContainText("codex-deep · 默认强度");
+  await screenshot(page, info, "workspace-default-unset-collapsed");
+  await startDraft("手选高档草稿");
+  await expect(chat).toContainText("codex-deep");
+  await expect(chat).not.toContainText("高");
+  await expect(chat).not.toContainText("中");
+  await chat.click();
+  await picker.getByRole("slider", { name: "推理强度" }).press("End");
+  await picker.getByRole("button", { name: "应用", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await expect(chat).toContainText("codex-deep 高");
+  await expect(defaults).toContainText("codex-deep · 默认强度");
+  const beforeSendAgent = await getAgent(unsetBot.id);
+  expect(beforeSendAgent.reasoningEffort).toBeNull();
+  expect(beforeSendAgent.workspaceRuntime.reasoningEffort).toBeNull();
+  const manualHigh = await sendAndWaitSaved("检查草稿手选高档");
+  await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toContainText("codex-deep:high");
+  expect((await getConversation(manualHigh.id)).runtimeOverride.reasoningEffort).toBe("high");
+  const afterSendAgent = await getAgent(unsetBot.id);
+  expect(afterSendAgent.reasoningEffort).toBeNull();
+  expect(afterSendAgent.workspaceRuntime.reasoningEffort).toBeNull();
+  await page.reload();
+  await expect(chat).toContainText("codex-deep 高");
+  await chat.click();
+  await expect(picker.getByRole("slider", { name: "推理强度" })).toHaveValue("1");
+  await page.keyboard.press("Escape");
+
+  // 4. Unmodified draft with unset Bot & workspaceRuntime omits effort.
+  await page.goto(`/#chat/${unsetMain.id}`);
+  await startDraft("未手选草稿");
+  const plain = await sendAndWaitSaved("检查未手选默认");
+  await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toHaveText("codex-deep");
+  expect((await getConversation(plain.id)).runtimeOverride.reasoningEffort).toBeNull();
+
+  // 5. Fallback for older daemons rejecting runtime on POST side-threads.
+  let fallbackCalls = 0;
+  await page.route("**/side-threads**", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    fallbackCalls++;
+    if (fallbackCalls === 1) {
+      expect(route.request().postDataJSON().runtime).toMatchObject({ providerId, modelName: "codex-deep", reasoningEffort: "high" });
+      return route.fulfill({ status: 400, json: { message: "Unrecognized key(s) in object: 'runtime'" } });
+    }
+    expect(route.request().postDataJSON()).not.toHaveProperty("runtime");
+    return route.continue();
+  });
+  await page.goto(`/#chat/${unsetMain.id}`);
+  await startDraft("旧服务回退高档");
+  await chat.click();
+  await picker.getByRole("slider", { name: "推理强度" }).press("End");
+  await picker.getByRole("button", { name: "应用", exact: true }).click();
+  const fallbackSaved = await sendAndWaitSaved("检查旧服务回退");
+  expect(fallbackCalls).toBe(2);
+  await expect(page.locator(".turn.assistant .bubble:not(.streaming)").last()).toContainText("codex-deep:high");
+  expect((await getConversation(fallbackSaved.id)).runtimeOverride.reasoningEffort).toBe("high");
+  await page.unroute("**/side-threads**");
+
+  // 6. Updating workspaceRuntime shows high when collapsed, persists across reload, leaves existing workspaces unchanged.
+  if (!await defaults.isVisible()) await detailsButton(page).click();
+  await defaults.click();
+  await expect(defaults).toHaveAttribute("aria-expanded", "true");
+  await picker.getByRole("slider", { name: "推理强度" }).press("End");
+  await picker.getByRole("button", { name: "应用", exact: true }).click();
+  await expect(defaults).toContainText("codex-deep · 高");
+  await screenshot(page, info, "workspace-default-high-collapsed");
+  expect((await getAgent(unsetBot.id)).reasoningEffort).toBeNull();
+  expect((await getAgent(unsetBot.id)).workspaceRuntime.reasoningEffort).toBe("high");
+  await page.reload();
+  await expect(defaults).toContainText("codex-deep · 高");
+  await defaults.click();
+  await expect(picker.getByRole("slider", { name: "推理强度" })).toHaveValue("1");
+  await page.keyboard.press("Escape");
+  expect((await getConversation(plain.id)).runtimeOverride.reasoningEffort).toBeNull();
+  expect((await getConversation(manualHigh.id)).runtimeOverride.reasoningEffort).toBe("high");
+});

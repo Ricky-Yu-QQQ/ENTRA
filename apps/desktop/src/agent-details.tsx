@@ -162,6 +162,7 @@ function AgentSummary(p: {
   runtimeBusy: boolean;
   switchRunner(trigger: HTMLButtonElement, workspaceDefault?: boolean): void;
   runnerOpen: boolean;
+  workspaceRunnerOpen: boolean;
 }) {
   const [tab, setTab] = createSignal("info");
   const [avatarEdit, setAvatarEdit] = createSignal<{ agentId: string; trigger: HTMLButtonElement }>();
@@ -171,6 +172,11 @@ function AgentSummary(p: {
   };
   const runtime = () => p.provider ? runnerName(p.provider) : p.agent.providerId;
   const model = () => [p.agent.modelName, p.agent.reasoningEffort && reasoningLabel(p.agent.reasoningEffort)].filter(Boolean).join(" · ");
+  const workspaceModel = () => {
+    const target = p.agent.workspaceRuntime;
+    if (!target?.modelName) return t("未设置", "Not set");
+    return `${target.modelName} · ${target.reasoningEffort ? reasoningLabel(target.reasoningEffort) : t("默认强度", "Default effort")}`;
+  };
   return (
     <>
       <Show when={p.agent.id} keyed>
@@ -226,10 +232,10 @@ function AgentSummary(p: {
             <div>
               <dt>{t("新工作区默认模型", "New workspace model")}</dt>
               <dd>
-                <button type="button" class="context-runtime-button" aria-haspopup="dialog"
+                <button type="button" class="context-runtime-button" aria-haspopup="dialog" aria-expanded={p.workspaceRunnerOpen}
                   aria-label={t("新工作区默认模型", "New workspace model")}
                   onClick={(event) => p.switchRunner(event.currentTarget, true)}>
-                  <span class="context-runtime-text">{p.agent.workspaceRuntime?.modelName || t("未设置", "Not set")}</span>
+                  <span class="context-runtime-text">{workspaceModel()}</span>
                   <ChevronDown size={12} aria-hidden="true" />
                 </button>
               </dd>
@@ -321,6 +327,7 @@ export function AgentDetails(p: {
   runtimeBusy: boolean;
   switchRunner(trigger: HTMLButtonElement, workspaceDefault?: boolean): void;
   runnerOpen: boolean;
+  workspaceRunnerOpen: boolean;
 }) {
   let heading!: HTMLHeadingElement, body!: HTMLDivElement;
   createEffect(on(
@@ -344,7 +351,7 @@ export function AgentDetails(p: {
       <div ref={body} class="context-scroll" classList={{ "context-section": Boolean(p.view) }}>
         <Show when={p.view && p.agent.id + "/" + p.view.section} keyed fallback={
           <AgentSummary w={p.w} agent={p.agent} provider={p.provider} running={p.running}
-            open={p.open} runtimeBusy={p.runtimeBusy} switchRunner={p.switchRunner} runnerOpen={p.runnerOpen} />
+            open={p.open} runtimeBusy={p.runtimeBusy} switchRunner={p.switchRunner} runnerOpen={p.runnerOpen} workspaceRunnerOpen={p.workspaceRunnerOpen} />
         }>
           {(_key) => <AgentSectionContent w={p.w} agent={p.agent} view={p.view} open={p.open} openChat={p.openChat} />}
         </Show>

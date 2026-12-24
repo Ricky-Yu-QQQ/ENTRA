@@ -158,6 +158,8 @@ describe("EntraDatabase", () => {
     expect(db.getAgent("empty")?.workspaceRuntime?.modelName).toBe("first");
     expect(db.getAgent("explicit")?.workspaceRuntime).toEqual(runtime);
     expect(db.upsertConversation({ ...conversation, id: "task" }, { kind: "task" }).runtimeOverride).toEqual(runtime);
+    expect(db.upsertConversation({ ...conversation, id: "implicit-side" }, { kind: "side" }).runtimeOverride).toEqual(runtime);
+    expect(db.upsertConversation({ ...conversation, id: "explicit-null", runtimeOverride: null }, { kind: "side", explicitRuntime: true }).runtimeOverride ?? null).toBeNull();
   });
 
   it("adds peer write logs to v34 without changing local channels or replaying messages", () => {

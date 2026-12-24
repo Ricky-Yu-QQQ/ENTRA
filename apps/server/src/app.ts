@@ -1982,22 +1982,35 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const conversation = existing ?? conversations.createConversation(agentId, title);
       return reply.code(201).send({ conversation, thread: database!.getThread(conversation.id) });
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
-      const { title, branchMessageId } = parseBody(z.object({ title: conversationName, branchMessageId: requiredText.optional() }).strict(), request.body);
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", async (request, reply) => {
+      const { title, branchMessageId, runtime } = parseBody(z.object({
+        title: conversationName,
+        branchMessageId: requiredText.optional(),
+        runtime: ConversationRuntimeSchema.nullable().optional(),
+      }).strict(), request.body);
       const { draftId } = parseBody(z.object({ draftId: z.string().uuid().optional() }), request.query);
       // Query parameters let older hosts continue accepting the strict side-thread body.
       const id = draftId && !branchMessageId
         ? "draft-" + createHash("sha256").update(JSON.stringify([request.params.id, draftId])).digest("hex")
         : undefined;
-      const existing = id && database!.getConversation(id);
-      if (existing) {
+      const replay = () => {
+        const existing = id && database!.getConversation(id);
+        if (!existing) return;
         const thread = database!.getThread(existing.id);
-        if (thread?.parentThreadId !== request.params.id || existing.title !== title.trim()) {
+        if (thread?.parentThreadId !== request.params.id || existing.title !== title.trim() ||
+            (runtime !== undefined && !sameConversationRuntime(existing.runtimeOverride, runtime))) {
           throw new ServiceError(409, "This workspace draft was already used");
         }
-        return reply.send({ conversation: existing, thread });
-      }
-      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId, { id }));
+        return { conversation: existing, thread };
+      };
+      const existing = replay();
+      if (existing) return reply.send(existing);
+      if (runtime) await validateRuntimeModel(agents, runtime);
+      const replayed = replay();
+      if (replayed) return reply.send(replayed);
+      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId, {
+        id, ...(runtime !== undefined ? { runtimeOverride: runtime } : {}),
+      }));
     });
     routes.patch("/api/conversations/:id/runtime", async (request) => {
       const { id } = parseBody(idParams, request.params);
@@ -2330,6 +2343,16 @@ function disconnectRevokedDevice(socket: websocket.WebSocket): Promise<void> {
     });
     socket.close(deviceRevokedCloseCode, "Device revoked");
   });
+}
+
+function sameConversationRuntime(
+  left: z.infer<typeof ConversationRuntimeSchema> | null | undefined,
+  right: z.infer<typeof ConversationRuntimeSchema> | null | undefined,
+): boolean {
+  if (!left || !right) return !left && !right;
+  return left.providerId === right.providerId &&
+    left.modelName === right.modelName &&
+    (left.reasoningEffort ?? null) === (right.reasoningEffort ?? null);
 }
 
 async function validateRuntimeModel(
