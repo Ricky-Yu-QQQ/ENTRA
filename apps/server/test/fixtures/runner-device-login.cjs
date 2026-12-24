@@ -650,6 +650,31 @@ if (agyUsage) {
           complete("已合入。");
           break;
         }
+        if (lines.includes("Fixture progress segments")) {
+          const toolA = { id: "tool-a", type: "mcpToolCall", tool: "工具 A" };
+          const toolB = { id: "tool-b", type: "mcpToolCall", tool: "工具 B" };
+          const toolC = { id: "tool-c", type: "mcpToolCall", tool: "工具 C" };
+          notify("item/started", { ...scope, item: { ...toolA, status: "inProgress" } });
+          notify("item/completed", { ...scope, item: { ...toolA, status: "completed", result: "result-a" } });
+          emitDelta("进度消息 1", "prog-1");
+          notify("item/started", { ...scope, item: { ...toolB, status: "inProgress" } });
+          notify("item/started", { ...scope, item: { ...toolC, status: "inProgress" } });
+          notify("item/completed", { ...scope, item: { ...toolC, status: "completed", result: "result-c" } });
+          emitDelta("进度消息 2", "prog-2");
+          notify("item/completed", { ...scope, item: { ...toolB, status: "completed", result: "result-b" } });
+          notify("turn/completed", { threadId: params.threadId, turn });
+          break;
+        }
+        if (lines.includes("Fixture steer command segments")) {
+          emitDelta("先执行 6 条检查命令。", "prog-1");
+          for (let i = 1; i <= 6; i++) {
+            const cmd = { id: "cmd-" + i, type: "commandExecution", command: "echo step-" + i };
+            notify("item/started", { ...scope, item: { ...cmd, status: "inProgress" } });
+            notify("item/completed", { ...scope, item: { ...cmd, status: "completed", aggregatedOutput: "step-" + i + "-ok" } });
+          }
+          heldForSteer = { ...scope, complete: () => complete("收到，6 条命令都已通过。", "steer-reply") };
+          break;
+        }
         const steerMode = lines.find(line => line.startsWith("Fixture reply boundary "));
         if (steerMode) {
           const key = index => steerMode.endsWith("missing") ? undefined : steerMode.endsWith("same") ? "same" : "part-" + index;

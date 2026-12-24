@@ -39,6 +39,7 @@ export type LiveRun = {
   id: string;
   startedAt: string;
   parts: ReadonlyMap<string, { messageId?: string; stepEnd: number; content: string; createdAt: string; afterMessageSeq?: number }>;
+  userBoundaries: ReadonlyMap<string, number>;
   stepIndexes: Map<string, number>;
   steps: (TraceStep & { hasDetail?: boolean; revision?: number })[];
   surfaces: A2uiSurface[];
@@ -428,14 +429,15 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     clearTimeout(repair?.timer);
     repair = undefined;
   }
-  function retryIncomplete(conversation: string) {
-    if (conversation !== id() || repair?.timer) return;
+  function retryIncomplete(conversation: string): boolean {
+    if (conversation !== id() || repair?.timer) return true;
     const attempt = repair?.attempt ?? 0;
-    if (attempt >= 5) return;
+    if (attempt >= 5) return false;
     repair = { conversation, attempt: attempt + 1, timer: setTimeout(() => {
       if (repair) repair.timer = undefined;
       if (!disposed && id() === conversation && !historyRequests.has(conversation)) void history(true).catch(report);
     }, 100 * 2 ** attempt) };
+    return true;
   }
   const retryAfter = new Map<string, { delay: number; at: number }>();
   function history(background = false) {
@@ -548,11 +550,14 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
             parts.delete(key);
           }
           if (!peer && matched.size) handoffs.set(result, { runId: streamed.id, ids: matched });
-          if (streamed.finished && !parts.size) clearLiveRun(current, streamed.id);
+          const hasSavedTrace = result.messages.some(m => m.runId === streamed.id &&
+            (Boolean(result.traceRefs?.[m.id]?.count) || m.traceSteps.length > 0));
+          const waitingTrace = streamed.finished && !parts.size && streamed.steps.length > 0 && !saved.length && !hasSavedTrace;
+          if (streamed.finished && !parts.size && !waitingTrace) clearLiveRun(current, streamed.id);
           else if (parts.size !== streamed.parts.size)
             setLive(previous => ({ ...previous, [current]: { ...streamed, parts } }));
-          if (streamed.finished && parts.size) {
-            retryIncomplete(current);
+          if (streamed.finished && (parts.size || waitingTrace)) {
+            if (!retryIncomplete(current) && waitingTrace) clearLiveRun(current, streamed.id);
             return;
           }
         }
@@ -1026,7 +1031,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       if (!replay && (!current || current.id === runId)) {
         reactToRun(conversationId, type === "run_failed" ? "error" : type === "run_finished" ? "success" : undefined);
       }
-      if (conversationId === id() && current?.id === runId && current.parts.size) {
+      if (conversationId === id() && current?.id === runId && (current.parts.size || current.steps.length)) {
         // Keep the stream in place until the saved transcript replaces it in one render.
         setLive((previous) => ({ ...previous, [conversationId]: { ...current, finished: true } }));
       } else clearLiveRun(conversationId, runId);
@@ -1038,7 +1043,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const current = currentRuns[conversationId];
     if (type !== "run_started" && current?.id !== runId) return;
     const next: LiveRun =
-      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), stepIndexes: new Map(), steps: [], surfaces: [] };
+      current?.id === runId ? { ...current } : { id: runId, startedAt: event.createdAt, parts: new Map(), userBoundaries: new Map(), stepIndexes: new Map(), steps: [], surfaces: [] };
     switch (type) {
       case "run_started":
         reactToRun(conversationId);
@@ -1051,10 +1056,24 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         if (previous) parts.set(itemId, { ...previous, content: previous.content + payload.delta });
         else {
           const position = ReplyPositionSchema.safeParse(payload.replyPosition).data;
+          const stepEnd = typeof payload.stepEnd === "number" && Number.isSafeInteger(payload.stepEnd) && payload.stepEnd >= 0
+            ? payload.stepEnd : next.steps.length;
           parts.set(itemId, { messageId: typeof payload.messageId === "string" ? payload.messageId : undefined,
-            stepEnd: next.steps.length, content: payload.delta, createdAt: event.createdAt, ...position });
+            stepEnd, content: payload.delta, createdAt: event.createdAt, ...position });
         }
         next.parts = parts;
+        break;
+      }
+      case "message_added": {
+        const message = payload.message && typeof payload.message === "object"
+          ? payload.message as { id?: unknown; role?: unknown } : undefined;
+        if (typeof message?.id !== "string" || message.role !== "user") return;
+        const stepEnd = typeof payload.stepEnd === "number" && Number.isSafeInteger(payload.stepEnd) && payload.stepEnd >= 0
+          ? payload.stepEnd : next.steps.length;
+        if (!stepEnd && !next.userBoundaries.has(message.id)) return;
+        const userBoundaries = new Map(next.userBoundaries);
+        userBoundaries.set(message.id, stepEnd);
+        next.userBoundaries = userBoundaries;
         break;
       }
       case "trace_metrics": {
@@ -1260,7 +1279,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
         batch(clearSubmitted);
         clearedEarly = true;
       }
-      const accepted = await api<{ runId?: string; requestId?: string; taskId?: string; turnId?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
+      const accepted = await api<{ runId?: string; requestId?: string; taskId?: string; turnId?: string; delivery?: string; message?: Message; processingMs?: number }>(`conversations/${encodeURIComponent(target)}/prompt`, "POST", {
         content: text, ...reference, runId: initial.runId, allowFollowUp: true, followUpMode, ...(encoded.length ? { attachments: encoded } : {}),
       });
       const acceptedId = accepted?.requestId ?? parseWorkspaceItemId(accepted?.runId)?.id ?? accepted?.runId;
@@ -1275,6 +1294,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
           (dot && (parseWorkspaceItemId(binding)?.id ?? binding) !== initial.runId))) {
         await Promise.all([refresh(), history()]).catch(report);
         throw Error(t("主机回执与请求不匹配，请核对聊天记录后再发送。", "The host receipt does not match. Check the conversation before resending."));
+      }
+      if (accepted?.delivery === "steered" && accepted.runId && acceptedId && !disposed) {
+        const peer = parseWorkspaceItemId(target);
+        const steeredId = accepted.message?.id ?? (peer ? workspaceAddress(peer.hostId, acceptedId) : acceptedId);
+        if (currentRuns[target]?.id === accepted.runId && !currentRuns[target].userBoundaries.has(steeredId)) {
+          setLive(previous => {
+            const active = previous[target];
+            if (!active || active.id !== accepted.runId || active.userBoundaries.has(steeredId)) return previous;
+            const userBoundaries = new Map(active.userBoundaries);
+            userBoundaries.set(steeredId, Infinity);
+            return { ...previous, [target]: { ...active, userBoundaries } };
+          });
+        }
       }
       if (parseWorkspaceItemId(target) && acceptedId === initial.runId && !disposed) {
         const ack = performance.now();

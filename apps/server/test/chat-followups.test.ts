@@ -284,3 +284,104 @@ it.each(["main","side"])("preempts direct %s work without steer and consumes the
   expect(cancel).toHaveBeenCalled();
  }finally{prompt.mockRestore();cancel.mockRestore();await app.close();await rm(dir,{recursive:true,force:true})}
 });
+
+it("exposes traceRefs, lazy trace paging, stepEnd events, and ordered run trace for steered user messages", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "entra-steer-trace-api-"));
+  const listeners = new Set<(event: import("@entra/providers").ProviderEvent) => void>();
+  let activeRunId = "";
+  const sessionId = "steer-trace-session";
+  const prototype: AgentProvider = SimulatedProviderDriver.prototype;
+  const origSubscribe = prototype.subscribe;
+  const origCreate = prototype.createSession;
+  const origPrompt = prototype.prompt;
+  const origClose = prototype.close;
+  const origCancel = prototype.cancel;
+  const promptStarted = Promise.withResolvers<void>();
+  prototype.subscribe = async (_sessionId, listener) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  prototype.createSession = async (config) => ({
+    id: sessionId, externalSessionId: sessionId, providerId: "simulated",
+    workspacePath: config.workspacePath, compactionEpoch: config.compactionEpoch ?? 0,
+    isolatedHomeDir: join(dir, "homes", "simulated"),
+    supportsResume: false, supportsSteer: true, supportsMediaInput: false,
+  });
+  prototype.prompt = async (_id, input) => {
+    activeRunId = input.runId ?? "";
+    promptStarted.resolve();
+  };
+  prototype.steer = async () => {};
+  prototype.close = async () => {};
+  prototype.cancel = async () => {};
+  const emit = (event: Record<string, unknown>) => {
+    for (const listener of listeners) {
+      listener({ ...event, runId: activeRunId, sessionId } as import("@entra/providers").ProviderEvent);
+    }
+  };
+  const app = createEntraServer({ dataDir: dir, simulatedProviders: true, worktrees: false, dreamIntervalMs: 0 });
+  async function api(resource: string, payload?: object, status = 200) {
+    const response = await app.inject({ url: "/api/" + resource, method: payload ? "POST" : "GET", payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.json();
+  }
+  try {
+    await app.ready();
+    const { conversation: main } = await api("agents", { name: "Steer trace", providerId: "simulated", greetingLanguage: "en" }, 201);
+    const { conversation: side } = await api(`conversations/${main.id}/side-threads`, { title: "Steer trace" }, 201);
+    const resource = `conversations/${side.id}`;
+    const started = await api(resource + "/prompt", { content: "Execute 6 commands" }, 202);
+    await promptStarted.promise;
+    emit({ type: "message_delta", itemId: "p1", delta: "Running commands" });
+    for (let i = 1; i <= 6; i++) {
+      emit({ type: "tool_call", toolCallId: `cmd-${i}`, toolName: "commandExecution", status: "running", args: `echo step-${i}` });
+      emit({ type: "tool_update", toolCallId: `cmd-${i}`, status: "completed", output: `step-${i}-done` });
+    }
+    const steerId = randomUUID();
+    const steered = await api(resource + "/prompt", {
+      runId: steerId, content: "Summarize", allowFollowUp: true, followUpMode: "steer",
+    }, 202);
+    expect(steered).toEqual({ requestId: steerId, runId: started.runId, taskId: started.taskId, conversationId: side.id, delivery: "steered" });
+    emit({ type: "tool_call", toolCallId: "cmd-7", toolName: "commandExecution", status: "running", args: "echo step-7" });
+    emit({ type: "tool_update", toolCallId: "cmd-7", status: "completed", output: "step-7-done" });
+    emit({ type: "message_delta", itemId: "final", delta: "All 6 passed" });
+    emit({ type: "run_finished" });
+    await vi.waitFor(async () => expect((await api(`runs/${started.runId}/trace`)).run.status).toBe("COMPLETED"));
+
+    const compact = await api(resource + "/messages?replyParts=1&compact=1");
+    const steerMsg = compact.messages.find((m: { id: string }) => m.id === steerId);
+    expect(steerMsg.traceSteps).toEqual([]);
+    const ref = compact.traceRefs[steerId];
+    expect(ref.count).toBe(6);
+    const page0 = await api(`${resource}/messages/${steerId}/trace?version=${ref.version}&page=0`);
+    expect(page0.total).toBe(6);
+    expect(page0.steps).toHaveLength(6);
+    const detail = await api(`${resource}/messages/${steerId}/trace?version=${ref.version}&step=5&offset=0`);
+    expect(detail.detail).toContain("$ echo step-6");
+    expect(detail.detail).toContain("step-6-done");
+
+    const paged = await api(resource + "/messages?replyParts=1&limit=30");
+    expect(paged.traceRefs[steerId]).toEqual(ref);
+
+    const events = await api(`tasks/${started.taskId}/events?compact=1&runId=${started.runId}`);
+    const firstDelta = events.events.find((e: { type: string }) => e.type === "message_delta");
+    expect(firstDelta.payload.stepEnd).toBe(0);
+    const steerEvent = events.events.find((e: { type: string; payload: { message?: { id?: string } } }) =>
+      e.type === "message_added" && e.payload.message?.id === steerId);
+    expect(steerEvent.payload.stepEnd).toBe(6);
+
+    const runTrace = await api(`runs/${started.runId}/trace`);
+    expect(runTrace.traceSteps.map((s: { id: string }) => s.id))
+      .toEqual(["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7"]);
+  } finally {
+    prototype.subscribe = origSubscribe;
+    prototype.createSession = origCreate;
+    prototype.prompt = origPrompt;
+    prototype.close = origClose;
+    prototype.cancel = origCancel;
+    delete prototype.steer;
+    await app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

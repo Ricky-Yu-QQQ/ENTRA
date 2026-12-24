@@ -328,7 +328,7 @@ function Stage(p: { reading?: TraceReading; group: Group; start?: number; rollin
   </Show>;
 }
 
-function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
+function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; closed?: boolean; report(error: unknown): void }) {
   const [result, { refetch }] = lazyRead(
     () => !p.live ? p.reply.resource : undefined,
     async (url, signal) => {
@@ -347,14 +347,14 @@ function ProcessBody(p: { reading?: TraceReading; reply: ReplyTrace; live?: bool
     <Show when={result.loading && !stages().length}>{t("正在加载…", "Loading…")}</Show>
     <Show when={!result.loading || stages().length}>
       <Index each={stages()}>{(group, i) => <Stage reading={p.reading} start={p.reply.start} group={group()}
-        rolling={!!p.live && i === stages().length - 1}
+        rolling={!!p.live && !p.closed && i === stages().length - 1}
         resource={p.reply.resource} report={p.report} />}</Index>
     </Show>
     <Show when={result()?.error}>{error => <Retry error={error()} retry={() => void refetch()} />}</Show>
   </>;
 }
 
-export function RunProcess(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; report(error: unknown): void }) {
+export function RunProcess(p: { reading?: TraceReading; reply: ReplyTrace; live?: boolean; closed?: boolean; report(error: unknown): void }) {
   // A transferred open group keeps its live layout. Only a deliberate
   // expansion of the saved process reveals the newly available metrics.
   const [expanded, setExpanded] = createSignal(!!p.live || p.reply.steps.some(s => p.reading?.groups.has(s.id)));
