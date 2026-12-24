@@ -44,6 +44,10 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "outputTokens", type: "int" },
       { name: "cachedInputTokens", type: "int" },
       { name: "cacheHitUnavailable", type: "bool", nullable: true },
+      { name: "restricted", type: "bool", nullable: true },
+      { name: "conversationTitle", type: "String", nullable: true },
+      { name: "conversationKind", type: "String", nullable: true },
+      { name: "agentName", type: "String", nullable: true },
     ],
   },
   {

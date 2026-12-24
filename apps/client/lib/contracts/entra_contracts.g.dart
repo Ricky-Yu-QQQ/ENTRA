@@ -72,6 +72,10 @@ class DailyTokenUsage {
   final int outputTokens;
   final int cachedInputTokens;
   final bool? cacheHitUnavailable;
+  final bool? restricted;
+  final String? conversationTitle;
+  final String? conversationKind;
+  final String? agentName;
 
   const DailyTokenUsage({
     required this.day,
@@ -83,6 +87,10 @@ class DailyTokenUsage {
     required this.outputTokens,
     required this.cachedInputTokens,
     this.cacheHitUnavailable,
+    this.restricted,
+    this.conversationTitle,
+    this.conversationKind,
+    this.agentName,
   });
 
   factory DailyTokenUsage.fromJson(Map<String, dynamic> json) {
@@ -96,6 +104,10 @@ class DailyTokenUsage {
       outputTokens: (json['outputTokens'] as int?) ?? 0,
       cachedInputTokens: (json['cachedInputTokens'] as int?) ?? 0,
       cacheHitUnavailable: json['cacheHitUnavailable'] as bool?,
+      restricted: json['restricted'] as bool?,
+      conversationTitle: json['conversationTitle'] as String?,
+      conversationKind: json['conversationKind'] as String?,
+      agentName: json['agentName'] as String?,
     );
   }
 
@@ -110,6 +122,10 @@ class DailyTokenUsage {
       'outputTokens': outputTokens,
       'cachedInputTokens': cachedInputTokens,
       'cacheHitUnavailable': cacheHitUnavailable,
+      'restricted': restricted,
+      'conversationTitle': conversationTitle,
+      'conversationKind': conversationKind,
+      'agentName': agentName,
     };
   }
 }

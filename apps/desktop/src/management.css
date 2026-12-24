@@ -516,6 +516,30 @@ button.danger-text {
   display: flex;
   color: var(--text);
 }
+.usage-row-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.usage-row-restricted {
+  color: var(--text-secondary);
+}
+.usage-row-owner {
+  display: block;
+  min-width: 0;
+  contain: inline-size;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.usage-table th:has(.avatar) .usage-row-owner {
+  padding-inline-start: 23px;
+}
 .usage-row-title {
   display: block;
   flex: 1;

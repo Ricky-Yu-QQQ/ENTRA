@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkField, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
+import { checkField, restrictedUsageId, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Turn, Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
@@ -945,33 +945,83 @@ export class EntraDatabase {
     return result;
   }
 
-  listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {
+  listDailyTokenUsage(from: string, until: string, hiddenSources: readonly string[] = []): DailyTokenUsage[] {
     // Check individual replies before grouping: a large valid input could mask an incompatible counter.
+    // Redact restricted rows before grouping so hidden IDs, titles, and Bots never leak.
+    type UsageQueryRow = Omit<DailyTokenUsage, "restricted" | "cacheHitUnavailable" | "conversationTitle" | "conversationKind" | "agentName"> & {
+      restricted: number;
+      unavailable: number;
+      conversationTitle: string | null;
+      conversationKind: DailyTokenUsage["conversationKind"] | null;
+      agentName: string | null;
+    };
     const rows = this.sqlite.prepare(`
-      SELECT date(m.created_at) AS day, m.conversation_id AS conversationId,
-        c.agent_id AS agentId, r.provider_id AS providerId, count(*) AS replies,
-        sum(coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0)) AS inputTokens,
-        sum(coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0)) AS outputTokens,
-        sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens,
-        max(CASE
-          WHEN coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) = 0
-            AND coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) = 0
-            AND coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) = 0 THEN 0
-          WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') < 0
-          OR json_extract(m.trace_metrics, '$.inputTokens') < 0
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
-          OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
-          THEN 1 ELSE 0 END) AS unavailable
-      FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
-      LEFT JOIN task_runs AS r ON r.id = m.run_id
-      WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
-        AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
-      GROUP BY day, m.conversation_id, c.agent_id, r.provider_id
-      ORDER BY day, m.conversation_id, r.provider_id
-    `).all(from, until) as (DailyTokenUsage & { unavailable: number })[];
-    return rows.map(({ unavailable, ...row }) => unavailable ? { ...row, cacheHitUnavailable: true } : row);
+      WITH excluded AS (SELECT value FROM json_each(?)),
+      scoped AS (
+        SELECT date(m.created_at) AS day,
+          c.id AS rawConversationId, c.agent_id AS rawAgentId,
+          c.title AS rawConversationTitle, t.kind AS rawConversationKind,
+          a.name AS rawAgentName, r.provider_id AS providerId,
+          coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) AS inputTokens,
+          coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) AS outputTokens,
+          coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) AS cachedInputTokens,
+          CASE
+            WHEN coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) = 0
+              AND coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) = 0
+              AND coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) = 0 THEN 0
+            WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') < 0
+              OR json_extract(m.trace_metrics, '$.inputTokens') < 0
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
+              OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
+            THEN 1 ELSE 0 END AS unavailable,
+          CASE
+            WHEN m.conversation_id IN (SELECT value FROM excluded)
+              OR coalesce(m.run_id, '') IN (SELECT value FROM excluded)
+            THEN 1 ELSE 0 END AS restricted
+        FROM messages AS m
+        JOIN conversations AS c ON c.id = m.conversation_id
+        LEFT JOIN conversation_threads AS t ON t.id = c.id
+        LEFT JOIN agents AS a ON a.id = c.agent_id
+        LEFT JOIN task_runs AS r ON r.id = m.run_id
+        WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
+          AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
+      ),
+      attributed AS (
+        SELECT day, restricted,
+          CASE WHEN restricted THEN ? ELSE rawConversationId END AS conversationId,
+          CASE WHEN restricted THEN ? ELSE rawAgentId END AS agentId,
+          CASE WHEN restricted THEN NULL ELSE rawConversationTitle END AS conversationTitle,
+          CASE WHEN restricted THEN NULL ELSE rawConversationKind END AS conversationKind,
+          CASE WHEN restricted THEN NULL ELSE rawAgentName END AS agentName,
+          providerId, inputTokens, outputTokens, cachedInputTokens, unavailable
+        FROM scoped
+      )
+      SELECT day, conversationId, agentId, providerId, restricted,
+        max(conversationTitle) AS conversationTitle,
+        max(conversationKind) AS conversationKind,
+        max(agentName) AS agentName,
+        count(*) AS replies,
+        sum(inputTokens) AS inputTokens,
+        sum(outputTokens) AS outputTokens,
+        sum(cachedInputTokens) AS cachedInputTokens,
+        max(unavailable) AS unavailable
+      FROM attributed
+      GROUP BY day, restricted, conversationId, agentId, providerId
+      ORDER BY day, restricted, conversationId, providerId
+    `).all(JSON.stringify(hiddenSources), from, until, restrictedUsageId, restrictedUsageId) as UsageQueryRow[];
+    return rows.map(({ unavailable, restricted, conversationTitle, conversationKind, agentName, ...row }) => ({
+      ...row,
+      ...(unavailable ? { cacheHitUnavailable: true } : {}),
+      ...(restricted
+        ? { restricted: true }
+        : {
+          ...(conversationTitle != null ? { conversationTitle } : {}),
+          ...(conversationKind != null ? { conversationKind } : {}),
+          ...(agentName != null ? { agentName } : {}),
+        }),
+    }));
   }
 
   turnSource(id: string): Turn["source"] | undefined {

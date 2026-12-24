@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { restrictedUsageId } from "@entra/contracts";
 import {
   EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, PeerChatCache, migrations,
   type NewMemory,
@@ -317,7 +318,14 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...message, id: "no-metrics", traceMetrics: null });
     db.upsertMessage({ ...message, id: "user", role: "user" });
     db.upsertMessage({ ...message, id: "outside", createdAt: "2026-12-02T00:00:00.000Z" });
-    const ids = { day: "2026-12-01", conversationId: conversation.id, agentId: agent.id };
+    const ids = {
+      day: "2026-12-01",
+      conversationId: conversation.id,
+      agentId: agent.id,
+      conversationTitle: conversation.title,
+      conversationKind: "main" as const,
+      agentName: agent.name,
+    };
     expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toEqual([
       { ...ids, providerId: null, replies: 1, inputTokens: 100, cachedInputTokens: 25, outputTokens: 30 },
       { ...ids, providerId: provider.id, replies: 2, inputTokens: 200, cachedInputTokens: 50, outputTokens: 60 },
@@ -329,6 +337,103 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...message, id: "legacy", runId: null, traceMetrics: { ...traceMetrics, cacheHitUnavailable: true } });
     expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toMatchObject([
       { cacheHitUnavailable: true }, { inputTokens: 210, cachedInputTokens: 61, cacheHitUnavailable: true },
+    ]);
+  });
+
+  it("redacts hidden threads and runs while preserving visible archived workspace attribution and totals", () => {
+    const { provider, agent, conversation: main, task: mainTask, run: mainRun } = seedRun(db);
+    const otherProvider = db.upsertProvider({ ...provider, id: "other-runner", name: "Other runner" });
+    const traceMetrics = {
+      inputTokens: 1000, cachedInputTokens: 800, outputTokens: 50,
+      ttftMs: 10, durationMs: 40, outputTokensPerSec: 5, cacheHitRate: 0.8,
+    };
+    const makeSide = (id: string, title: string, runId: string, runProviderId: string, metrics: typeof traceMetrics) => {
+      const side = db.upsertConversation(
+        { id, agentId: agent.id, title, workspacePath: agent.workspacePath, compactionEpoch: 0, createdAt: now, updatedAt: now },
+        { kind: "side", parentThreadId: main.id, workspaceOrigin: "bot" },
+      );
+      const task = db.upsertTask({
+        id: `task-${id}`, conversationId: side.id, agentId: agent.id, title, description: title,
+        status: "COMPLETED", attemptCount: 1, createdAt: now, updatedAt: later,
+      });
+      db.upsertTaskRun({
+        id: runId, taskId: task.id, conversationId: side.id, agentId: agent.id,
+        providerId: runProviderId, attempt: 1, status: "COMPLETED", traceMetrics: metrics,
+        traceSteps: [], artifacts: [], startedAt: now, finishedAt: later,
+      });
+      db.upsertMessage({
+        id: `msg-${runId}`, conversationId: side.id, runId, role: "assistant",
+        content: title, createdAt: now, traceMetrics: metrics,
+      });
+      return side;
+    };
+    const visibleSide = makeSide("visible-side", "Visible Release Check", "run-visible-side", provider.id, {
+      ...traceMetrics, inputTokens: 2000, cachedInputTokens: 1500, outputTokens: 100,
+    });
+    const secretSideA = makeSide("secret-side-a", "Secret Peer Task A", "run-secret-a", provider.id, {
+      ...traceMetrics, inputTokens: 5000, cachedInputTokens: 4500, outputTokens: 200,
+    });
+    const secretSideB = makeSide("secret-side-b", "Secret Peer Task B", "run-secret-b", provider.id, {
+      ...traceMetrics, inputTokens: 100, cachedInputTokens: 120, outputTokens: 20,
+    });
+    const secretSideOther = makeSide("secret-side-other", "Secret Peer Other Runner", "run-secret-other", otherProvider.id, {
+      ...traceMetrics, inputTokens: 300, cachedInputTokens: 200, outputTokens: 30,
+    });
+    // Mix a visible reply and a private run inside the public main thread.
+    db.upsertMessage({
+      id: "main-public-msg", conversationId: main.id, runId: mainRun.id, role: "assistant",
+      content: "Public main reply", createdAt: now, traceMetrics: {
+        ...traceMetrics, inputTokens: 400, cachedInputTokens: 100, outputTokens: 40,
+      },
+    });
+    const privateMainRun = db.upsertTaskRun({
+      id: "run-main-private", taskId: mainTask.id, conversationId: main.id, agentId: agent.id,
+      providerId: provider.id, attempt: 2, status: "COMPLETED", traceMetrics,
+      traceSteps: [], artifacts: [], startedAt: now, finishedAt: later,
+    });
+    db.upsertMessage({
+      id: "main-private-msg", conversationId: main.id, runId: privateMainRun.id, role: "assistant",
+      content: "Private intake in main", createdAt: now, traceMetrics: {
+        ...traceMetrics, inputTokens: 600, cachedInputTokens: 500, outputTokens: 10,
+      },
+    });
+
+    const sum = (rows: ReturnType<EntraDatabase["listDailyTokenUsage"]>) => rows.reduce((acc, row) => ({
+      inputTokens: acc.inputTokens + row.inputTokens,
+      cachedInputTokens: acc.cachedInputTokens + row.cachedInputTokens,
+      outputTokens: acc.outputTokens + row.outputTokens,
+      replies: acc.replies + row.replies,
+    }), { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, replies: 0 });
+    const hidden = [secretSideA.id, "run-secret-b", privateMainRun.id, secretSideOther.id];
+    const from = "2026-12-01T00:00:00.000Z";
+    const until = "2026-12-02T00:00:00.000Z";
+    const raw = db.listDailyTokenUsage(from, until);
+    const beforeArchive = db.listDailyTokenUsage(from, until, hidden);
+    db.archiveThread(visibleSide.id, later);
+    db.archiveThread(secretSideA.id, later);
+    const afterArchive = db.listDailyTokenUsage(from, until, hidden);
+
+    expect(afterArchive).toEqual(beforeArchive);
+    expect(sum(beforeArchive)).toEqual(sum(raw));
+    expect(beforeArchive).toEqual([
+      {
+        day: "2026-12-01", conversationId: main.id, agentId: agent.id, providerId: provider.id,
+        conversationTitle: main.title, conversationKind: "main", agentName: agent.name,
+        replies: 1, inputTokens: 400, cachedInputTokens: 100, outputTokens: 40,
+      },
+      {
+        day: "2026-12-01", conversationId: visibleSide.id, agentId: agent.id, providerId: provider.id,
+        conversationTitle: "Visible Release Check", conversationKind: "side", agentName: agent.name,
+        replies: 1, inputTokens: 2000, cachedInputTokens: 1500, outputTokens: 100,
+      },
+      {
+        day: "2026-12-01", conversationId: restrictedUsageId, agentId: restrictedUsageId, providerId: otherProvider.id,
+        restricted: true, replies: 1, inputTokens: 300, cachedInputTokens: 200, outputTokens: 30,
+      },
+      {
+        day: "2026-12-01", conversationId: restrictedUsageId, agentId: restrictedUsageId, providerId: provider.id,
+        restricted: true, cacheHitUnavailable: true, replies: 3, inputTokens: 5700, cachedInputTokens: 5120, outputTokens: 230,
+      },
     ]);
   });
 

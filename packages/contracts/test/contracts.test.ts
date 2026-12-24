@@ -3,6 +3,7 @@ import {
   AgentSchema, AgentAvatarDesignSchema, avatarTricks, isGrayAvatarTint,
   ApprovalSchema,
   ConversationSchema,
+  DailyTokenUsageSchema,
   DART_CONTRACT_MODELS,
   DreamRunSchema,
   MemoryItemSchema,
@@ -12,6 +13,9 @@ import {
   SkillSchema,
   TaskEventSchema,
   TaskSchema,
+  parseWorkspaceItemId,
+  restrictedUsageId,
+  workspaceItemId,
 } from "../src/index.js";
 
 describe("@entra/contracts", () => {
@@ -205,6 +209,56 @@ describe("@entra/contracts", () => {
         updatedAt: now,
       }).validationStatus,
     ).toBe("candidate");
+  });
+
+  it("validates legacy, attributed, and restricted daily token usage rows", () => {
+    const base = {
+      day: "2026-12-21",
+      providerId: "codex-app-server",
+      replies: 5,
+      inputTokens: 11021535,
+      cachedInputTokens: 10881848,
+      outputTokens: 32723,
+    };
+    expect(DailyTokenUsageSchema.parse({ ...base, conversationId: "conv-1", agentId: "agent-1" })).toEqual({
+      ...base,
+      conversationId: "conv-1",
+      agentId: "agent-1",
+    });
+    expect(DailyTokenUsageSchema.parse({
+      ...base,
+      conversationId: "conv-2",
+      agentId: "agent-2",
+      conversationTitle: "Visible workspace",
+      conversationKind: "side",
+      agentName: "Linux Bot",
+    })).toMatchObject({
+      conversationTitle: "Visible workspace",
+      conversationKind: "side",
+      agentName: "Linux Bot",
+    });
+    const restricted = DailyTokenUsageSchema.parse({
+      ...base,
+      conversationId: restrictedUsageId,
+      agentId: restrictedUsageId,
+      restricted: true,
+    });
+    expect(restricted).toMatchObject({
+      conversationId: restrictedUsageId,
+      agentId: restrictedUsageId,
+      restricted: true,
+    });
+    const hostId = "a".repeat(64);
+    expect(parseWorkspaceItemId(workspaceItemId(hostId, restrictedUsageId))).toEqual({
+      hostId,
+      id: restrictedUsageId,
+    });
+    expect(DailyTokenUsageSchema.safeParse({
+      ...base,
+      conversationId: "conv-3",
+      agentId: "agent-3",
+      conversationKind: "unknown",
+    }).success).toBe(false);
   });
 
   it("exposes all Dart contract descriptors", () => {
