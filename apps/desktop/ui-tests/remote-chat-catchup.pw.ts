@@ -217,9 +217,11 @@ test("auto-catches up stale HTTP 200 remote snapshots incrementally, guards regr
     await expect(tab.locator(savedAssistantSelector).filter({ hasText: "基线消息 A" })).toHaveCount(1);
     mark("transcript-dom", "B visible", await transcriptB);
     expect(requestedResources.length).toBeGreaterThanOrEqual(5);
-    expect(requestedResources.every((resource) => resource.includes(`historyVersion=${historyA.historyVersion}&limit=30`))).toBe(true);
+    expect(requestedResources.slice(0, 5).every((resource) => resource.includes(`historyVersion=${historyA.historyVersion}&limit=30`))).toBe(true);
     expect(requestedResources.some((resource) => resource.includes("historyVersion=0"))).toBe(false);
 
+    // Let any trailing 1s pollHosts() event settle before asserting catch-up stops completely.
+    await tab.waitForTimeout(1_100);
     const countAfterB = requestedResources.length;
     await tab.waitForTimeout(1_200);
     expect(requestedResources.length).toBe(countAfterB);

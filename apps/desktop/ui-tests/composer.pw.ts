@@ -370,7 +370,7 @@ test("keeps the Bot menu in view below a caret near the top of the window", asyn
   await expect(sent).toHaveAttribute("data-source", token);
 });
 
-test("deletes resolved Bot mentions atomically without reopening the menu", async ({ page, request }) => {
+test("deletes resolved Bot mentions atomically without reopening the menu", { tag: "@fresh-daemon" }, async ({ page, request }) => {
   for (const name of ["Alpha", "Alpha Pro", "重名核验", "重名核验"]) {
     await expect(await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } })).toBeOK();
   }
