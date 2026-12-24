@@ -252,6 +252,8 @@ export const DART_CONTRACT_MODELS: DartModelSpec[] = [
       { name: "archivedAt", type: "String", nullable: true },
       { name: "createdAt", type: "String" },
       { name: "updatedAt", type: "String" },
+      { name: "discussionMode", type: "String", nullable: true },
+      { name: "discussionLimit", type: "int", nullable: true },
     ],
   },
   {

@@ -24,6 +24,7 @@ import { WorkspaceChannels } from "./workspace-channels.js";
 import { historyPage, traceVersion } from "./history-page.js";
 import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
+  ChannelDiscussionModeSchema, maxChannelDiscussionLimit,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
@@ -172,6 +173,8 @@ const channelMemberIds = z.array(z.string().trim().min(1).max(193)).min(1).max(3
 const channelBody = z.object({
   title: conversationName, instructions: z.string().trim().max(4000).default(""),
   filterOpen: z.boolean().optional(), leadAgentId: z.string().trim().min(1).max(128).optional(), memberIds: channelMemberIds,
+  discussionMode: ChannelDiscussionModeSchema.optional(),
+  discussionLimit: z.number().int().min(1).max(maxChannelDiscussionLimit).optional(),
 }).strict();
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
@@ -2055,6 +2058,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post<{ Params: { id: string } }>("/api/channels/:id/stop",async({params},reply)=>{
       await (peers.remote(params.id, "POST", "/stop") ?? channels.cancel(params.id));
       return reply.code(204).send();
+    });
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/continue", async ({ params, body }, reply) => {
+      const input = parseBody(z.object({ root: z.string().uuid().optional() }).strict().default({}), body ?? {});
+      const remote = peers.remote(params.id, "POST", "/continue", input);
+      return reply.code(200).send(remote ? await remote : channels.continueDiscussion(params.id, input.root));
     });
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
       const input = parseBody(channelMessageBody, request.body);

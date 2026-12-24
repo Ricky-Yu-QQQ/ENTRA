@@ -984,9 +984,38 @@ if (agyUsage) {
           setTimeout(() => complete(lines.some(line => line.includes("private brief update")) ? "Follow-up verified." : "Private workspace result."), 350);
           break;
         }
+        const acceptGateLine = channelIndex < 0 && lines.find(line => line.includes("Fixture accept gate:"));
+        if (acceptGateLine) {
+          const gatePath = /Fixture accept gate:([^\s"'}\]]+)/u.exec(acceptGateLine)[1];
+          const isRev2 = lines.some(line => line.includes("Fixture accept rev 2"));
+          const wait = () => {
+            if (isRev2 || require("node:fs").existsSync(gatePath)) {
+              complete(isRev2 ? "Release audit rev 2 passed" : "Release audit passed");
+            } else {
+              setTimeout(wait, 25);
+            }
+          };
+          wait();
+          break;
+        }
         if (channelIndex >= 0 && codexMcp) {
           const channel = JSON.parse(lines[channelIndex + 1]);
           if (results) {
+            if (results.includes("Release audit passed") || results.includes("Release audit rev 2 passed")) {
+              const rows = JSON.parse(results);
+              const row = rows.find(r => r.title === "Release audit" && r.revision);
+              if (row && row.revision === 1 && channel.instructions?.includes("supplement-once")) {
+                void call("send_to_user", { kind: "ack", content: "补充复核已派发。" })
+                  .then(() => call("update_task", { taskId: row.taskId, message: "Fixture accept rev 2" }))
+                  .then(() => complete(""))
+                  .catch(error => complete(error.message));
+              } else if (row) {
+                void acceptResults("Acceptance done: rev " + row.revision, ["Release audit"]);
+              } else {
+                complete("");
+              }
+              break;
+            }
             void acceptResults(results.includes("Follow-up verified.") ? "Review and update verified" : "Review verified", ["Review handoff","整理发布说明"]);
             break;
           }
@@ -1084,6 +1113,33 @@ if (agyUsage) {
             break;
           }
           if(channel.request.content==="Stop this discussion") break;
+          if (channel.request.content.includes("Fixture hold stop")) break;
+          if (channel.request.content === "Fixture ordinary new round") {
+            void call("send_to_user", { content: "Ordinary reply in new round" }).then(() => complete(""));
+            break;
+          }
+          if (channel.request.content.startsWith("Fixture tenth gate:")) {
+            const gatePath = channel.request.content.slice("Fixture tenth gate:".length);
+            require("node:fs").writeFileSync(gatePath, "go");
+            setTimeout(() => {
+              void call("send_to_user", { content: "Reply 10" }).then(() => complete(""));
+            }, 50);
+            break;
+          }
+          if (channel.request.content.includes("Fixture vary:")) {
+            const next = channel.members.find(m => m.id !== channel.agentId);
+            void call("send_to_user", { content: "Fixture vary: step " + (channel.request.seq + 1) + " @" + next.name })
+              .then(() => complete("not published"));
+            break;
+          }
+          if (channel.request.content.startsWith("Fixture accept work gate:")) {
+            const gate = channel.request.content.slice("Fixture accept work ".length);
+            void call("send_to_user", { kind: "ack", content: "已派发验收任务。" })
+              .then(() => assign({ title: "Release audit", description: "Fixture accept " + gate }))
+              .then(() => complete(""))
+              .catch(error => complete(error.message));
+            break;
+          }
           const handoff = "复核已分给另一位群成员，我继续检查安装包签名。";
           const readinessCheck = channel.request.content.endsWith("发布前还需要复核哪些项？");
           if (channel.request.authorAgentId || ["Silent group","Hold a private check in the room"].includes(channel.request.content)) {

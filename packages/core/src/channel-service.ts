@@ -5,12 +5,17 @@ import type { RunArtifacts } from "./run-workspace.js";
 import {
   parseWorkspaceItemId,
   channelAudience,
+  defaultChannelDiscussionLimit,
   filterOpenRecipients,
   maxChatAttachmentBytes,
   type ArtifactRef,
   type Channel,
+  type ChannelDiscussionMode,
+  type ChannelDiscussionPauseReason,
+  type ChannelDiscussionState,
   type ChannelMessage,
   type Conversation,
+  type Message,
   type Task,
   type TaskRun,
 } from "@entra/contracts";
@@ -32,6 +37,8 @@ interface ChannelOptions {
   leadAgentId?: string;
   filterOpen?: boolean;
   memberIds: string[];
+  discussionMode?: Channel["discussionMode"];
+  discussionLimit?: number | null;
 }
 
 export interface ChannelInput {
@@ -52,8 +59,8 @@ const open = new Set<Task["status"]>([
   "WAITING_APPROVAL",
   "WAITING_EXTERNAL",
 ]);
-const publicLimit = 10;
 const turnLimit = 24;
+const mutualLoopEdgeLimit = 8;
 
 const interfaceActionDepth = -2;
 type RoomTasks = Pick<TaskEngine, "createTask" | "drainQueued" | "cancelTask">;
@@ -103,14 +110,18 @@ export class ChannelService {
       db.prepare("UPDATE channel_wakes SET state='queued',attempts=max(0,attempts-1) WHERE state='remote'").run();
       for (const row of db
         .prepare(
-          "SELECT DISTINCT channel_id,agent_id,thread FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE state IN ('queued','running')",
+          `SELECT DISTINCT channel_id,agent_id,thread FROM (
+            SELECT m.channel_id,m.agent_id,w.thread FROM channel_wakes w JOIN channel_members m ON w.thread=m.thread_id WHERE w.state IN ('queued','running')
+            UNION
+            SELECT m.channel_id,m.agent_id,rw.thread FROM channel_review_wakes rw JOIN channel_members m ON rw.thread=m.thread_id WHERE rw.state IN ('queued','running')
+          )`,
         )
         .all()) {
         const room = this.database.getChannel(String(row.channel_id));
         if (!room || room.archivedAt) continue;
         const running = db
-          .prepare("SELECT active FROM channel_wakes WHERE state='running' AND thread=?")
-          .get(row.thread);
+          .prepare("SELECT active FROM channel_wakes WHERE state='running' AND thread=? UNION SELECT active FROM channel_review_wakes WHERE state='running' AND thread=? LIMIT 1")
+          .get(row.thread, row.thread);
         const task = running && this.database.getTask(String(running.active));
         if (task) this.settle(task, append);
         else this.pump(room, String(row.agent_id), String(row.thread));
@@ -214,6 +225,7 @@ export class ChannelService {
     const page = this.database.listChannelMessages(channel.id, turnLimit, prompt.seq).filter((row) => row.seq > shown);
     const root = prompt.audience?.root ?? id;
     const round = prompt.audience?.depth ?? 0;
+    const effectiveLimit = this.effectiveDiscussionLimit(channel, root);
     // Dot receives only public display data. Raw workspace IDs, thread credentials and attachment paths stay local.
     return {
       thread,
@@ -234,7 +246,7 @@ export class ChannelService {
         seq: prompt.seq,
         audience: prompt.audience?.kind ?? "direct",
         round: round + 1,
-        closing: round >= 2 || this.postCount(root) >= 8,
+        closing: effectiveLimit !== null && this.discussionCount(root) >= Math.max(1, effectiveLimit - 2),
         truncated: page.length === turnLimit || page.some((row) => row.content.length > 8000),
         recent: page
           .slice(1 - turnLimit)
@@ -342,16 +354,33 @@ export class ChannelService {
 
   async cancel(id: string) {
     const tasks = this.journal.commit((append) => {
-      this.activeChannel(id);
+      const room = this.activeChannel(id);
       const db = this.database.sqlite;
       const rows = db
         .prepare(
-          "SELECT active FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state='running'",
+          `SELECT active FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state='running'
+           UNION
+           SELECT active FROM channel_review_wakes WHERE channel_id=? AND state='running'`,
         )
-        .all(id);
+        .all(id, id);
+      const activeRoots = new Set<string>();
+      for (const item of db
+        .prepare(
+          `SELECT DISTINCT root FROM channel_wakes JOIN channel_members ON thread=thread_id
+           WHERE channel_id=? AND state IN ('running','queued','steering','sent','remote','failed','exhausted')`,
+        )
+        .all(id)) {
+        activeRoots.add(String(item.root));
+      }
+      const latestRoot = this.latestUserRoot(id);
+      if (latestRoot) activeRoots.add(latestRoot);
       db.prepare(
-        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','steering','sent','remote','failed')",
+        "UPDATE channel_wakes SET state='cancelled' WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('running','queued','steering','sent','remote','failed','exhausted')",
       ).run(id);
+      db.prepare(
+        "UPDATE channel_review_wakes SET state='cancelled' WHERE channel_id=? AND state IN ('running','queued')",
+      ).run(id);
+      for (const root of activeRoots) this.recordRoundPause(room, root, "stopped");
       this.changed(append, id);
       return rows;
     });
@@ -360,6 +389,45 @@ export class ChannelService {
       if (task && open.has(task.status)) await this.scheduler().cancelTask(task.id, { acceptFinishedAttempt: true });
     }
     this.recoverQueued(id);
+  }
+
+  continueDiscussion(id: string, root?: string): { discussion: ChannelDiscussionState } {
+    return this.journal.commit((append) => {
+      const channel = this.activeChannel(id);
+      const rootId = root ?? this.latestUserRoot(id);
+      if (!rootId) throw new ServiceError(404, "No discussion round found in this channel.");
+      const rootMessage = this.database.getChannelMessage(rootId);
+      if (!rootMessage || rootMessage.channelId !== id || rootMessage.authorAgentId !== null) {
+        throw new ServiceError(404, "The discussion round was not found in this channel.");
+      }
+      const row = this.roundRow(rootId);
+      if (row?.stopped_at) {
+        throw new ServiceError(409, "This discussion was stopped. Send a new message to start a new round.");
+      }
+      if (!row?.paused_reason) {
+        throw new ServiceError(409, "This discussion is not paused.");
+      }
+      const latestSeq = Number(
+        this.database.sqlite
+          .prepare("SELECT coalesce(max(seq), 0) AS seq FROM channel_messages WHERE channel_id=?")
+          .get(id)?.seq ?? 0,
+      );
+      let addBonus = 0;
+      if (row.paused_reason === "limit_reached" && this.channelMode(channel) === "limited") {
+        const effective = this.effectiveDiscussionLimit(channel, rootId)!;
+        const needed = Math.max(0, this.discussionCount(rootId) - effective);
+        addBonus = needed + this.channelBaseLimit(channel);
+      }
+      this.clearRoundPause(rootId, { addBonus, resetLoopToSeq: latestSeq });
+      this.database.sqlite
+        .prepare("UPDATE channel_wakes SET state='queued' WHERE root=? AND state='exhausted'")
+        .run(rootId);
+      for (const member of this.database.channelMemberThreads(id)) {
+        this.pump(channel, member.agentId, member.threadId);
+      }
+      this.changed(append, id);
+      return { discussion: this.discussionState(channel) };
+    });
   }
 
   private recoverQueued(id: string) {
@@ -405,8 +473,10 @@ export class ChannelService {
     const page = this.database.listChannelMessages(channel.id, 101, before);
     const messages = page.slice(-100).map((row) => this.visible(row));
     const names = new Map(this.roster(channel).map(({ id, name }) => [id, name]));
+    const pending = this.pendingCount(id);
     return {
       channel,
+      discussion: this.discussionState(channel, pending),
       messages,
       stats: this.stats(id, messages),
       // Only the task reference belongs in the room. Keep briefs, reports and other private turns out.
@@ -448,15 +518,7 @@ export class ChannelService {
         JOIN channel_members m ON m.thread_id=a.conversation_id AND m.channel_id=d.channel_id
         WHERE d.channel_id=? ORDER BY a.created_at
       `).all(id, JSON.stringify(messages.map(m => m.audience?.root ?? m.id)), id, id),
-      pending:
-        this.database.countOpenChannelTurns(id) +
-        Number(
-          this.database.sqlite
-            .prepare(
-              "SELECT count(*) n FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state IN ('remote','queued','steering','sent')",
-            )
-            .get(id)?.n,
-        ),
+      pending,
       // Keep an explicit receipt for manual retries. A missing failure may also mean cancellation.
       // Sent external turns already have a Dot receipt, even while awaiting a reply.
       retryStates: this.database.sqlite.prepare(`
@@ -507,6 +569,8 @@ export class ChannelService {
         instructions: input.instructions,
         leadAgentId: input.leadAgentId ?? memberIds[0],
         filterOpen: input.filterOpen,
+        discussionMode: input.discussionMode ?? null,
+        discussionLimit: input.discussionLimit ?? null,
         archivedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -531,22 +595,52 @@ export class ChannelService {
         throw new ServiceError(409, "Wait for the affected channel turns before archiving or removing members.");
       }
       const now = new Date().toISOString();
-      this.database.saveChannel({
+      const updated = this.database.saveChannel({
         ...channel,
+        discussionMode: changes.discussionMode === undefined ? previous.discussionMode ?? null : changes.discussionMode,
+        discussionLimit: changes.discussionLimit === undefined ? previous.discussionLimit ?? null : changes.discussionLimit,
         leadAgentId: channel.leadAgentId ?? members[0],
         updatedAt: now,
         archivedAt: archived === undefined ? previous.archivedAt : archived ? (previous.archivedAt ?? now) : null,
       });
-      if (archived)
+      if (archived) {
         this.database.sqlite
           .prepare(
             `UPDATE channel_wakes SET state='cancelled'
         WHERE thread IN (SELECT thread_id FROM channel_members WHERE channel_id=?) AND state IN ('sent','queued','steering','remote','failed')`,
           )
           .run(id);
+        this.database.sqlite
+          .prepare("UPDATE channel_review_wakes SET state='cancelled' WHERE channel_id=? AND state IN ('running','queued')")
+          .run(id);
+      }
       for (const agentId of removed) this.database.removeChannelMember(id, agentId);
       for (const agentId of members.filter((id) => !previous.memberIds.includes(id)))
-        this.addMember(channel, agentId, conversations);
+        this.addMember(updated, agentId, conversations);
+      if (
+        !updated.archivedAt &&
+        (changes.discussionMode !== undefined || changes.discussionLimit !== undefined)
+      ) {
+        const root = this.latestUserRoot(id);
+        const row = root ? this.roundRow(root) : undefined;
+        if (root && row?.paused_reason === "limit_reached" && !row.stopped_at) {
+          const newLimit = this.effectiveDiscussionLimit(updated, root);
+          const used = this.discussionCount(root);
+          if (newLimit === null || used < newLimit) {
+            this.clearRoundPause(root);
+            this.database.sqlite
+              .prepare("UPDATE channel_wakes SET state='queued' WHERE root=? AND state='exhausted'")
+              .run(root);
+            for (const member of this.database.channelMemberThreads(id)) {
+              this.pump(updated, member.agentId, member.threadId);
+            }
+          } else {
+            this.database.sqlite
+              .prepare("UPDATE channel_rounds SET paused_limit=?, updated_at=? WHERE root=?")
+              .run(newLimit, now, root);
+          }
+        }
+      }
       return this.changed(append, id);
     });
   }
@@ -706,14 +800,19 @@ export class ChannelService {
     }
     const interfaceAction =
       delivery.depth === interfaceActionDepth ? this.database.getTask(run.taskId)?.description : undefined;
+    const isAcceptance = !!delivery.reviewNoticeId;
+    const effectiveLimit = isAcceptance ? null : this.effectiveDiscussionLimit(channel, delivery.rootMessageId);
     return [
+      ...(isAcceptance
+        ? ["This is a task acceptance turn for the original channel request and workspace result revision below. Deliver your conclusion in this channel using send_to_user(kind=final, content, reviews=[{taskId,revision,messageId}]) or propose follow-up requirements with update_task."]
+        : []),
       "Use the supplied request directly. Only send_to_user publishes when available. Return names as plain text. Use @name only to ask for a response.",
       kind === "direct"
         ? "You were addressed. Respond to the request unless already resolved."
         : kind === "broadcast"
           ? "Everyone was addressed. Give only your own contribution."
           : "If the user requests a reply from everyone, give your own answer once. Otherwise stay silent unless you have specific new information or your expertise is needed.",
-      (context?.depth ?? delivery.depth) >= 2 || this.postCount(delivery.rootMessageId) >= 8
+      !isAcceptance && effectiveLimit !== null && this.discussionCount(delivery.rootMessageId) >= Math.max(1, effectiveLimit - 2)
         ? "Discussion is closing. Only add essential facts or risks."
         : "",
       "<channel_context>",
@@ -726,6 +825,13 @@ export class ChannelService {
         request: { ...excerpt(message), ...(context?.quote && { quote: context.quote }) },
         recent: context?.recent ?? recent,
         review: context?.review,
+        ...(isAcceptance && {
+          acceptance: {
+            taskId: delivery.reviewTaskId,
+            revision: delivery.reviewRevision,
+            noticeId: delivery.reviewNoticeId,
+          },
+        }),
         gap,
         interfaceAction,
       }),
@@ -781,7 +887,7 @@ export class ChannelService {
       const depth = source ? source.depth + 1 : 0;
       if (
         depth >= 3 ||
-        this.postCount(root) >= publicLimit ||
+        this.discussionLimitReached(room, root) ||
         Number(db.prepare("SELECT count(*) n FROM channel_messages WHERE run_id=?").get(run.id)?.n) >= 3
       )
         throw new ServiceError(409, "Discussion limit reached");
@@ -813,10 +919,274 @@ export class ChannelService {
         content,
         ids,
         run.id,
+        [],
+        "reject",
+        !!delivery.reviewNoticeId,
       );
       if (final) this.database.markChannelPosted(run.taskId, message.id);
       return message;
     });
+  }
+
+  private pendingCount(channelId: string) {
+    const db = this.database.sqlite;
+    return (
+      this.database.countOpenChannelTurns(channelId) +
+      Number(
+        db
+          .prepare(
+            "SELECT count(*) n FROM channel_wakes JOIN channel_members ON thread=thread_id WHERE channel_id=? AND state IN ('remote','queued','steering','sent')",
+          )
+          .get(channelId)?.n ?? 0,
+      ) +
+      Number(
+        db
+          .prepare("SELECT count(*) n FROM channel_review_wakes WHERE channel_id=? AND state='queued'")
+          .get(channelId)?.n ?? 0,
+      )
+    );
+  }
+
+  private latestUserRoot(channelId: string): string | null {
+    const row = this.database.sqlite
+      .prepare(
+        "SELECT id FROM channel_messages WHERE channel_id=? AND author_agent_id IS NULL ORDER BY seq DESC LIMIT 1",
+      )
+      .get(channelId);
+    return row ? String(row.id) : null;
+  }
+
+  private channelMode(channel: Channel): ChannelDiscussionMode {
+    return channel.discussionMode ?? "limited";
+  }
+
+  private channelBaseLimit(channel: Channel): number {
+    return channel.discussionLimit ?? defaultChannelDiscussionLimit;
+  }
+
+  private roundRow(root: string) {
+    return this.database.sqlite.prepare("SELECT * FROM channel_rounds WHERE root=?").get(root);
+  }
+
+  private effectiveDiscussionLimit(channel: Channel, root: string): number | null {
+    if (this.channelMode(channel) === "continuous") return null;
+    return this.channelBaseLimit(channel) + Number(this.roundRow(root)?.bonus_limit ?? 0);
+  }
+
+  private discussionCount(root: string) {
+    return Number(
+      this.database.sqlite
+        .prepare(
+          `SELECT count(*) n FROM channel_messages m
+           WHERE json_extract(m.audience,'$.root')=? AND m.author_agent_id IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM task_runs r JOIN channel_deliveries d ON d.task_id=r.task_id
+               WHERE r.id=m.run_id AND d.review_notice_id IS NOT NULL
+             )`,
+        )
+        .get(root)?.n ?? 0,
+    );
+  }
+
+  private discussionLimitReached(channel: Channel, root: string): boolean {
+    const limit = this.effectiveDiscussionLimit(channel, root);
+    return limit !== null && this.discussionCount(root) >= limit;
+  }
+
+  private isRoundStopped(root: string): boolean {
+    return !!this.roundRow(root)?.stopped_at;
+  }
+
+  private recordRoundPause(channel: Channel, root: string, reason: ChannelDiscussionPauseReason) {
+    const existing = this.roundRow(root);
+    if (existing?.stopped_at && reason !== "stopped") return;
+    const now = new Date().toISOString();
+    const count = this.discussionCount(root);
+    const limit = this.effectiveDiscussionLimit(channel, root);
+    const stoppedAt = reason === "stopped" ? (existing?.stopped_at ? String(existing.stopped_at) : now) : null;
+    this.database.sqlite
+      .prepare(
+        `INSERT INTO channel_rounds(root,channel_id,bonus_limit,paused_reason,paused_count,paused_limit,paused_at,stopped_at,loop_reset_seq,updated_at)
+         VALUES(?,?,0,?,?,?,?,?,0,?)
+         ON CONFLICT(root) DO UPDATE SET
+           paused_reason=excluded.paused_reason,
+           paused_count=excluded.paused_count,
+           paused_limit=excluded.paused_limit,
+           paused_at=excluded.paused_at,
+           stopped_at=coalesce(excluded.stopped_at,channel_rounds.stopped_at),
+           updated_at=excluded.updated_at`,
+      )
+      .run(root, channel.id, reason, count, limit, now, stoppedAt, now);
+  }
+
+  private clearRoundPause(root: string, options: { addBonus?: number; resetLoopToSeq?: number } = {}) {
+    const now = new Date().toISOString();
+    this.database.sqlite
+      .prepare(
+        `UPDATE channel_rounds SET
+           bonus_limit=bonus_limit+?,
+           paused_reason=NULL,
+           paused_count=NULL,
+           paused_limit=NULL,
+           paused_at=NULL,
+           loop_reset_seq=max(loop_reset_seq,?),
+           updated_at=?
+         WHERE root=?`,
+      )
+      .run(options.addBonus ?? 0, options.resetLoopToSeq ?? 0, now, root);
+  }
+
+  private discussionState(channel: Channel, pending?: number): ChannelDiscussionState {
+    const rootMessageId = this.latestUserRoot(channel.id);
+    const mode = this.channelMode(channel);
+    const limit = this.channelBaseLimit(channel);
+    const effectiveLimit = rootMessageId
+      ? this.effectiveDiscussionLimit(channel, rootMessageId)
+      : mode === "continuous"
+        ? null
+        : limit;
+    const used = rootMessageId ? this.discussionCount(rootMessageId) : 0;
+    const row = rootMessageId ? this.roundRow(rootMessageId) : undefined;
+    let pausedReason = (row?.paused_reason as ChannelDiscussionPauseReason | null | undefined) ?? null;
+    if (pausedReason === "limit_reached" && (effectiveLimit === null || used < effectiveLimit)) {
+      pausedReason = null;
+    }
+    const activePending = pending ?? this.pendingCount(channel.id);
+    return {
+      mode,
+      limit,
+      effectiveLimit,
+      rootMessageId,
+      used,
+      pausedReason,
+      canContinue: !channel.archivedAt && (pausedReason === "limit_reached" || pausedReason === "loop_detected"),
+      canStop: !channel.archivedAt && activePending > 0,
+    };
+  }
+
+  private normalizeLoopText(text: string, roster: { id: string; name: string }[]) {
+    let cleaned = "";
+    let last = 0;
+    channelAudience(roster, text, {
+      onMention: (start, end) => {
+        cleaned += text.slice(last, start);
+        last = end;
+      },
+    });
+    cleaned += text.slice(last);
+    return cleaned.toLowerCase().replace(/\s+/gu, " ").replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, "");
+  }
+
+  private detectMentionLoop(
+    channel: Channel,
+    root: string,
+    message: ChannelMessage,
+    sender: string,
+    audience: { kind: "broadcast" | "direct" | "open"; targets: readonly { id: string; name: string }[] },
+    content: string,
+  ): { allowedTargets: string[]; blockedTargets: string[] } {
+    const db = this.database.sqlite;
+    const latestAcceptanceSeq = Number(
+      db
+        .prepare(
+          `SELECT coalesce(max(m.seq), 0) AS seq FROM channel_messages m
+           JOIN task_runs r ON r.id=m.run_id
+           JOIN channel_deliveries d ON d.task_id=r.task_id
+           WHERE m.channel_id=? AND json_extract(m.audience,'$.root')=? AND d.review_notice_id IS NOT NULL`,
+        )
+        .get(channel.id, root)?.seq ?? 0,
+    );
+    const loopFloor = Math.max(Number(this.roundRow(root)?.loop_reset_seq ?? 0), latestAcceptanceSeq);
+    const prior = db
+      .prepare(
+        `SELECT m.id, m.seq, m.author_agent_id AS authorAgentId, m.reply_to_message_id AS replyToMessageId,
+           m.content, m.audience
+         FROM channel_messages m
+         WHERE m.channel_id=? AND json_extract(m.audience,'$.root')=? AND m.author_agent_id IS NOT NULL
+           AND m.seq>? AND m.seq<?
+           AND NOT EXISTS (
+             SELECT 1 FROM task_runs r JOIN channel_deliveries d ON d.task_id=r.task_id
+             WHERE r.id=m.run_id AND d.review_notice_id IS NOT NULL
+           )
+         ORDER BY m.seq ASC`,
+      )
+      .all(channel.id, root, loopFloor, message.seq)
+      .map((row) => ({
+        id: String(row.id),
+        seq: Number(row.seq),
+        authorAgentId: String(row.authorAgentId),
+        replyToMessageId: row.replyToMessageId ? String(row.replyToMessageId) : null,
+        content: String(row.content),
+        audience: row.audience ? (JSON.parse(String(row.audience)) as ChannelMessage["audience"]) : null,
+      }));
+    const roster = this.roster(channel);
+    const norm = this.normalizeLoopText(content, roster);
+    const byId = new Map(prior.map((row) => [row.id, row]));
+    const allowedTargets: string[] = [];
+    const blockedTargets: string[] = [];
+    for (const target of audience.targets) {
+      let blocked = false;
+      if (audience.kind === "direct") {
+        // Layer 1: repeated identical or empty direct mutual mention.
+        const repeated = prior.some(
+          (row) =>
+            row.authorAgentId === sender &&
+            row.audience?.kind === "direct" &&
+            row.audience.targets.some((entry) => entry.id === target.id) &&
+            (norm === "" || norm === this.normalizeLoopText(row.content, roster)) &&
+            prior.some((reply) => reply.authorAgentId === target.id && reply.seq > row.seq),
+        );
+        if (repeated) {
+          blocked = true;
+        } else {
+          // Layer 2: varying-text closed mutual-mention chain cap.
+          let edgeCount = 0;
+          let cursor = message.replyToMessageId;
+          const visited = new Set<string>();
+          while (cursor && !visited.has(cursor)) {
+            visited.add(cursor);
+            const node = byId.get(cursor);
+            if (!node || node.audience?.kind !== "direct") break;
+            if (node.authorAgentId === sender && node.audience.targets.some((entry) => entry.id === target.id)) {
+              edgeCount++;
+            }
+            cursor = node.replyToMessageId;
+          }
+          if (edgeCount >= mutualLoopEdgeLimit) blocked = true;
+        }
+      } else if (norm !== "") {
+        // Layer 3: repeated identical open/broadcast spam by same sender.
+        const repeats = prior.filter(
+          (row) => row.authorAgentId === sender && this.normalizeLoopText(row.content, roster) === norm,
+        ).length;
+        if (repeats >= 1) blocked = true;
+      }
+      if (blocked) blockedTargets.push(target.id);
+      else allowedTargets.push(target.id);
+    }
+    return { allowedTargets, blockedTargets };
+  }
+
+  private insertExhaustedWakes(
+    channel: Channel,
+    message: ChannelMessage,
+    rootMessageId: string,
+    ids: string[],
+    depth: number,
+  ) {
+    if (!ids.length) return;
+    const db = this.database.sqlite;
+    for (const { agentId, threadId } of this.database.channelMemberThreads(channel.id)) {
+      if (!ids.includes(agentId)) continue;
+      db.prepare("UPDATE channel_progress SET woken=max(woken,?) WHERE thread=?").run(message.seq, threadId);
+      db.prepare("INSERT OR IGNORE INTO channel_wakes(thread,root,prompt,bound,depth,state) VALUES(?,?,?,?,?,'exhausted')").run(
+        threadId,
+        rootMessageId,
+        message.id,
+        message.seq,
+        depth,
+      );
+    }
   }
 
   private postCount(root: string) {
@@ -839,6 +1209,7 @@ export class ChannelService {
     runId?: string,
     artifacts: ArtifactRef[] = [],
     invalidMention: "reject" | "keep-text" = "reject",
+    acceptance = false,
   ) {
     const root = prompt.audience?.root ?? prompt.id;
     const depth = (prompt.audience?.depth ?? 0) + 1;
@@ -849,7 +1220,7 @@ export class ChannelService {
       .all(prompt.id, sender, runId ?? null);
     const previous = rows.find((r) => r.content === content);
     if (previous) return this.database.getChannelMessage(String(previous.id))!;
-    if (rows.length >= 3 || this.postCount(root) >= publicLimit)
+    if (rows.length >= 3 || (!acceptance && this.discussionLimitReached(channel, root)))
       throw new ServiceError(409, "Discussion limit reached");
     if (
       runId &&
@@ -866,33 +1237,127 @@ export class ChannelService {
       artifacts,
       audience: { ...audience, root, depth },
     });
-    if (depth <= 3 && this.postCount(root) < publicLimit)
-      this.dispatch(
+    if (this.isRoundStopped(root)) return message;
+    if (this.discussionLimitReached(channel, root)) {
+      if (!acceptance || audience.kind === "direct") {
+        this.insertExhaustedWakes(channel, message, root, audience.targets.map((t) => t.id), depth);
+      }
+      this.recordRoundPause(channel, root, "limit_reached");
+      return message;
+    }
+    if (!audience.targets.length) return message;
+    if (!acceptance && depth > 0) {
+      const { allowedTargets, blockedTargets } = this.detectMentionLoop(
         channel,
-        message,
         root,
-        audience.targets.map((t) => t.id),
-        depth,
+        message,
+        sender,
+        audience,
+        content,
       );
+      if (blockedTargets.length) {
+        this.insertExhaustedWakes(channel, message, root, blockedTargets, depth);
+        if (!allowedTargets.length) this.recordRoundPause(channel, root, "loop_detected");
+      }
+      if (allowedTargets.length) this.dispatch(channel, message, root, allowedTargets, depth);
+      return message;
+    }
+    this.dispatch(
+      channel,
+      message,
+      root,
+      audience.targets.map((t) => t.id),
+      depth,
+    );
     return message;
   }
 
   // A private reply must re-enter the originating member thread, never the public transcript.
-  resumeForReply(run: TaskRun) {
-    const delivery=this.database.getChannelDelivery(run.taskId);
-    const room=delivery && this.database.getChannel(delivery.channelId);
-    if (!room || !delivery || room.archivedAt || !this.channelMember(room.id,run.agentId,run.conversationId)) return;
-    const db=this.database.sqlite;
-    this.journal.commit(append=>{
-      const wake=db.prepare("SELECT * FROM channel_wakes WHERE thread=? AND prompt=? AND state IN ('running','done','queued')")
-        .get(run.conversationId,delivery.promptMessageId);
-      if(!wake || Number(wake.attempts)>=3 || this.postCount(delivery.rootMessageId)>=publicLimit) return;
-      if(wake.state==="running") db.prepare("UPDATE channel_wakes SET owed=1 WHERE ticket=?").run(wake.ticket);
-      if(wake.state==="done") {
-        db.prepare("UPDATE channel_wakes SET state='queued',active=NULL WHERE ticket=?").run(wake.ticket);
-        this.pump(room,run.agentId,run.conversationId);
+  resumeForReply(run: TaskRun, reply?: Message) {
+    const delivery = this.database.getChannelDelivery(run.taskId);
+    const room = delivery && this.database.getChannel(delivery.channelId);
+    if (!room || !delivery || room.archivedAt || !this.channelMember(room.id, run.agentId, run.conversationId)) return;
+    const db = this.database.sqlite;
+    if (reply?.assistantInteraction?.workspaceActivity === "completed") {
+      let workTaskId: string;
+      let revision: number;
+      let resultMessageId: string | null;
+      if (this.database.unified) {
+        const row = db
+          .prepare(
+            `SELECT n.task_id, n.revision, w.message_id, i.handled, b.status, b.revision AS current_revision
+             FROM review_notices n
+             JOIN review_inbox i ON i.task_id=n.task_id AND i.revision=n.revision
+             JOIN work_results w ON w.task_id=n.task_id AND w.revision=n.revision
+             JOIN business_tasks b ON b.id=n.task_id
+             WHERE n.notice_id=? AND b.owner_agent_id=? AND b.origin_conversation_id=?`,
+          )
+          .get(reply.id, run.agentId, run.conversationId);
+        if (
+          !row ||
+          Number(row.handled) !== 0 ||
+          row.status !== "FOR_REVIEW" ||
+          Number(row.revision) !== Number(row.current_revision)
+        ) {
+          return;
+        }
+        workTaskId = String(row.task_id);
+        revision = Number(row.revision);
+        resultMessageId = String(row.message_id);
+      } else {
+        workTaskId = reply.assistantInteraction.taskId ?? reply.id;
+        revision = 0;
+        resultMessageId = reply.assistantInteraction.peerMessageId ?? null;
       }
-      this.changed(append,room.id);
+      this.journal.commit((append) => {
+        if (
+          revision === 0 &&
+          resultMessageId &&
+          db
+            .prepare("SELECT 1 FROM channel_review_wakes WHERE work_task_id=? AND result_message_id=?")
+            .get(workTaskId, resultMessageId)
+        ) {
+          return;
+        }
+        const inserted = db
+          .prepare(
+            `INSERT OR IGNORE INTO channel_review_wakes
+               (thread, channel_id, root, prompt, notice_id, work_task_id, revision, result_message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            run.conversationId,
+            room.id,
+            delivery.rootMessageId,
+            delivery.promptMessageId,
+            reply.id,
+            workTaskId,
+            revision,
+            resultMessageId,
+          );
+        if (!inserted.changes) return;
+        this.pump(room, run.agentId, run.conversationId);
+        this.changed(append, room.id);
+      });
+      return;
+    }
+    this.journal.commit((append) => {
+      const wake = db
+        .prepare("SELECT * FROM channel_wakes WHERE thread=? AND prompt=? AND state IN ('running','done','queued')")
+        .get(run.conversationId, delivery.promptMessageId);
+      if (
+        !wake ||
+        Number(wake.attempts) >= 3 ||
+        this.discussionLimitReached(room, delivery.rootMessageId) ||
+        this.isRoundStopped(delivery.rootMessageId)
+      )
+        return;
+      if (wake.state === "running") db.prepare("UPDATE channel_wakes SET owed=1 WHERE ticket=?").run(wake.ticket);
+      if (wake.state === "done") {
+        db.prepare("UPDATE channel_wakes SET state='queued',active=NULL WHERE ticket=?").run(wake.ticket);
+        this.pump(room, run.agentId, run.conversationId);
+      }
+      this.changed(append, room.id);
     });
   }
 
@@ -903,6 +1368,44 @@ export class ChannelService {
     const channel = this.database.getChannel(delivery.channelId);
     if (!channel || channel.archivedAt) return;
     const db = this.database.sqlite;
+    const reviewWake = db
+      .prepare("SELECT * FROM channel_review_wakes WHERE active=? AND state='running'")
+      .get(task.id);
+    if (reviewWake) {
+      const success = task.status === "COMPLETED" || !!delivery.publicMessageId;
+      if (task.status === "COMPLETED" && content?.trim() && !delivery.publicMessageId) {
+        this.contribute(
+          append,
+          channel,
+          task.agentId,
+          this.database.getChannelMessage(delivery.promptMessageId)!,
+          content.trim(),
+          undefined,
+          this.database.listTaskRuns(task.id).at(-1)?.id,
+          [],
+          "keep-text",
+          true,
+        );
+      }
+      const state = success
+        ? "done"
+        : task.status === "CANCELLED"
+          ? "cancelled"
+          : db.prepare("SELECT 1 FROM mail_execution WHERE task=? AND verification='unknown'").get(task.id)
+            ? "failed"
+            : this.database.listTaskRuns(task.id).at(-1)?.providerId === "antigravity-acp"
+              ? "failed"
+              : Number(reviewWake.attempts) < 3
+                ? "queued"
+                : "failed";
+      db.prepare("UPDATE channel_review_wakes SET state=? WHERE ticket=?").run(state, reviewWake.ticket);
+      if (success) db.prepare("UPDATE channel_progress SET failures=0 WHERE thread=?").run(reviewWake.thread);
+      else if (task.status !== "CANCELLED")
+        db.prepare("UPDATE channel_progress SET failures=failures+1 WHERE thread=?").run(reviewWake.thread);
+      this.pump(channel, task.agentId, String(reviewWake.thread));
+      this.changed(append, channel.id);
+      return;
+    }
     const wake = db.prepare("SELECT * FROM channel_wakes WHERE active=? AND state='running'").get(task.id);
     if (delivery.depth < 0 || !wake) {
       this.changed(append, channel.id);
@@ -913,7 +1416,7 @@ export class ChannelService {
       task.status === "COMPLETED" &&
       content?.trim() &&
       !delivery.publicMessageId &&
-      this.postCount(delivery.rootMessageId) < publicLimit
+      !this.discussionLimitReached(channel, delivery.rootMessageId)
     ) {
       // A published plain-text answer has the same audience and discussion
       // budget as a tool post. Private MCP final text never reaches this path.
@@ -939,7 +1442,12 @@ export class ChannelService {
         : Number(wake.attempts) < 3
           ? "queued"
           : "failed";
-    const resume = state==="done" && wake.owed && Number(wake.attempts)<3;
+    const resume =
+      state === "done" &&
+      wake.owed &&
+      Number(wake.attempts) < 3 &&
+      !this.isRoundStopped(delivery.rootMessageId) &&
+      !this.discussionLimitReached(channel, delivery.rootMessageId);
     db.prepare("UPDATE channel_wakes SET state=?, owed=0 WHERE ticket=?").run(resume?"queued":state, wake.ticket);
     if (success)
       db.prepare("UPDATE channel_progress SET shown=max(shown,?), failures=0 WHERE thread=?").run(
@@ -960,7 +1468,14 @@ export class ChannelService {
       throw new ServiceError(409, "This channel run has ended.");
     const delivery = this.getTurn(run, conversation);
     if (!delivery) throw new ServiceError(403, "A channel delivery is required.");
-    if (this.database.sqlite.prepare("SELECT 1 FROM channel_wakes WHERE active=? AND state!='running'").get(run.taskId))
+    if (
+      this.database.sqlite
+        .prepare(
+          `SELECT 1 FROM channel_wakes WHERE active=? AND state!='running'
+           UNION SELECT 1 FROM channel_review_wakes WHERE active=? AND state!='running'`,
+        )
+        .get(run.taskId, run.taskId)
+    )
       throw new ServiceError(409, "This channel turn has stopped");
     return { delivery, channel: this.activeChannel(delivery.channelId) };
   }
@@ -1021,17 +1536,6 @@ export class ChannelService {
       if (depth < 0) {
         tasks.push(this.launch(channel, agentId, threadId, message, rootMessageId, depth, content));
         continue;
-      }
-      // Only a member whose turn overlapped the publisher's last round may catch up once.
-      if (depth === 3) {
-        const overlap=db.prepare(`SELECT 1 FROM channel_wakes source JOIN channel_wakes target ON target.root=source.root
-          JOIN channel_members author ON author.thread_id=source.thread
-          WHERE source.root=? AND source.prompt=? AND author.agent_id=? AND target.thread=?
-          AND target.depth=source.depth AND target.dispatched IS NOT NULL AND (target.settled IS NULL OR target.settled>source.dispatched)
-          AND NOT EXISTS (SELECT 1 FROM channel_wakes extra WHERE extra.thread=target.thread
-            AND extra.root=source.root AND extra.depth=3 AND (extra.state!='queued' OR extra.attempts>0 OR EXISTS (SELECT 1 FROM channel_messages c WHERE c.id=extra.prompt AND c.artifacts!='[]'))) LIMIT 1`)
-          .get(rootMessageId,message.replyToMessageId,message.authorAgentId,threadId);
-        if(!overlap) continue;
       }
       db.prepare("UPDATE channel_progress SET woken=max(woken,?) WHERE thread=?").run(message.seq, threadId);
       // Merge overlapping bot updates for this discussion. A new human request retains its own budget.
@@ -1119,16 +1623,86 @@ export class ChannelService {
 
   private pump(channel: Channel, agentId: string, threadId: string): string | undefined {
     const db = this.database.sqlite;
-    if (db.prepare("SELECT 1 FROM channel_wakes WHERE thread=? AND state IN ('running','remote','steering')").get(threadId))
+    if (
+      db
+        .prepare(
+          `SELECT 1 FROM channel_wakes WHERE thread=? AND state IN ('running','remote','steering')
+           UNION SELECT 1 FROM channel_review_wakes WHERE thread=? AND state='running'`,
+        )
+        .get(threadId, threadId)
+    )
       return;
     if (this.external?.id === agentId && this.external.sending(threadId)) return;
+    // Priority 1: task acceptance wakes are decoupled from free-discussion limits and round stops.
+    const reviewWake = db
+      .prepare("SELECT * FROM channel_review_wakes WHERE thread=? AND state='queued' ORDER BY ticket LIMIT 1")
+      .get(threadId);
+    if (reviewWake) {
+      if (this.database.unified) {
+        const pendingReview = db
+          .prepare(
+            `SELECT i.handled, b.status, b.revision
+             FROM review_inbox i JOIN business_tasks b ON b.id=i.task_id
+             WHERE i.task_id=? AND i.revision=?`,
+          )
+          .get(reviewWake.work_task_id, reviewWake.revision);
+        if (
+          !pendingReview ||
+          Number(pendingReview.handled) !== 0 ||
+          pendingReview.status !== "FOR_REVIEW" ||
+          Number(pendingReview.revision) !== Number(reviewWake.revision)
+        ) {
+          db.prepare("UPDATE channel_review_wakes SET state='done' WHERE ticket=?").run(reviewWake.ticket);
+          return this.pump(channel, agentId, threadId);
+        }
+      }
+      const member = this.database.getAgent(agentId);
+      const promptMessage = this.database.getChannelMessage(String(reviewWake.prompt));
+      if (!member || member.status === "paused" || member.providerId === "external-dot-mcp" || !promptMessage) {
+        db.prepare("UPDATE channel_review_wakes SET state='failed' WHERE ticket=?").run(reviewWake.ticket);
+        return this.pump(channel, agentId, threadId);
+      }
+      let task: string;
+      try {
+        task = this.launch(
+          channel,
+          agentId,
+          threadId,
+          promptMessage,
+          String(reviewWake.root),
+          0,
+          promptMessage.content,
+          {
+            reviewNoticeId: String(reviewWake.notice_id),
+            reviewTaskId: String(reviewWake.work_task_id),
+            reviewRevision: Number(reviewWake.revision),
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof ServiceError)) throw error;
+        db.prepare("UPDATE channel_review_wakes SET state='failed' WHERE ticket=?").run(reviewWake.ticket);
+        return this.pump(channel, agentId, threadId);
+      }
+      db.prepare("UPDATE channel_review_wakes SET active=?, state='running', attempts=attempts+1 WHERE ticket=?").run(
+        task,
+        reviewWake.ticket,
+      );
+      return task;
+    }
     const wake = db
       .prepare("SELECT * FROM channel_wakes WHERE thread=? AND state='queued' ORDER BY ticket LIMIT 1")
       .get(threadId);
     if (!wake) return;
+    if (this.isRoundStopped(String(wake.root))) {
+      db.prepare("UPDATE channel_wakes SET state='cancelled' WHERE ticket=?").run(wake.ticket);
+      return this.pump(channel, agentId, threadId);
+    }
     const message = this.database.getChannelMessage(String(wake.prompt))!;
     if (this.exhausted(channel, String(wake.root), Number(wake.depth))) {
       db.prepare("UPDATE channel_wakes SET state='exhausted' WHERE ticket=?").run(wake.ticket);
+      if (Number(wake.depth) > 0 && this.discussionLimitReached(channel, String(wake.root))) {
+        this.recordRoundPause(channel, String(wake.root), "limit_reached");
+      }
       return this.pump(channel, agentId, threadId);
     }
     if (parseWorkspaceItemId(agentId)) {
@@ -1168,8 +1742,13 @@ export class ChannelService {
   }
 
   private exhausted(channel: Channel, root: string, depth: number) {
+    if (this.isRoundStopped(root)) return true;
+    const limit = this.effectiveDiscussionLimit(channel, root);
+    if (limit === null) return false;
+    if (depth > 0 && this.discussionCount(root) >= limit) return true;
     const used = Number(this.database.sqlite.prepare("SELECT sum(attempts) n FROM channel_wakes WHERE root=?").get(root)?.n);
-    return used >= Math.max(36, channel.memberIds.length * 3) || (depth > 0 && this.postCount(root) >= publicLimit);
+    const attemptBudget = Math.max(36, channel.memberIds.length * 3, limit * Math.max(3, channel.memberIds.length));
+    return used >= attemptBudget;
   }
 
   private async forward(channel: Channel, agentId: string, thread: string, message: ChannelMessage, attempt: number) {
@@ -1198,7 +1777,8 @@ export class ChannelService {
     if (this.stopped || !active()) return;
     this.journal.commit((append) => {
       const current = this.requireChannel(channel.id);
-      const state = current.archivedAt ? "cancelled" : replies ? "done" : attempt < 2 ? "queued" : "failed";
+      const stopped = this.isRoundStopped(message.audience!.root);
+      const state = current.archivedAt || stopped ? "cancelled" : replies ? "done" : attempt < 2 ? "queued" : "failed";
       db.prepare("UPDATE channel_wakes SET state=? WHERE thread=? AND prompt=?").run(state, thread, message.id);
       if (state === "done") {
         db.prepare("UPDATE channel_progress SET shown=max(shown,?), failures=0 WHERE thread=?").run(
@@ -1207,7 +1787,10 @@ export class ChannelService {
         );
         this.remote?.confirm?.(thread,agentId,message.id);
         for (const text of replies!) {
-          if (this.postCount(message.audience!.root) >= publicLimit) break;
+          if (this.discussionLimitReached(current, message.audience!.root)) {
+            this.recordRoundPause(current, message.audience!.root, "limit_reached");
+            break;
+          }
           this.contribute(append, current, agentId, message, text, undefined, undefined, [], "keep-text");
         }
       }
@@ -1225,6 +1808,7 @@ export class ChannelService {
     rootMessageId: string,
     depth: number,
     description: string,
+    review?: { reviewNoticeId: string; reviewTaskId: string; reviewRevision: number },
   ) {
     const scheduler = this.scheduler();
     const task = scheduler.createTask(
@@ -1237,6 +1821,7 @@ export class ChannelService {
       rootMessageId,
       promptMessageId: message.id,
       depth,
+      ...review,
     });
     this.database.afterCommit(() =>
       setImmediate(() => {

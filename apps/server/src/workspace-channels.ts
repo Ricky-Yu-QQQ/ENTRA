@@ -20,7 +20,7 @@ const request = z
     context: z
       .object({
         kind: z.enum(["direct", "broadcast", "open"]),
-        depth: z.number().int().min(0).max(3),
+        depth: z.number().int().min(0).max(1000),
         members: z.array(z.object({ id: z.string().max(193), name: z.string().max(256) })).max(32),
         quote: z.object({
           seq: z.number().int().positive(), authorAgentId: z.string().max(193).nullable(), content: z.string().max(16000),
@@ -132,7 +132,7 @@ export class WorkspaceChannels {
     }
     const target = this.hosts.connectorDirectory().peers.find(p => p.id === peer.hostId);
     if (target && (send ? this.copies.route(id, send.requestId, !target.online) :
-      !target.online && (method === "GET" || suffix === "/retry" || suffix === "/stop")))
+      !target.online && (method === "GET" || suffix === "/retry" || suffix === "/stop" || suffix === "/continue")))
       return this.copies.local(id, suffix, send, body);
     const input = { method, resource: "channels/" + peer.id + suffix, admin: false,
       body: channelView(body, this.hosts.id, peer.hostId) };

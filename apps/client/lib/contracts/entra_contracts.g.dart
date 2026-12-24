@@ -837,6 +837,8 @@ class ChannelModel {
   final String? archivedAt;
   final String createdAt;
   final String updatedAt;
+  final String? discussionMode;
+  final int? discussionLimit;
 
   const ChannelModel({
     required this.id,
@@ -849,6 +851,8 @@ class ChannelModel {
     this.archivedAt,
     required this.createdAt,
     required this.updatedAt,
+    this.discussionMode,
+    this.discussionLimit,
   });
 
   factory ChannelModel.fromJson(Map<String, dynamic> json) {
@@ -863,6 +867,8 @@ class ChannelModel {
       archivedAt: json['archivedAt'] as String?,
       createdAt: (json['createdAt'] as String?) ?? '',
       updatedAt: (json['updatedAt'] as String?) ?? '',
+      discussionMode: json['discussionMode'] as String?,
+      discussionLimit: (json['discussionLimit'] as int?),
     );
   }
 
@@ -878,6 +884,8 @@ class ChannelModel {
       'archivedAt': archivedAt,
       'createdAt': createdAt,
       'updatedAt': updatedAt,
+      'discussionMode': discussionMode,
+      'discussionLimit': discussionLimit,
     };
   }
 }

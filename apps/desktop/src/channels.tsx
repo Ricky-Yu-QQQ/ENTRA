@@ -12,12 +12,12 @@ import { createStore, reconcile } from "solid-js/store";
 import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { encodeAttachment } from "./workspace";
-import type { ArtifactRef, Channel, ChannelMessage } from "@entra/contracts";
+import type { ArtifactRef, Channel, ChannelDiscussionState, ChannelMessage } from "@entra/contracts";
 import { api, ApiError } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
-import { ArrowUp, ChevronRight, Plus } from "./icons";
+import { ArrowUp, ChevronRight, Plus, Square } from "./icons";
 import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
@@ -32,6 +32,8 @@ type ChannelTaskActivity = TaskActivity & {
 };
 type ChannelSnapshot = {
   replica?: boolean;
+  pending?: number;
+  discussion?: ChannelDiscussionState;
   stats?: Record<string,{ started:number; replies:number; tokens:number|null; partial:boolean }>;
   taskActivities?: ChannelTaskActivity[];
   channel: Channel;
@@ -49,6 +51,23 @@ const enc = encodeURIComponent;
 function sourceMessageId(message: ChannelMessage) {
   const source = parseWorkspaceItemId(message.authorAgentId ?? "");
   return source ? workspaceItemId(source.hostId, message.id) : message.id;
+}
+
+function discussionPauseText(d: ChannelDiscussionState) {
+  if (d.pausedReason === "limit_reached") {
+    return t(
+      `自由讨论已达上限（${d.used}/${d.effectiveLimit}），已暂停自动续聊`,
+      `Free discussion limit reached (${d.used}/${d.effectiveLimit}). Automatic replies paused.`,
+    );
+  }
+  if (d.pausedReason === "loop_detected") {
+    const count = d.effectiveLimit !== null ? `${d.used}/${d.effectiveLimit}` : t(`${d.used} 条`, `${d.used} replies`);
+    return t(
+      `检测到重复互相点名，已暂停自动续聊（${count}）`,
+      `Repeated mutual mentions detected (${count}). Automatic replies paused.`,
+    );
+  }
+  return t("已手动停止本轮讨论，发送新消息可开始下一轮", "Discussion stopped. Send a new message to start a new round.");
 }
 
 export function ChannelsPage(p: {
@@ -105,6 +124,9 @@ export function ChannelsPage(p: {
     onClick={() => void refetchDetail()}>{t("重试", "Retry")}</button>;
   const approvalIds = () => detail()?.approvalRefs?.filter(a => a.status === "pending").map(a => a.id) ?? [];
   const [detailsOpen, setDetailsOpen] = createSignal(false);
+  const [focusLimit, setFocusLimit] = createSignal(0);
+  const [continueBusy, setContinueBusy] = createSignal(false);
+  const [stopBusy, setStopBusy] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const fileKey = () => "channel:" + id();
   const files = () => p.w.filesForDraft(fileKey());
@@ -347,6 +369,7 @@ export function ChannelsPage(p: {
     setPreview(undefined);
     setDraftPreview(undefined);
     setDetailsOpen(false);
+    setFocusLimit(0);
     setReply(undefined);
     setOlderError("");
     setOlder([]);
@@ -449,8 +472,40 @@ export function ChannelsPage(p: {
       setSendBusy(false);
     }
   }
+  function openLimitSettings() {
+    setFocusLimit((value) => value + 1);
+    setDetailsOpen(true);
+  }
+  async function continueDiscussion() {
+    const channelId = id();
+    const root = detail()?.discussion?.rootMessageId ?? undefined;
+    if (!channelId || continueBusy()) return;
+    setContinueBusy(true);
+    try {
+      await api(`channels/${enc(channelId)}/continue`, "POST", root ? { root } : {});
+      if (channelId === id()) await refetchDetail();
+    } catch (error) {
+      p.w.report(error);
+    } finally {
+      setContinueBusy(false);
+    }
+  }
+  async function stopDiscussion() {
+    const channelId = id();
+    if (!channelId || stopBusy()) return;
+    setStopBusy(true);
+    try {
+      await api(`channels/${enc(channelId)}/stop`, "POST", {});
+      if (channelId === id()) await refetchDetail();
+    } catch (error) {
+      p.w.report(error);
+    } finally {
+      setStopBusy(false);
+    }
+  }
   function closeDetails() {
     setDetailsOpen(false);
+    setFocusLimit(0);
     detailsTrigger?.focus({ preventScroll: true });
   }
   async function channelChanged(channel: Channel) {
@@ -642,6 +697,23 @@ export function ChannelsPage(p: {
                 <Show when={uncertain() === id()}>
                   <div class="channel-offline" role="alert">{t("发送结果尚未确认。可重发原消息，系统会去重。", "Delivery unconfirmed. Retry the same message safely.")}</div>
                 </Show>
+                <Show when={room().discussion?.pausedReason && room().discussion}>{state =>
+                  <div class="channel-discussion-banner" role="status">
+                    <span>{discussionPauseText(state())}</span>
+                    <div class="channel-discussion-actions">
+                      <Show when={state().canContinue}>
+                        <button type="button" class="compact primary" disabled={continueBusy()} onClick={() => void continueDiscussion()}>
+                          {t("继续讨论", "Continue discussion")}
+                        </button>
+                      </Show>
+                      <Show when={state().pausedReason !== "stopped"}>
+                        <button type="button" class="compact" onClick={openLimitSettings}>
+                          {t("调整上限", "Adjust limit")}
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                }</Show>
                 <form class="channel-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
                   <Show when={!needsAck()} fallback={<ChannelCostHint confirmed={focusComposer} />}>
                     <Show when={selecting()}>
@@ -682,8 +754,13 @@ export function ChannelsPage(p: {
                         aria-label={t("群聊消息","Channel message")}
                         ref={view=>{view.hidden=true;sync=inlineDraft(editor,view,current,p.w.agents,parts);}}
                         onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
-                      <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
-                        disabled={recipientPreview().invalid || (!body().trim() && !files().length) || sendBusy()}><ArrowUp size={17} /></button>
+                      <Show when={room().discussion?.canStop && !body().trim() && !files().length} fallback={
+                        <button type="submit" class="send" aria-label={t("发送群聊消息", "Send channel message")}
+                          disabled={recipientPreview().invalid || (!body().trim() && !files().length) || sendBusy()}><ArrowUp size={17} /></button>
+                      }>
+                        <button type="button" class="stop" aria-label={t("停止讨论", "Stop discussion")}
+                          disabled={stopBusy()} onClick={() => void stopDiscussion()}><Square size={15} /></button>
+                      </Show>
                     </div>
                   </Show>
                 </form>
@@ -694,7 +771,7 @@ export function ChannelsPage(p: {
             <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
             <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
             <Show when={p.active && detailsOpen()}>
-              <ChannelDetails hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
+              <ChannelDetails focusLimit={focusLimit()} hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
                 const stats = room().stats?.[m.id];
                 return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
               })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members} memberName={memberName}

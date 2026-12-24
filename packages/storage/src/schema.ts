@@ -1,5 +1,5 @@
 import type {
-  Agent, AgentSession, Approval, ConversationRuntime, ConversationThread, Device, MemoryItem, Message, Outcome,
+  Agent, AgentSession, Approval, Channel, ConversationRuntime, ConversationThread, Device, MemoryItem, Message, Outcome,
   ProviderProfile, Routine, Skill, Task, TaskEvent, TaskRun,
 } from "@entra/contracts";
 import { sql } from "drizzle-orm";
@@ -238,6 +238,8 @@ export const channels = sqliteTable("channels", {
   archivedAt: text("archived_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
+  discussionMode: text("discussion_mode").$type<Channel["discussionMode"]>(),
+  discussionLimit: integer("discussion_limit"),
 });
 
 export const channelMembers = sqliteTable("channel_members", {
@@ -266,6 +268,9 @@ export const channelDeliveries = sqliteTable("channel_deliveries", {
   promptMessageId: text("prompt_message_id").notNull().references(() => channelMessages.id, { onDelete: "cascade" }),
   publicMessageId: text("public_message_id").references(() => channelMessages.id, { onDelete: "set null" }),
   depth: integer("depth").notNull().default(0),
+  reviewNoticeId: text("review_notice_id"),
+  reviewTaskId: text("review_task_id"),
+  reviewRevision: integer("review_revision"),
 }, (t) => [index("channel_deliveries_channel_idx").on(t.channelId, t.rootMessageId)]);
 
 export const taskEvents = sqliteTable("task_events", {
