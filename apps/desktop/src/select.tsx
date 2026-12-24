@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 import { Check, ChevronDown } from "./icons";
 import { t } from "./preferences";
 
-type Option = { value: string; label: string; disabled?: boolean };
+type Option = { value: string; label: string; disabled?: boolean; group?: string };
 
 export function Select(p: {
   label: string;
@@ -101,7 +101,7 @@ export function Select(p: {
   });
   createEffect(() => {
     if (open() && index() >= 0)
-      list?.children[index()]?.scrollIntoView({ block: "nearest" });
+      list?.querySelector(`[id="${id}-${index()}"]`)?.scrollIntoView({ block: "nearest" });
   });
   return (
     <span class={`select-control ${p.class ?? ""}`}>
@@ -116,7 +116,10 @@ export function Select(p: {
         <Portal mount={dialog()}>
           <div ref={list} id={id} class="select-options" role="listbox" aria-label={p.label} style={placement()}>
             <For each={p.options}>
-              {(option, i) => (
+              {(option, i) => (<>
+                <Show when={option.group && option.group !== p.options[i() - 1]?.group}>
+                  <div class="select-group-label" role="presentation">{option.group}</div>
+                </Show>
                 <div id={`${id}-${i()}`} class="select-option" classList={{ highlighted: index() === i() }}
                   role="option" aria-selected={value() === option.value} aria-disabled={option.disabled}
                   onPointerMove={() => !option.disabled && setIndex(i())}
@@ -124,7 +127,7 @@ export function Select(p: {
                   <span>{option.label}</span>
                   <Show when={value() === option.value}><Check size={14} /></Show>
                 </div>
-              )}
+              </>)}
             </For>
           </div>
         </Portal>

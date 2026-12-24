@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, GitHubDeliverySchema, GitHubRuleSchema,
-  WorkspaceHostIdSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId } from "@entra/contracts";
+import { AgentCloudIdentitySchema, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, GitHubDeliverySchema, GitHubRuleSchema,
+  WorkspaceHostIdSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId, type ConnectorBotInfo } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
 import { ConnectorTokenSchema, OAuthApplicationSchema, validateApplication, type OAuthApplications } from "./connector-auth.js";
@@ -13,8 +13,15 @@ const uuid = z.string().uuid();
 const ruleSchema = GitHubRuleSchema.extend({ id: uuid });
 const ticket = GitHubDeliverySchema.extend({ ruleId: uuid });
 const stamp = z.string().regex(/^\d{16}-[0-9a-f]{64}$/u);
+const connectorBot = z.object({
+  id: WorkspaceItemIdSchema,
+  name: z.string().max(256),
+  providerId: z.string().max(128).optional(),
+  cloudIdentity: AgentCloudIdentitySchema.optional(),
+  connectorCapabilities: z.array(ConnectorKindSchema).max(10).optional(),
+});
 const member = z.object({ id: WorkspaceHostIdSchema, accounts: z.array(uuid),
-  bots: z.array(z.object({ id: WorkspaceItemIdSchema, name: z.string().max(256) })).max(1000) });
+  bots: z.array(connectorBot).max(1000) });
 const item = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("account"), account: accountSchema, app: OAuthApplicationSchema.optional(), webhook: z.boolean() }),
   z.object({ kind: z.literal("grant"), grant: ConnectorGrantSchema }),
@@ -101,7 +108,8 @@ export class ConnectorReplica<T extends State> {
     private readonly bots: () => z.infer<typeof member>["bots"],
     private readonly application: (kind: T["accounts"][number]["kind"]) => z.infer<typeof OAuthApplicationSchema> | undefined,
     private readonly webhook: () => boolean, private readonly drain: () => void,
-    private readonly changed: () => void) {
+    private readonly changed: () => void,
+    private readonly verifyBot?: (hostId: string, bot: z.infer<typeof connectorBot>) => ConnectorBotInfo) {
     this.self = hosts.id;
     for (const value of Object.values(read().replica?.appVersions ?? {})) {
       this.clock = Math.max(this.clock, Number(value.slice(0, 16)));
@@ -171,13 +179,22 @@ export class ConnectorReplica<T extends State> {
         const saved = state.replica?.members.find(v => v.id === p.id);
         if (!saved) return [];
         return [{ ...saved, name: p.name, blocked: state.accounts.filter(a => this.blocked(a.id, p.id)).map(a => a.id), accounts: saved.accounts.filter(id => !this.blocked(id, p.id)),
-          bots: saved.bots.map(b => ({ ...b, id: workspaceItemId(p.id, b.id) })) }];
+          bots: saved.bots.map(b => this.verifyBot ? this.verifyBot(p.id, b) : { ...b, id: workspaceItemId(p.id, b.id) }) }];
       }),
     };
   }
 
+  findBot(id: string, agentId: string): ConnectorBotInfo | undefined {
+    for (const host of this.settings().connectorHosts) {
+      if (!host.accounts.includes(id)) continue;
+      const bot = host.bots.find(b => b.id === agentId);
+      if (bot) return bot;
+    }
+    return undefined;
+  }
+
   hasBot(id: string, agentId: string) {
-    return this.settings().connectorHosts.some(p => p.accounts.includes(id) && p.bots.some(b => b.id === agentId));
+    return !!this.findBot(id, agentId);
   }
 
   hasOtherCopy(id: string) {
