@@ -188,7 +188,7 @@ test("checks Antigravity and completes Google authorization", { tag: "@fresh-dae
   await page.locator(".workspace-popover-panel").getByRole("button", { name: "新建助手" }).click();
   const form = page.locator(".agent-create-form");
   await form.getByRole("textbox", { name: "助手名称" }).fill("档位验收");
-  const picker = form.locator(".runtime-picker");
+  const picker = form.locator(".runtime-picker").first();
   await picker.getByRole("button", { name: "运行时和模型" }).click();
   await picker.getByRole("button", { name: "Antigravity", exact: true }).click();
   const hydrogen = picker.getByRole("button", { name: "Gemini 4 Hydrogen" });

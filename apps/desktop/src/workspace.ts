@@ -722,6 +722,12 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     setAgents((rows) => rows.map((agent) => agent.id === updated.id && agent.updatedAt <= updated.updatedAt ? updated : agent));
     void refresh().catch(report);
   }
+  async function updateAgentMemoryRuntime(id: string, runtime: ConversationRuntime | null) {
+    const { agent: updated } = await api<{ agent: Agent }>(`agents/${encodeURIComponent(id)}/memory-runtime`, "PATCH", { runtime });
+    if (disposed) return;
+    setAgents((rows) => rows.map((agent) => agent.id === updated.id && agent.updatedAt <= updated.updatedAt ? updated : agent));
+    void refresh().catch(report);
+  }
   async function updateConversationRuntime(id: string, runtime: ConversationRuntime | null) {
     const hostId = parseWorkspaceItemId(id)?.hostId;
     const { conversation } = await api<{ conversation: Conversation }>(
@@ -1502,7 +1508,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     select,
     selectNewAgent,
     updateAgentProfile,
-    saveRuntime, runtimeSaving, updateAgentRuntime,
+    saveRuntime, runtimeSaving, updateAgentRuntime, updateAgentMemoryRuntime,
     send,
     reprocess,
     cancel,

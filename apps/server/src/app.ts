@@ -1609,18 +1609,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
     });
 
-    routes.get("/api/memory-runtimes", async () => {
+    routes.get("/api/memory-runtimes", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
       const models = [];
+      let readyCount = 0;
+      let isolationBlocked = false;
       for (const providerId of memoryProviders) {
         if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
-        if (nativeEnabled && !await nativeMemory.available()) continue;
+        readyCount++;
+        if (nativeEnabled && !await nativeMemory.available()) {
+          isolationBlocked = true;
+          continue;
+        }
         for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
-          models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
+          models.push({
+            providerId,
+            modelName: model.id,
+            name: model.name,
+            reasoningEfforts: model.reasoningEfforts ?? [],
+            ...(model.defaultReasoningEffort ? { defaultReasoningEffort: model.defaultReasoningEffort } : {}),
+            ...(model.free ? { free: true } : {}),
+          });
         }
       }
-      return {models};
+      if (models.length) return { models };
+      const reason = !memoryProviders.size ? "unsupported_platform"
+        : !readyCount ? "runtime_unavailable"
+        : isolationBlocked ? "isolation_unavailable"
+        : "no_models";
+      return { models, reason };
     });
     routes.patch("/api/agents/:id/memory-runtime", async request => {
+      requireAdmin(request);
       const { id } = parseBody(idParams,request.params);
       const {runtime} = parseBody(z.object({runtime:ConversationRuntimeSchema.nullable()}).strict(),request.body);
       if (runtime) await validateMemoryRuntime(runtime);

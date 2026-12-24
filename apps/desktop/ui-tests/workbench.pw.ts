@@ -167,7 +167,7 @@ test("creates an agent in the modal and preserves drafts and chat state across n
   await expect(portrait).toHaveAttribute("data-material", "flat");
   await screenshot(page, info, "avatar-textures-dark");
 
-  const picker = form(page).locator(".runtime-picker");
+  const picker = form(page).locator(".runtime-picker").first();
   await picker.getByRole("button", { name: /运行时和模型/ }).click();
   const blossom = picker.getByRole("button", { name: "Codex", exact: true }).locator(".runtime-blossom img:visible");
   await expect(blossom).toHaveCount(1);
@@ -1489,7 +1489,7 @@ test("uses the shared dropdown in light and dark layouts and keeps the mobile pi
   await chooseLook(page, "配饰", "奶白耳机");
   await screenshot(page, info, "avatar-accessories-light-narrow");
   await chooseLook(page, "配饰", "无配饰");
-  const picker = form(page).locator(".runtime-picker");
+  const picker = form(page).locator(".runtime-picker").first();
   await picker.getByRole("button", { name: /运行时和模型/ }).click();
   const blossom = picker.getByRole("button", { name: "Codex", exact: true }).locator(".runtime-blossom img:visible");
   await expect(blossom).toHaveAttribute("src", /fill=(?:%22|')black(?:%22|')/);
@@ -1950,7 +1950,7 @@ test("keeps cached model choices available during background refresh and retries
     await page.goto("/#chat");
     expect((await firstCatalog).ok()).toBe(true);
     await chooseCreate(page, "新建助手");
-    const picker = form(page).locator(".runtime-picker");
+    const picker = form(page).locator(".runtime-picker").first();
     const trigger = picker.getByRole("button", { name: /运行时和模型/ });
     await trigger.click();
     const fast = picker.getByRole("button", { name: "Codex Fast", exact: true });
@@ -2933,16 +2933,15 @@ test("keeps orchestrator variant and effort legible in the chat header", async (
 });
 
 test("offers only isolated memory models and allows clearing the creation choice", {tag:"@fresh-daemon"}, async({page})=>{
-  await page.route("**/api/memory-runtimes",route=>route.fulfill({json:{models:[{providerId:"fixture",modelName:"private-small",reasoningEfforts:["low"]}]}}));
+  await page.route("**/api/memory-runtimes",route=>route.fulfill({json:{models:[{providerId:"fixture",modelName:"private-small",name:"Private Small",reasoningEfforts:["low","high"],defaultReasoningEffort:"low"}]}}));
   await page.goto("/#chat");
   await chooseCreate(page,"新建助手");
-  const choice=form(page).getByRole("combobox",{name:"记忆整理模型"});
+  const choice=form(page).getByRole("button",{name:"记忆整理模型",exact:true});
   await expect(choice).toContainText("关闭");
   await choice.click();
-  await page.getByRole("option",{name:/private-small.*low/}).click();
-  await expect(choice).toContainText("private-small");
-  await choice.click();
-  await page.getByRole("option",{name:"关闭",exact:true}).click();
+  await form(page).getByRole("button",{name:"Private Small",exact:true}).click();
+  await expect(choice).toContainText("Private Small");
+  await form(page).locator(".runtime-picker-actions").getByRole("button",{name:"关闭",exact:true}).click();
   await expect(choice).toContainText("关闭");
 });
 

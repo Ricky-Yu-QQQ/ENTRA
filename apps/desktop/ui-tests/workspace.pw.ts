@@ -1922,3 +1922,130 @@ test("pages remote history, keeps main chat process details unloaded and restore
     await close();
   }
 });
+
+test("configures remote memory runtime from another host without leaking local candidates", async ({ browser }, info) => {
+  test.setTimeout(60_000);
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-memory");
+  const owner = await openHost(browser, mac), peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const tab = owner.tab;
+    await tab.reload();
+    await expect(tab.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
+
+    await tab.getByRole("button", { name: "新建", exact: true }).click();
+    await tab.getByRole("button", { name: "新建助手", exact: true }).click();
+    const form = tab.getByRole("dialog", { name: "新建助手" });
+    await form.getByRole("textbox", { name: "助手名称" }).fill("远端记忆验收");
+
+    // Local host (Mac fixture) does not support memory runtimes.
+    const localMem = form.getByRole("button", { name: "记忆整理模型", exact: true });
+    await expect(localMem).toContainText("当前平台不支持");
+    await localMem.click();
+    await expect(form.locator(".memory-runtime-status-panel")).toContainText("暂不支持隔离后台记忆整理");
+
+    // Switching to Linux host lists only Linux host's memory runtime candidates.
+    await form.getByRole("combobox", { name: "所在主机" }).click();
+    await tab.getByRole("option", { name: "Linux fixture", exact: true }).click();
+    await form.getByRole("button", { name: "运行时和模型" }).click();
+    await form.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    await form.getByRole("button", { name: "新工作区默认模型", exact: true }).click();
+    await form.getByRole("button", { name: "Codex Fast", exact: true }).click();
+    const memTrigger = form.getByRole("button", { name: "记忆整理模型", exact: true });
+    await memTrigger.click();
+    await form.locator(".runtime-picker-panel").getByRole("button", { name: "Codex Fast", exact: true }).click();
+    await expect(memTrigger).toContainText("Codex Fast");
+    await tab.screenshot({ path: info.outputPath("remote-create-memory-picker.png"), animations: "disabled" });
+
+    await form.getByRole("button", { name: "创建助手", exact: true }).click();
+    await expect(form).toBeHidden();
+
+    // Verify all 3 models persisted on Host 1 (Linux fixture) and NOT on Host 0.
+    const readPeerBot = async () =>
+      (await (await peer.context.request.get(linux.url + "/api/agents")).json()).agents
+        .find((a: { name: string }) => a.name === "远端记忆验收");
+    await expect.poll(readPeerBot).toMatchObject({
+      providerId: "codex-app-server",
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+    });
+
+    // Open remote Bot details from Host 0, switch A -> B -> Off, verifying Host 1 matches each step.
+    const relay = `**/api/workspace/hosts/${hostId}/relay`;
+    await tab.getByRole("button", { name: "查看助手资料：远端记忆验收" }).click();
+    const details = tab.getByRole("complementary", { name: "助手资料" });
+    const memRow = details.getByRole("button", { name: "记忆整理模型", exact: true });
+    await expect(memRow).toContainText("Codex Fast");
+    await memRow.click();
+    const popup = tab.getByRole("dialog", { name: "记忆整理模型" });
+    await popup.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    await popup.getByRole("slider", { name: "推理强度" }).press("End");
+    await tab.route(relay, (route) => {
+      const req = route.request().postDataJSON();
+      if (req.method !== "PATCH" || !req.resource.endsWith("/memory-runtime")) return route.fallback();
+      return route.fulfill({ status: 503, json: { message: "The target host is offline" } });
+    });
+    await popup.getByRole("button", { name: "应用", exact: true }).click();
+    await expect(popup.getByRole("alert")).toContainText("目标主机离线，原配置已保留");
+    await tab.unroute(relay);
+    await popup.getByRole("button", { name: "应用", exact: true }).click();
+    await expect(popup).toBeHidden();
+    await expect(memRow).toContainText(/Codex Deep.*高/);
+    await expect.poll(readPeerBot).toMatchObject({
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: { providerId: "codex-app-server", modelName: "codex-deep", reasoningEffort: "high" },
+    });
+
+    // Simulate admin denied, unsupported older daemon, and offline host: never leak local candidates and preserve saved value.
+    let mode: "none" | "forbidden" | "old_daemon" = "forbidden";
+    await tab.route(relay, (route) => {
+      const req = route.request().postDataJSON();
+      if (mode === "none" || req.resource !== "memory-runtimes") return route.fallback();
+      return route.fulfill({
+        status: 403,
+        json: { message: mode === "forbidden" ? "Admin credentials required" : "This operation is outside the workspace connection" },
+      });
+    });
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*无管理权限/);
+    await memRow.click();
+    await expect(popup.locator(".memory-runtime-saved")).toContainText("已保留");
+    await popup.getByRole("button", { name: "取消", exact: true }).click();
+
+    mode = "old_daemon";
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*目标主机不支持/);
+    await tab.unroute(relay);
+
+    await tab.route("**/api/workspace?cached=1", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const target = data.hosts.find((h: { id: string }) => h.id === hostId);
+      if (target) target.online = false;
+      return route.fulfill({ response, json: data });
+    });
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*主机离线/);
+    await tab.unroute("**/api/workspace?cached=1");
+
+    await tab.reload();
+    await expect(memRow).toContainText(/Codex Deep.*高/);
+    await memRow.click();
+    await popup.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(popup).toBeHidden();
+    await expect(memRow).toContainText("关闭");
+    await expect.poll(readPeerBot).toMatchObject({
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: null,
+    });
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});

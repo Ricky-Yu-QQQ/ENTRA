@@ -7,7 +7,7 @@ import { ApiError, api, native, pickRunnerExecutable } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
-import { RuntimeModelPicker, type RuntimeSelection } from "./runtime-model-picker";
+import { RuntimeModelPicker, floatingPickerStyle, type RuntimeSelection } from "./runtime-model-picker";
 import { remoteRuntime, type RuntimeCatalog } from "./runtime-catalog";
 import { runnerName } from "./runtime-display";
 
@@ -133,15 +133,7 @@ export function RunnerPicker(p: {
   });
   const anchor = () => {
     const [width, height] = viewport();
-    const { right, top, bottom } = bounds();
-    const above = top - 16, below = height - bottom - 16;
-    const upward = below < Math.min(380, above);
-    return {
-      right: `${Math.max(16, width - Math.max(right, Math.min(384, width - 16)))}px`,
-      top: upward ? "auto" : `${bottom + 6}px`,
-      bottom: upward ? `${height - top + 6}px` : "auto",
-      "max-height": `${Math.max(0, upward ? above : below)}px`,
-    };
+    return floatingPickerStyle(bounds(), width, height);
   };
   const model = () => catalog.entries[choice().providerId]?.models?.find(({ id }) => id === choice().modelName);
   const changed = () => Boolean(choice().modelName) && (
