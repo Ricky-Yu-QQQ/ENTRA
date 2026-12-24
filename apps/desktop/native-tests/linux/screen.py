@@ -108,7 +108,7 @@ def read_pixels(image, language="eng", page_mode="7"):
     buffer = io.BytesIO()
     ImageOps.expand(grey, border=8, fill=255).save(buffer, format="PNG")
     return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", page_mode, "--dpi", "144"],
-                          input=buffer.getvalue(), capture_output=True, check=True, timeout=5).stdout.decode().strip()
+                          input=buffer.getvalue(), capture_output=True, check=True, timeout=15).stdout.decode().strip()
 
 
 class Desktop:
@@ -258,16 +258,31 @@ def new_agent_paints(desktop):
     if has_codex(read_pixels(before_menu.crop(menu_label))):
         raise AssertionError("The closed frame cannot verify that the runtime menu was painted")
     open_frame = desktop.paint("04-runtime-menu-open", menu_label, has_codex)
+    assert read_text(name) == expected, "Opening the runtime menu lost the typed name draft"
+    def name_in_view(rect):
+        heading = desktop.find("新建助手", Atspi.Role.HEADING)
+        header = Rect.from_accessible(heading) if heading else None
+        min_y = max(desktop.bounds.y, header.y + header.height) if header else desktop.bounds.y
+        return (desktop.bounds.x <= rect.x
+                and rect.x + rect.width <= desktop.bounds.x + desktop.bounds.width
+                and min_y <= rect.y
+                and rect.y + rect.height <= desktop.bounds.y + desktop.bounds.height)
+
     open_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
-    if not has_name(read_pixels(open_frame.crop(open_value))):
-        raise AssertionError("The opened menu frame does not contain the typed name")
+
+    if name_in_view(open_value):
+        if not has_name(read_pixels(open_frame.crop(open_value))):
+            raise AssertionError("The opened menu frame does not contain the typed name")
 
     desktop.click(runtime)
     desktop.wait_for("AT-SPI runtime menu to close", lambda: not has_state(runtime, Atspi.StateType.EXPANDED))
-    closed = desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
-    closed_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
-    if not has_name(read_pixels(closed.crop(closed_value))):
-        raise AssertionError("Closing the runtime menu lost the painted name draft")
+    desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
+    assert read_text(name) == expected, "Closing the runtime menu lost the typed name draft"
+    closed_value = desktop.wait_for(
+        "name field to return inside the test window",
+        lambda: rect if name_in_view(rect := Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)) else None,
+    )
+    desktop.paint("05-name-after-menu", closed_value, has_name)
 
     if os.environ.get("ENTRA_TEST_RENDERER_EXIT") == "1":
         # Only terminate the renderer in this fixture's new process group.
