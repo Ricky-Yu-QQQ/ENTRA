@@ -349,11 +349,12 @@ export class EntraDatabase {
   deleteProvider = (id: string): boolean => this.providers.deleteById(id);
 
   upsertAgent = (value: Agent): Agent => {
-    const workspaceRuntime = value.workspaceRuntime ?? this.getAgent(value.id)?.workspaceRuntime ??
-      (value.modelName?.trim() ? { providerId: value.providerId, modelName: value.modelName,
-        reasoningEffort: value.reasoningEffort ?? null } : null);
-    const memoryRuntime = value.memoryRuntime === undefined ? this.getAgent(value.id)?.memoryRuntime ?? null : value.memoryRuntime;
-    return this.agents.upsert({ ...value, workspaceRuntime, memoryRuntime });
+    const { cloudIdentity: _cloudIdentity, connectorCapabilities: _connectorCapabilities, ...row } = value;
+    const workspaceRuntime = row.workspaceRuntime ?? this.getAgent(row.id)?.workspaceRuntime ??
+      (row.modelName?.trim() ? { providerId: row.providerId, modelName: row.modelName,
+        reasoningEffort: row.reasoningEffort ?? null } : null);
+    const memoryRuntime = row.memoryRuntime === undefined ? this.getAgent(row.id)?.memoryRuntime ?? null : row.memoryRuntime;
+    return this.agents.upsert({ ...row, workspaceRuntime, memoryRuntime });
   };
   getAgent = (id: string): Agent | undefined => this.agents.get(id);
   listAgents = (providerId?: string): Agent[] => this.agents.list(

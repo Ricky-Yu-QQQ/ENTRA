@@ -1682,7 +1682,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const agent = agents.createAgent(input);
       if (input.memoryRuntime !== undefined) database!.sqlite.prepare("INSERT INTO memory_runtime_settings(agent) VALUES(?)").run(agent.id);
       if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
-      if (!greetingLanguage) return { agent };
+      if (!greetingLanguage) return { agent: decorateAgent(agent, false) };
       const conversation = conversations.createConversation(agent.id, agent.name);
       const message = database!.upsertMessage({
         id: randomUUID(), conversationId: conversation.id, role: "assistant", createdAt: conversation.createdAt,
@@ -1690,7 +1690,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       });
       append({ id: randomUUID(), conversationId: conversation.id, type: "message_added", payload: { message },
         createdAt: message.createdAt });
-      return { agent, conversation, thread: database!.getThread(conversation.id) };
+      return { agent: decorateAgent(agent, false), conversation, thread: database!.getThread(conversation.id) };
     }
 
     routes.post("/api/agents", async (request, reply) => {
@@ -1714,7 +1714,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (receipt.fingerprint !== fingerprint) throw new ServiceError(409, "This creation request belongs to a different draft");
         const conversation = receipt.conversation_id && database!.getConversation(receipt.conversation_id);
         if (!conversation) throw new ServiceError(410, "The Bot's main chat was removed");
-        return { agent: agents.getAgent(conversation.agentId), conversation, thread: database!.getThread(conversation.id) };
+        return { agent: decorateAgent(agents.getAgent(conversation.agentId), false), conversation, thread: database!.getThread(conversation.id) };
       }
       const existing = replay();
       if (existing) return existing;
@@ -1734,7 +1734,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
     routes.patch("/api/agents/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
-      return { agent: agents.updateAgentProfile(id, parseBody(updateAgentProfileBody, request.body)) };
+      return { agent: decorateAgent(agents.updateAgentProfile(id, parseBody(updateAgentProfileBody, request.body)), false) };
     });
 
     routes.get("/api/agents/:id/instructions", (request, reply) => {
@@ -1796,7 +1796,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         idleJobs?.resetMemoryBaseline(id);
         for (const [thread,controller] of summaries) if (database!.getConversation(thread)?.agentId === id) controller.abort();
         append({id:randomUUID(),type:"workspace_updated",payload:{},createdAt:agent.updatedAt});
-        return {agent};
+        return { agent: decorateAgent(agent, false) };
       });
     });
 
@@ -1807,7 +1807,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return journal.commit((append) => {
         const agent = agents.setWorkspaceRuntime(id, runtime);
         append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.updatedAt });
-        return { agent };
+        return { agent: decorateAgent(agent, false) };
       });
     });
 
@@ -1815,8 +1815,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id } = parseBody(idParams, request.params);
       const input = parseBody(createAgentBody.pick({ providerId: true, modelName: true, reasoningEffort: true }).strict(), request.body);
       await validateRuntimeModel(agents, input);
-      return { agent: execution!.switchAgentProvider(id, input.providerId,
-        input.modelName === undefined ? undefined : input) };
+      return { agent: decorateAgent(execution!.switchAgentProvider(id, input.providerId,
+        input.modelName === undefined ? undefined : input), false) };
     });
 
     routes.get("/api/tasks", (request) => {
