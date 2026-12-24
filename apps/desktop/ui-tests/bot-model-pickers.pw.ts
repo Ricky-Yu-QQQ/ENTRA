@@ -179,7 +179,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
     ["runtime_unavailable", "运行时未就绪"],
     ["isolation_unavailable", "隔离能力不可用"],
     ["no_models", "无可选模型"],
-    [undefined, "无可选模型"],
+    [undefined, process.platform === "darwin" ? "无可选模型" : "当前平台不支持"],
   ] as const) {
     memoryReason = reason;
     await page.reload();

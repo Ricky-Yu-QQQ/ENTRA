@@ -92,12 +92,13 @@ dialog.agent-create-modal {
 .agent-create-form {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 0 1 auto;
+  overflow: hidden;
   min-height: 0;
   min-width: 0;
 }
 .agent-create-body {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   display: grid;
@@ -518,8 +519,8 @@ dialog.agent-create-modal {
 }
 .runner-picker-dialog:has(.runtime-picker-panel) { width: min(368px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 8px; }
 .runner-picker-dialog[open]:has(.runtime-picker-panel) { display: flex; flex-direction: column; overflow: hidden; }
-.runner-picker-dialog .runtime-picker { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.runner-picker-dialog .runtime-picker-panel { flex: 1; min-height: 0; grid-template-rows: auto minmax(72px, 192px) auto; }
+.runner-picker-dialog .runtime-picker { display: flex; flex-direction: column; flex: 0 1 auto; overflow: hidden; min-height: 0; }
+.runner-picker-dialog .runtime-picker-panel { flex: 0 1 auto; min-height: 0; grid-template-rows: auto minmax(72px, 192px) auto; }
 .runner-picker-dialog .runtime-picker-panel:has(.memory-runtime-notice) { grid-template-rows: auto auto minmax(72px, 192px) auto; }
 .runner-picker-dialog::backdrop { background: transparent; }
 .runner-picker-dialog .error { flex: none; margin: 8px 12px; }
