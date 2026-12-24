@@ -16,7 +16,7 @@ import {
 } from "../src/index.js";
 import * as schema from "../src/schema.js";
 
-const dropChannelCopies = "DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;";
+const dropChannelCopies = "DROP TABLE IF EXISTS channel_review_wakes; DROP TABLE IF EXISTS channel_rounds; DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;";
 const now = "2026-12-01T10:00:00.000Z";
 const later = "2026-12-01T10:05:00.000Z";
 
@@ -196,6 +196,74 @@ describe("EntraDatabase", () => {
     expect(db.countOpenChannelTurns("room")).toBe(1);
     expect(db.sqlite.prepare("SELECT * FROM channel_wakes").all()).toEqual([]);
     expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  it("adds channel discussion settings and review wake tables while preserving existing channels", () => {
+    const { agent } = seedRun(db);
+    db.saveChannel({
+      id: "legacy-room",
+      spaceId: db.createConversationSpace(),
+      title: "Legacy",
+      instructions: "Keep instructions",
+      leadAgentId: agent.id,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.sqlite.exec(`
+      ALTER TABLE channels DROP COLUMN discussion_limit;
+      ALTER TABLE channels DROP COLUMN discussion_mode;
+      ALTER TABLE channel_deliveries DROP COLUMN review_revision;
+      ALTER TABLE channel_deliveries DROP COLUMN review_task_id;
+      ALTER TABLE channel_deliveries DROP COLUMN review_notice_id;
+      DROP TABLE channel_rounds;
+      DROP TABLE channel_review_wakes;
+    `);
+    db.close();
+    db = new EntraDatabase(filename);
+    const restored = db.getChannel("legacy-room")!;
+    expect(restored).toMatchObject({
+      title: "Legacy",
+      instructions: "Keep instructions",
+      discussionMode: null,
+      discussionLimit: null,
+    });
+    const configured = db.saveChannel({
+      ...restored,
+      discussionMode: "continuous",
+      discussionLimit: 25,
+    });
+    expect(configured).toMatchObject({ discussionMode: "continuous", discussionLimit: 25 });
+    const renamed = db.saveChannel({
+      id: configured.id,
+      spaceId: configured.spaceId,
+      title: "Renamed",
+      instructions: configured.instructions,
+      leadAgentId: configured.leadAgentId,
+      archivedAt: null,
+      createdAt: configured.createdAt,
+      updatedAt: later,
+    });
+    expect(renamed).toMatchObject({ title: "Renamed", discussionMode: "continuous", discussionLimit: 25 });
+    const tables = db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((row) => row.name);
+    expect(tables).toEqual(expect.arrayContaining(["channel_review_wakes", "channel_rounds"]));
+    expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    const unifiedDir = mkdtempSync(join(tmpdir(), "entra-storage-unified-"));
+    const unifiedPath = join(unifiedDir, "entra.sqlite");
+    const unified = new EntraDatabase(unifiedPath, { files: new LocalFileStore(unifiedDir) });
+    try {
+      const channelCols = unified.sqlite.prepare("SELECT name FROM pragma_table_info('channels')").all().map((r) => r.name);
+      const deliveryCols = unified.sqlite.prepare("SELECT name FROM pragma_table_info('channel_deliveries')").all().map((r) => r.name);
+      expect(channelCols).toEqual(expect.arrayContaining(["discussion_mode", "discussion_limit"]));
+      expect(deliveryCols).toEqual(expect.arrayContaining(["review_notice_id", "review_task_id", "review_revision"]));
+      const unifiedTables = unified.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((r) => r.name);
+      expect(unifiedTables).toEqual(expect.arrayContaining(["channel_review_wakes", "channel_rounds"]));
+      expect(unified.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      unified.close();
+      rmSync(unifiedDir, { recursive: true, force: true });
+    }
   });
 
   it("moves legacy tool steps onto each reply without changing message references", () => {

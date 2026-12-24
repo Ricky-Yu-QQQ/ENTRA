@@ -1,6 +1,6 @@
-import { For, Match, Show, Switch, createMemo, createSignal, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { Agent, Channel } from "@entra/contracts";
+import { defaultChannelDiscussionLimit, maxChannelDiscussionLimit, type Agent, type Channel, type ChannelDiscussionMode } from "@entra/contracts";
 import navigation from "@entra/contracts/workbench.json" with { type: "json" };
 import { api } from "./api";
 import { ChannelAvatar } from "./channel-editor";
@@ -11,9 +11,10 @@ import type { Workspace } from "./workspace";
 import { find } from "./workbench";
 
 export const channelDetailsId = "channel-details";
-type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "filterOpen" | "memberIds">> & { archived?: boolean };
+type ChannelPatch = Partial<Pick<Channel, "title" | "instructions" | "filterOpen" | "memberIds" | "discussionMode" | "discussionLimit">> & { archived?: boolean };
 
 export function ChannelDetails(p: {
+  focusLimit?: number;
   expected?: number;
   usage?: {seq:number; readers?:number; started:number; replies:number; tokens:number|null; partial:boolean}[];
   channel: Channel;
@@ -29,12 +30,21 @@ export function ChannelDetails(p: {
   const [title, setTitle] = createSignal<string>();
   const [instructions, setInstructions] = createSignal<string>();
   const [filter, setFilter] = createSignal<boolean>();
+  const [discussionMode, setDiscussionMode] = createSignal<ChannelDiscussionMode>();
+  const [discussionLimit, setDiscussionLimit] = createSignal<string>();
+  const [optionsOpen, setOptionsOpen] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  let head!: HTMLDivElement, addButton: HTMLButtonElement | undefined, filterInput: HTMLInputElement | undefined;
+  let head!: HTMLDivElement, addButton: HTMLButtonElement | undefined, filterInput: HTMLInputElement | undefined, modeSelect: HTMLSelectElement | undefined;
   onMount(() => head.querySelector("button")?.focus({ preventScroll: true }));
+  createEffect(() => {
+    if (!p.focusLimit) return;
+    setTab("info");
+    setOptionsOpen(true);
+    queueMicrotask(() => modeSelect?.focus({ preventScroll: true }));
+  });
 
   const agents = createMemo(() => new Map(p.agents.map((agent) => [agent.id, agent])));
   const threads = createMemo(() => new Map(p.memberThreads.map(({ agentId, threadId }) => [agentId, threadId])));
@@ -42,7 +52,20 @@ export function ChannelDetails(p: {
   const matches = createMemo(() => nonMembers().filter((agent) => find(query(), agent.name)));
   const shownTitle = () => title() ?? p.channel.title;
   const shownInstructions = () => instructions() ?? p.channel.instructions;
-  const dirty = () => shownTitle().trim() !== p.channel.title || shownInstructions().trim() !== p.channel.instructions || filter() !== undefined && filter() !== !!p.channel.filterOpen;
+  const currentMode = (): ChannelDiscussionMode => p.channel.discussionMode ?? "limited";
+  const currentLimit = () => p.channel.discussionLimit ?? defaultChannelDiscussionLimit;
+  const shownMode = () => discussionMode() ?? currentMode();
+  const shownLimit = () => discussionLimit() ?? String(currentLimit());
+  const parsedLimit = () => {
+    const value = Number(shownLimit());
+    return Number.isInteger(value) && value >= 1 && value <= maxChannelDiscussionLimit ? value : undefined;
+  };
+  const dirty = () =>
+    shownTitle().trim() !== p.channel.title ||
+    shownInstructions().trim() !== p.channel.instructions ||
+    (filter() !== undefined && filter() !== !!p.channel.filterOpen) ||
+    shownMode() !== currentMode() ||
+    (shownMode() === "limited" && shownLimit() !== String(currentLimit()));
 
   async function save(changes: ChannelPatch) {
     if (busy()) return false;
@@ -67,10 +90,18 @@ export function ChannelDetails(p: {
     if (shownTitle().trim() !== p.channel.title) changes.title = shownTitle().trim();
     if (shownInstructions().trim() !== p.channel.instructions) changes.instructions = shownInstructions().trim();
     if (filter() !== undefined) changes.filterOpen = filter();
+    if (shownMode() === "limited" && parsedLimit() === undefined) {
+      setError(t(`自由讨论上限需为 1–${maxChannelDiscussionLimit} 的整数`, `Discussion limit must be an integer from 1 to ${maxChannelDiscussionLimit}.`));
+      return;
+    }
+    if (shownMode() !== currentMode()) changes.discussionMode = shownMode();
+    if (shownMode() === "limited" && parsedLimit() !== currentLimit()) changes.discussionLimit = parsedLimit();
     if (await save(changes)) {
       setTitle(undefined);
       setInstructions(undefined);
       setFilter(undefined);
+      setDiscussionMode(undefined);
+      setDiscussionLimit(undefined);
     }
   }
 
@@ -123,13 +154,30 @@ export function ChannelDetails(p: {
             <label class="field">{t("群聊名称", "Channel name")}
               <input value={shownTitle()} maxLength={160} required disabled={busy()} onInput={(event) => setTitle(event.currentTarget.value)} />
             </label>
-            <details><summary>{t("群聊选项","Channel options")}</summary>
-            <label class="field">{t("群聊说明", "Channel instructions")}
-              <textarea value={shownInstructions()} maxLength={4000} rows={3} disabled={busy()}
-                onInput={(event) => setInstructions(event.currentTarget.value)} />
-            </label>
-            <label><input type="checkbox" checked={filter() ?? p.channel.filterOpen} onChange={e => setFilter(e.currentTarget.checked)} />
-              {t("跳过纯致谢和确认，按开头称呼匹配公开职责","Skip simple thanks and acknowledgements and match explicit role greetings")}</label></details>
+            <details open={optionsOpen()} onToggle={(event) => setOptionsOpen(event.currentTarget.open)}>
+              <summary>{t("群聊选项","Channel options")}</summary>
+              <label class="field">{t("群聊说明", "Channel instructions")}
+                <textarea value={shownInstructions()} maxLength={4000} rows={3} disabled={busy()}
+                  onInput={(event) => setInstructions(event.currentTarget.value)} />
+              </label>
+              <label><input type="checkbox" checked={filter() ?? p.channel.filterOpen} onChange={e => setFilter(e.currentTarget.checked)} />
+                {t("跳过纯致谢和确认，按开头称呼匹配公开职责","Skip simple thanks and acknowledgements and match explicit role greetings")}</label>
+              <label class="field">{t("自由讨论模式", "Free discussion mode")}
+                <select ref={modeSelect} value={shownMode()} disabled={busy()}
+                  onChange={(event) => setDiscussionMode(event.currentTarget.value as ChannelDiscussionMode)}>
+                  <option value="limited">{t("按上限暂停", "Pause at limit")}</option>
+                  <option value="continuous">{t("持续协作", "Continuous collaboration")}</option>
+                </select>
+              </label>
+              <Show when={shownMode() === "limited"} fallback={
+                <p class="muted">{t("Bot 可跨过 10 条继续协作，仍保留防循环保护与手动停止。", "Bots can collaborate past 10 replies while keeping loop protection and manual stop.")}</p>
+              }>
+                <label class="field">{t("自由讨论上限", "Free discussion limit")}
+                  <input type="number" min={1} max={maxChannelDiscussionLimit} step={1} value={shownLimit()} disabled={busy()}
+                    onInput={(event) => setDiscussionLimit(event.currentTarget.value)} />
+                </label>
+              </Show>
+            </details>
             <details>
               <summary>{t("近期消息用量", "Recent message usage")}</summary>
               <Show when={p.expected !== undefined}>

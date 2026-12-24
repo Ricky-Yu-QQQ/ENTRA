@@ -76,10 +76,13 @@ export function acceptLocalReport(
         JOIN channel_members cm ON cm.channel_id=c.channel_id AND cm.agent_id=c.author_agent_id
         JOIN channel_deliveries d ON d.channel_id=c.channel_id AND d.public_message_id=c.id
         JOIN workspace_inbox w ON w.wake_id=d.task_id
+          AND (d.review_notice_id IS NULL OR w.message_id=d.review_notice_id)
       ) m ON m.id=? AND m.conversation_id=b.origin_conversation_id
       JOIN runs r ON r.id=m.run_id JOIN turns t ON t.id=r.turn_id AND t.agent_id=b.owner_agent_id
       JOIN workspace_inbox inbox ON inbox.message_id=n.notice_id AND 'turn:'||inbox.wake_id=r.turn_id
+      LEFT JOIN channel_deliveries cd ON 'turn:'||cd.task_id=r.turn_id
       WHERE n.notice_id=? AND m.run_id=? AND m.reply_to_message_id=? AND m.content=?
+        AND (cd.review_notice_id IS NULL OR (cd.review_notice_id=n.notice_id AND cd.review_task_id=b.id AND cd.review_revision=b.revision))
         AND NOT EXISTS (SELECT 1 FROM task_turns l JOIN turns a ON a.id=l.turn_id
         WHERE l.task_id=b.id AND l.role IN ('execute','supplement') AND a.state NOT IN ('CANCELLED','FAILED','COMPLETED'))`);
     const delivery = "local:" + message.id;

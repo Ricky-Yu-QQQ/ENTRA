@@ -158,6 +158,10 @@ export class ChannelCopies {
   async local(address: string, suffix: string, input?: Send, body?: unknown) {
     const copy = this.open(address);
     if (suffix === "/stop") return this.rooms.cancel(copy.id);
+    if (suffix === "/continue") {
+      const input = z.object({ root: z.string().uuid().optional() }).parse(body ?? {});
+      return this.rooms.continueDiscussion(copy.id, input.root);
+    }
     if (suffix === "/retry") {
       const retry = z.object({ agentId: z.string(), prompt: z.string().uuid() }).parse(body);
       return this.rooms.retryMember(copy.id, retry.prompt, retry.agentId);

@@ -107,7 +107,7 @@ export function createRunToolServer(
     if (thread.kind === "channel" && !room) throw new ServiceError(404, "Channel unavailable.");
     const channelId = room ? String(room.channel_id) : null;
     const delivery = current && channelId ? database.getChannelDelivery(run.taskId) : undefined;
-    const ceiling = delivery ? database.getChannelMessage(delivery.promptMessageId)?.seq ?? 0 : Number.MAX_SAFE_INTEGER;
+    const ceiling = delivery && !delivery.reviewNoticeId ? database.getChannelMessage(delivery.promptMessageId)?.seq ?? 0 : Number.MAX_SAFE_INTEGER;
     // Private seq and channel seq belong to different timelines. A reset must not expose older public history.
     const boundary = channelId && floor ? database.sqlite.prepare(
       "SELECT created_at FROM messages WHERE conversation_id=? AND seq<=? ORDER BY seq DESC LIMIT 1").get(threadId, floor) : undefined;
@@ -603,7 +603,7 @@ export function createRunToolServer(
   // Only the local user's own post may request a durable note. A peer relay,
   // another Bot or a tool action must not be able to plant persistent memory.
   const delivery = context.channelTools && context.historyThreads && database.getChannelDelivery(run.taskId);
-  const userPost = delivery && delivery.depth === 0 &&
+  const userPost = delivery && delivery.depth === 0 && !delivery.reviewNoticeId &&
     database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
   if (!writable || (context.fromAssistant && !userPost)) remember.disable();
   if (!writable || context.fromAssistant) forgetMemory.disable();

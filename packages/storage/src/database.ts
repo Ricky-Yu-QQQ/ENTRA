@@ -186,6 +186,50 @@ export class EntraDatabase {
       if (this.unified) ensureExecutionRules(this.sqlite);
       if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='memory_runtime'").get())
         this.sqlite.exec("ALTER TABLE agents ADD COLUMN memory_runtime TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channels') WHERE name='discussion_mode'").get())
+        this.sqlite.exec("ALTER TABLE channels ADD COLUMN discussion_mode TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channels') WHERE name='discussion_limit'").get())
+        this.sqlite.exec("ALTER TABLE channels ADD COLUMN discussion_limit INTEGER");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_notice_id'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_notice_id TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_task_id'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_task_id TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_revision'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_revision INTEGER");
+      this.sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS channel_review_wakes (
+          ticket INTEGER PRIMARY KEY,
+          thread TEXT NOT NULL REFERENCES channel_progress(thread) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          root TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+          prompt TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+          notice_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+          work_task_id TEXT NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 0,
+          result_message_id TEXT,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          active TEXT UNIQUE,
+          state TEXT NOT NULL DEFAULT 'queued'
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS channel_review_wakes_task_rev
+          ON channel_review_wakes(work_task_id, revision) WHERE revision > 0;
+        CREATE INDEX IF NOT EXISTS channel_review_wakes_thread_state
+          ON channel_review_wakes(thread, state);
+        CREATE TABLE IF NOT EXISTS channel_rounds (
+          root TEXT PRIMARY KEY REFERENCES channel_messages(id) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          bonus_limit INTEGER NOT NULL DEFAULT 0,
+          paused_reason TEXT,
+          paused_count INTEGER,
+          paused_limit INTEGER,
+          paused_at TEXT,
+          stopped_at TEXT,
+          loop_reset_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS channel_rounds_channel_idx
+          ON channel_rounds(channel_id, updated_at);
+      `);
       if (version === 41 && this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='peer_in'").get()) {
         this.transaction(() => {
           const legacy = ["peer_tasks","peer_in","peer_out","work_origins","internal_receipts","execution_events","result_attachments"];
@@ -872,7 +916,10 @@ export class EntraDatabase {
 
   saveChannel(value: Omit<Channel, "memberIds"> & { memberIds?: readonly string[] }): Channel {
     const { memberIds: _ignored, ...row } = value;
-    const channel = this.channels.upsert(row);
+    const existing = this.channels.get(value.id);
+    const discussionMode = value.discussionMode === undefined ? (existing?.discussionMode ?? null) : value.discussionMode;
+    const discussionLimit = value.discussionLimit === undefined ? (existing?.discussionLimit ?? null) : value.discussionLimit;
+    const channel = this.channels.upsert({ ...row, discussionMode, discussionLimit });
     return { ...channel, memberIds: this.channelMemberThreads(channel.id).map(({ agentId }) => agentId) };
   }
 

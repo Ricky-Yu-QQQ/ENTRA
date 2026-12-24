@@ -1171,6 +1171,28 @@ details[open].timeline-tasks > .timeline-link {
   font-size: 12px;
   color: var(--text-secondary);
 }
+.channel-discussion-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.channel-discussion-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 .channel-room > .channel-progress { align-self: center; }
 .channel-compose .send { border: 0; }
 .channel-empty {

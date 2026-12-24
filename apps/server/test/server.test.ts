@@ -1467,6 +1467,7 @@ describe("Entra server", () => {
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
           DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;
+          DROP TABLE IF EXISTS channel_review_wakes; DROP TABLE IF EXISTS channel_rounds;
           DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts;
           ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 12;

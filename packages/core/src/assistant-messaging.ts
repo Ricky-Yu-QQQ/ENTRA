@@ -775,7 +775,7 @@ export class AssistantMessaging {
         const page = status ? entries.filter((task) => task.status === status).slice(offset, offset + limit + 1) : entries;
         return { tasks: page.slice(0, limit), nextOffset: page.length > limit ? offset + limit : null };
       },
-      ...(canManageWorkspaces && { taskResult: (taskId: string) => {
+      ...((canManageWorkspaces || channelRequest) && { taskResult: (taskId: string) => {
         const task = requested(taskId);
         const { run: latest, content, messageId, errorMessage, artifacts } = this.taskOutcome(tasks.taskActionTarget(taskId));
         return { taskId, status: task.status, threadId: task.conversationId, messageId, runId: latest?.id,
@@ -1225,14 +1225,27 @@ export class AssistantMessaging {
         AND m.seq>? AND t.state IN ('FAILED','CANCELLED','COMPLETED') AND json_extract(x.result,'$.peerTask') IS NULL)`)
         .run(run.taskId,run.agentId,conversation.id,historyAfterSeq);
     }
-    const channel=this.database.unified && this.database.getChannelDelivery(run.taskId);
-    if(channel) this.database.sqlite.prepare(`UPDATE workspace_inbox SET wake_id=? WHERE message_id IN (
-        SELECT m.id FROM messages m JOIN assistant_messages a ON a.id=json_extract(m.assistant_interaction,'$.requestId')
-        JOIN task_runs r ON r.id=a.sender_run_id JOIN channel_deliveries d ON d.task_id=r.task_id
-        WHERE m.conversation_id=? AND m.seq>? AND d.prompt_message_id=? AND d.channel_id=? AND r.agent_id=?
-        AND NOT EXISTS(SELECT 1 FROM review_notices n JOIN review_inbox i USING(task_id,revision) WHERE n.notice_id=m.id AND i.handled=1)
-        AND (wake_id=message_id OR EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||wake_id AND t.state IN ('COMPLETED','FAILED','CANCELLED'))))`)
-      .run(run.taskId,conversation.id,historyAfterSeq,channel.promptMessageId,channel.channelId,run.agentId);
+    const channel = this.database.getChannelDelivery(run.taskId);
+    if (channel?.reviewNoticeId) {
+      if (this.database.unified) {
+        this.database.sqlite.prepare(`UPDATE workspace_inbox SET wake_id=? WHERE message_id=? AND message_id IN (
+          SELECT n.notice_id FROM review_notices n
+          JOIN review_inbox i ON i.task_id=n.task_id AND i.revision=n.revision AND i.handled=0
+          JOIN business_tasks b ON b.id=n.task_id AND b.revision=n.revision AND b.status='FOR_REVIEW'
+          JOIN messages m ON m.id=n.notice_id
+          WHERE n.notice_id=? AND n.task_id=? AND n.revision=?
+            AND b.owner_agent_id=? AND m.conversation_id=? AND m.seq>?
+            AND (workspace_inbox.wake_id=workspace_inbox.message_id
+              OR EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||workspace_inbox.wake_id AND t.state IN ('COMPLETED','FAILED','CANCELLED')))
+        )`).run(run.taskId, channel.reviewNoticeId, channel.reviewNoticeId, channel.reviewTaskId, channel.reviewRevision,
+          run.agentId, conversation.id, historyAfterSeq);
+      } else {
+        this.database.sqlite.prepare(`UPDATE workspace_inbox SET wake_id=? WHERE message_id=? AND EXISTS (
+          SELECT 1 FROM messages m WHERE m.id=workspace_inbox.message_id AND m.conversation_id=? AND m.seq>?
+        ) AND (wake_id=message_id OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=wake_id AND t.status IN ('COMPLETED','FAILED','CANCELLED')))`)
+          .run(run.taskId, channel.reviewNoticeId, conversation.id, historyAfterSeq);
+      }
+    }
     const workspaceNotice = this.workspaceNoticeForTask(run.taskId);
     if (workspaceNotice?.conversationId === conversation.id) {
       const interaction = workspaceNotice.assistantInteraction!;
@@ -1723,6 +1736,7 @@ export class AssistantMessaging {
       // A user request can overtake a scheduled summary. Leave that receipt for its own run.
       const items = replies.filter(reply => !reply.replyMessageId || reply.replyMessageId === run.taskId ||
         (!this.database.sqlite.prepare("SELECT 1 FROM workspace_inbox WHERE message_id=?").get(reply.replyMessageId) &&
+          !this.database.sqlite.prepare("SELECT 1 FROM channel_review_wakes WHERE notice_id=?").get(reply.replyMessageId) &&
           this.database.getTask(reply.replyMessageId)?.status !== "QUEUED")).map((reply) => {
         this.database.updateAssistantMessage(reply.id, { replyDeliveredRunId: run.id });
         const item = this.inboxItem(reply, "reply");

@@ -259,6 +259,24 @@ export const ConversationThreadSchema = z.object({
 });
 export type ConversationThread = z.infer<typeof ConversationThreadSchema>;
 
+export const defaultChannelDiscussionLimit = 10;
+export const maxChannelDiscussionLimit = 200;
+export const ChannelDiscussionModeSchema = z.enum(["limited", "continuous"]);
+export type ChannelDiscussionMode = z.infer<typeof ChannelDiscussionModeSchema>;
+export const ChannelDiscussionPauseReasonSchema = z.enum(["limit_reached", "loop_detected", "stopped"]);
+export type ChannelDiscussionPauseReason = z.infer<typeof ChannelDiscussionPauseReasonSchema>;
+export const ChannelDiscussionStateSchema = z.object({
+  mode: ChannelDiscussionModeSchema,
+  limit: z.number().int().min(1).max(maxChannelDiscussionLimit),
+  effectiveLimit: z.number().int().min(1).nullable(),
+  rootMessageId: z.string().nullable(),
+  used: z.number().int().nonnegative(),
+  pausedReason: ChannelDiscussionPauseReasonSchema.nullable(),
+  canContinue: z.boolean(),
+  canStop: z.boolean(),
+});
+export type ChannelDiscussionState = z.infer<typeof ChannelDiscussionStateSchema>;
+
 export const ChannelSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -270,6 +288,8 @@ export const ChannelSchema = z.object({
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  discussionMode: ChannelDiscussionModeSchema.nullish(),
+  discussionLimit: z.number().int().min(1).max(maxChannelDiscussionLimit).nullish(),
 });
 export type Channel = z.infer<typeof ChannelSchema>;
 
