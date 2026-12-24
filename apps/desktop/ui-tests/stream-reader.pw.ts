@@ -197,7 +197,9 @@ test("keeps the expanded tool reader anchored during two live Markdown streams",
     if (i % 12 === 0) tool(22 + i / 12);
   }
   await expect(root).toContainText("token69");
-  await expect(feed.locator(".trace-step")).toHaveCount(27);
+  await expect(feed.locator(".run-process")).toHaveCount(2);
+  await expect(feed.locator(".run-process").first().locator(".trace-step")).toHaveCount(22);
+  await expect(feed.locator(".run-process").last().locator(".process-group")).toContainText("Inspect 27");
   const stats = await page.evaluate(() =>
     (
       window as unknown as { stopSampling: () => Record<string, number> }
@@ -228,4 +230,6 @@ test("keeps the expanded tool reader anchored during two live Markdown streams",
   append("\n\n" + "Follow again\n".repeat(12));
   await expect(root).toContainText("Follow again");
   await expect.poll(gap).toBeLessThan(2);
+  await feed.locator(".run-process").last().locator(".process-group").click();
+  await expect(feed.locator(".trace-step")).toHaveCount(27);
 });

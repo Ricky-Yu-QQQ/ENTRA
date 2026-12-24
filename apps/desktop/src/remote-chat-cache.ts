@@ -144,6 +144,7 @@ export function createRemoteChatCache(scope: string) {
         const latest = history.messages.findLast(({ role, assistantInteraction, content, artifacts }) =>
           !assistantInteraction && (role === "user" || role === "assistant") && (content.trim() || artifacts.length));
         return latest ? [[conversation.id, {
+          seq: latest.seq,
           content: Array.from(latest.content.trimStart()).slice(0, 240).join(""),
           attachmentCount: latest.artifacts.length,
         }]] : [];

@@ -4,7 +4,7 @@ import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictErro
   type SkillEngine } from "@entra/cognition";
 import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
 import { ServiceError, type SendAssistantMessage } from "@entra/core";
-import { threadHistoryRoles, type EntraDatabase } from "@entra/storage";
+import type { EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -107,7 +107,7 @@ export function createRunToolServer(
     if (thread.kind === "channel" && !room) throw new ServiceError(404, "Channel unavailable.");
     const channelId = room ? String(room.channel_id) : null;
     const delivery = current && channelId ? database.getChannelDelivery(run.taskId) : undefined;
-    const ceiling = delivery ? database.getChannelMessage(delivery.promptMessageId)?.seq ?? 0 : Number.MAX_SAFE_INTEGER;
+    const ceiling = delivery && !delivery.reviewNoticeId ? database.getChannelMessage(delivery.promptMessageId)?.seq ?? 0 : Number.MAX_SAFE_INTEGER;
     // Private seq and channel seq belong to different timelines. A reset must not expose older public history.
     const boundary = channelId && floor ? database.sqlite.prepare(
       "SELECT created_at FROM messages WHERE conversation_id=? AND seq<=? ORDER BY seq DESC LIMIT 1").get(threadId, floor) : undefined;
@@ -141,7 +141,8 @@ export function createRunToolServer(
       for (const ref of summary.evidence ?? []) {
         const message = database.getMessage(ref.messageId);
         if (!message || message.conversationId!==run.conversationId || message.seq<=historyAfterSeq ||
-            message.role==="system" || (ref.artifactId && !message.artifacts.some(item=>item.id===ref.artifactId)))
+            message.role==="system" || database.isHiddenBackgroundWaitPrompt(message.id) ||
+            (ref.artifactId && !message.artifacts.some(item=>item.id===ref.artifactId)))
           throw new ServiceError(403,"Evidence unavailable");
       }
       database.sqlite.prepare("INSERT OR IGNORE INTO staged_results VALUES (?,?,?,?,?)").run(run.id,taskId,revision,requestId,data);
@@ -151,12 +152,13 @@ export function createRunToolServer(
     })));
   }
   if (!worker) registerPlanningTools(mcp, context, database, reply);
+  const historyFilter = database.threadHistoryFilter("messages");
   if (connectors) registerConnectorTools(mcp, context, connectors, reply,
     run.worktreePath ?? database.getConversation(run.conversationId)?.workspacePath, (messageId, artifactId) => {
       const message = database.getMessage(messageId);
       return !!message && message.conversationId === run.conversationId && message.seq > historyAfterSeq &&
         message.artifacts.some(item => item.id === artifactId) &&
-        !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId);
+        !!database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${historyFilter}`).get(messageId);
     }, receiptGate.check, database);
 
   mcp.registerTool("history_search", {
@@ -177,7 +179,7 @@ export function createRunToolServer(
       ), hits AS (
         SELECT id, role, seq, created_at, content || coalesce((SELECT char(10)||group_concat(json_extract(value,'$.name'),char(10)) FROM json_each(messages.artifacts)),'') AS content, tid, kind, title, NULL AS authorAgentId
         FROM sources JOIN messages ON conversation_id=tid
-        WHERE cid IS NULL AND seq>lo AND run_id IS NOT ? AND ${threadHistoryRoles}
+        WHERE cid IS NULL AND seq>lo AND run_id IS NOT ? AND ${historyFilter}
         UNION ALL
         SELECT id, CASE WHEN author_agent_id IS NULL THEN 'user' ELSE 'assistant' END, seq, created_at,
           content, tid, kind, title, author_agent_id
@@ -229,14 +231,14 @@ export function createRunToolServer(
     }
     const message = database.getMessage(messageId);
     if (!message || message.conversationId !== conversationId || message.seq <= floor ||
-        !database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${threadHistoryRoles}`).get(messageId)) {
+        !database.sqlite.prepare(`SELECT 1 FROM messages WHERE id = ? AND ${historyFilter}`).get(messageId)) {
       throw new ServiceError(404, "Message not found in the available conversation history.");
     }
     const nearby = (direction: "before" | "after", count: number) => database.sqlite.prepare(`
       SELECT id, role, seq, created_at AS createdAt, substr(content, 1, 320) AS excerpt
       FROM messages
       WHERE conversation_id = ? AND seq > ? AND seq ${direction === "before" ? "<" : ">"} ?
-        AND ${threadHistoryRoles}
+        AND ${historyFilter}
       ORDER BY seq ${direction === "before" ? "DESC" : "ASC"} LIMIT ?
     `).all(conversationId, floor, message.seq, count) as MessageExcerpt[];
     const { id, role, seq, createdAt, content } = message;
@@ -364,8 +366,7 @@ export function createRunToolServer(
       description:"Look up a pending Bot delivery by deliveryId. For a local explicit reply pass the original requestId as deliveryId. Check reply separately from delivery. Never repeat work while awaiting a reply.",
       inputSchema:z.object({deliveryId:z.string().uuid()}).strict(),annotations:readOnly,
     }, ({ deliveryId }) => reply(() => {
-      const scope = { owner: run.agentId, thread: run.conversationId };
-      if (collaboration.receipts.has(deliveryId)) return collaboration.receipts.get(scope, deliveryId);
+      if (collaboration.receipts.has(deliveryId)) return collaboration.getDelivery(run, deliveryId, historyAfterSeq);
       const request = database.getAssistantMessage(deliveryId);
       const source = request && database.getTaskRun(request.senderRunId);
       if (!request || request.route !== "message" || source?.agentId !== run.agentId ||
@@ -441,7 +442,15 @@ export function createRunToolServer(
       if(input.replyTo) {
         if(!collaboration || input.target.type!=="agent" || !input.priority)
           throw new ServiceError(400,"A reply requires an agent target, priority and text");
-        return collaboration.reply(run,input.replyTo,input.message,input.target.id,input.artifactIds,historyAfterSeq);
+        return collaboration.reply(
+          run,
+          input.replyTo,
+          input.message,
+          input.target.id,
+          input.artifactIds,
+          historyAfterSeq,
+          () => context.authorize(true),
+        );
       }
       if(input.target.type==="channel") {
         if(input.artifactIds?.length) throw new ServiceError(400,"Cross-channel attachments are not authorized");
@@ -594,7 +603,7 @@ export function createRunToolServer(
   // Only the local user's own post may request a durable note. A peer relay,
   // another Bot or a tool action must not be able to plant persistent memory.
   const delivery = context.channelTools && context.historyThreads && database.getChannelDelivery(run.taskId);
-  const userPost = delivery && delivery.depth === 0 &&
+  const userPost = delivery && delivery.depth === 0 && !delivery.reviewNoticeId &&
     database.getChannelMessage(delivery.promptMessageId)?.authorAgentId === null;
   if (!writable || (context.fromAssistant && !userPost)) remember.disable();
   if (!writable || context.fromAssistant) forgetMemory.disable();

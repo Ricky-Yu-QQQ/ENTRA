@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { ApprovalInteractionSchema } from "./approval.js";
+import { AgentCloudIdentitySchema } from "./cloud-identity.js";
+import { ConnectorKindSchema } from "./connectors.js";
 
 export const ProviderKindSchema = z.enum([
   "grok-acp",
@@ -151,6 +153,8 @@ export const AgentSchema = z.object({
   memoryScopes: z.array(MemoryScopeSchema),
   skillScopes: z.array(SkillScopeSchema),
   toolPermissions: z.array(z.string()),
+  cloudIdentity: AgentCloudIdentitySchema.nullish(),
+  connectorCapabilities: z.array(ConnectorKindSchema).optional(),
   workspacePath: z.string(),
   status: z.enum(["active", "idle", "paused"]),
   createdAt: z.string(),
@@ -190,6 +194,8 @@ export const TraceMetricsSchema = z.object({
 });
 export type TraceMetrics = z.infer<typeof TraceMetricsSchema>;
 
+export const restrictedUsageId = "restricted";
+
 export const DailyTokenUsageSchema = z.object({
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
   conversationId: z.string(),
@@ -200,6 +206,10 @@ export const DailyTokenUsageSchema = z.object({
   outputTokens: TraceMetricsSchema.shape.outputTokens,
   cachedInputTokens: TraceMetricsSchema.shape.cachedInputTokens,
   cacheHitUnavailable: TraceMetricsSchema.shape.cacheHitUnavailable,
+  restricted: z.boolean().optional(),
+  conversationTitle: z.string().optional(),
+  conversationKind: z.enum(["main", "side", "task", "channel"]).optional(),
+  agentName: z.string().optional(),
 });
 export type DailyTokenUsage = z.infer<typeof DailyTokenUsageSchema>;
 
@@ -249,6 +259,24 @@ export const ConversationThreadSchema = z.object({
 });
 export type ConversationThread = z.infer<typeof ConversationThreadSchema>;
 
+export const defaultChannelDiscussionLimit = 10;
+export const maxChannelDiscussionLimit = 200;
+export const ChannelDiscussionModeSchema = z.enum(["limited", "continuous"]);
+export type ChannelDiscussionMode = z.infer<typeof ChannelDiscussionModeSchema>;
+export const ChannelDiscussionPauseReasonSchema = z.enum(["limit_reached", "loop_detected", "stopped"]);
+export type ChannelDiscussionPauseReason = z.infer<typeof ChannelDiscussionPauseReasonSchema>;
+export const ChannelDiscussionStateSchema = z.object({
+  mode: ChannelDiscussionModeSchema,
+  limit: z.number().int().min(1).max(maxChannelDiscussionLimit),
+  effectiveLimit: z.number().int().min(1).nullable(),
+  rootMessageId: z.string().nullable(),
+  used: z.number().int().nonnegative(),
+  pausedReason: ChannelDiscussionPauseReasonSchema.nullable(),
+  canContinue: z.boolean(),
+  canStop: z.boolean(),
+});
+export type ChannelDiscussionState = z.infer<typeof ChannelDiscussionStateSchema>;
+
 export const ChannelSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -260,6 +288,8 @@ export const ChannelSchema = z.object({
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  discussionMode: ChannelDiscussionModeSchema.nullish(),
+  discussionLimit: z.number().int().min(1).max(maxChannelDiscussionLimit).nullish(),
 });
 export type Channel = z.infer<typeof ChannelSchema>;
 

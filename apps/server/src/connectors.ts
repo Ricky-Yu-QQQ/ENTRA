@@ -3,7 +3,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import {
   ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode,
   writableRepository, GitHubDeliverySchema, type GitHubDelivery, GitHubRuleSchema, GitHubRepositorySchema, type GitHubRule, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorRuntimeSchema,
-  type ConnectorAccount, type ConnectorGrant, type ConnectorKind, type ConnectorLogin, type ConnectorSettings,
+  type ConnectorAccount, type ConnectorBotInfo, type ConnectorGrant, type ConnectorKind, type ConnectorLogin, type ConnectorSettings,
 } from "@entra/contracts";
 import { RunArtifacts, ServiceError } from "@entra/core";
 import type { LocalFileStore } from "@entra/storage";
@@ -61,10 +61,20 @@ export class ConnectorService {
   }
 
   private streams?: GitHubStreams;
+  private hostContext?: { selfHost(): { id: string; name: string }; localBots(): ConnectorBotInfo[] };
   peers?: ConnectorReplica<State>;
 
-  attachWorkspace(hosts: WorkspaceHosts, bots: () => { id: string; name: string }[],
-    dispatch: (id: string, agentId: string, title: string, description: string) => boolean, changed: () => void) {
+  setHostContext(context: { selfHost(): { id: string; name: string }; localBots(): ConnectorBotInfo[] }) {
+    this.hostContext = context;
+  }
+
+  grantedAgentIds(): string[] {
+    return [...new Set(this.state.grants.map((grant) => grant.agentId))];
+  }
+
+  attachWorkspace(hosts: WorkspaceHosts, bots: () => ConnectorBotInfo[],
+    dispatch: (id: string, agentId: string, title: string, description: string) => boolean, changed: () => void,
+    verifyBot?: (hostId: string, bot: ConnectorBotInfo) => ConnectorBotInfo) {
     const drainTickets = () => {
       for (const ticket of this.state.replica?.tickets ?? []) {
         const target = parseWorkspaceItemId(ticket.agentId);
@@ -88,7 +98,7 @@ export class ConnectorService {
         for (const kind of changed) this.cancelPending(kind);
         if (changed.includes("github")) this.restartStreams?.();
       }
-    }, bots, kind => this.oauth.sharedApplication(kind), () => !!this.webhookSecret, drainTickets, changed);
+    }, bots, kind => this.oauth.sharedApplication(kind), () => !!this.webhookSecret, drainTickets, changed, verifyBot);
     hosts.connectorPeer = this.peers;
   }
 
@@ -134,6 +144,7 @@ export class ConnectorService {
     const { grants, nativeDisabled } = this.state;
     return {
       ...this.peers?.settings(),
+      ...(this.hostContext ? { selfHost: this.hostContext.selfHost(), localBots: this.hostContext.localBots() } : {}),
       workspaceApplications: ConnectorKindSchema.options.filter(kind => !!this.state.applications[kind]),
       accounts: this.state.accounts.map((account) => ConnectorAccountSchema.parse(account)),
       github: {
@@ -209,8 +220,12 @@ export class ConnectorService {
     }
   }
 
-  setGrant(grant: ConnectorGrant): void {
+  setGrant(grant: ConnectorGrant, capabilities?: readonly ConnectorKind[]): void {
     const account = this.account(grant.connectionId);
+    if (capabilities !== undefined && !capabilities.includes(account.kind)) {
+      const label = account.kind === "gmail" ? "Gmail" : account.kind === "github" ? "GitHub" : "Outlook";
+      throw new ServiceError(400, "This Bot does not have " + label + " tool capability.");
+    }
     if (grant.autoApproveWrites && (grant.access !== "write" || account.kind === "outlook")) {
       throw new ServiceError(400, "Automatic writes require a writable GitHub or Gmail grant.");
     }
@@ -244,6 +259,13 @@ export class ConnectorService {
 
   removeGrant(connectionId: string, agentId: string): void {
     this.save({ ...this.state, grants: this.withoutGrant(connectionId, agentId) });
+  }
+
+  revokeAgentGrants(agentId: string): boolean {
+    const grants = this.state.grants.filter((entry) => entry.agentId !== agentId);
+    if (grants.length === this.state.grants.length) return false;
+    this.save({ ...this.state, grants });
+    return true;
   }
 
   private withoutGrant(connectionId: string, agentId: string) {

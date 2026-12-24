@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { ManagedRunnerIdSchema, parseWorkspaceItemId, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
+import { ManagedRunnerIdSchema, parseWorkspaceItemId, resolveBotIdentity, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
   Archive,
   ArrowLeft,
@@ -35,10 +35,12 @@ import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, UpdateNotice, textField, type ActionForm } from "./ui";
+import { clearUsageSnapshots } from "./usage-store";
 import { createWorkspace, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
+import { cloudReasonLabel } from "./cloud-identity";
 import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
 type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
@@ -107,7 +109,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const [search, setSearch] = createSignal(false);
   const [chatInitialized, setChatInitialized] = createSignal(false);
   const [runnerTarget, setRunnerTarget] = createSignal<{
-    agentId: string; conversationId?: string; trigger: HTMLButtonElement; source: "chat" | "details" | "workspace";
+    agentId: string; conversationId?: string; draftKey?: string; trigger: HTMLButtonElement; source: "chat" | "details" | "workspace";
   }>();
   const [runnerLogin, setRunnerLogin] = createSignal<ProviderProfile>();
   const [creatingAgent, setCreatingAgent] = createSignal(read(p.scope + ".creatingAgent") === "1");
@@ -174,20 +176,29 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     const thread = w.threadFor(w.id());
     return thread && (thread.kind === "side" || thread.kind === "task") ? w.chat() : undefined;
   };
-  const chatRuntime = () => runtimeConversation()?.runtimeOverride ?? w.agent();
+  const draftRuntimeOverride = () => {
+    const draft = w.sideDraft();
+    if (!draft) return undefined;
+    return draft.runtime !== undefined ? draft.runtime : (w.agent()?.workspaceRuntime ?? null);
+  };
+  const chatRuntime = () => (w.sideDraft() ? draftRuntimeOverride() : runtimeConversation()?.runtimeOverride) ?? w.agent();
   const chatProvider = () => currentProviders().find(({ id }) => id === chatRuntime()?.providerId);
+  const inheritingBotDefault = () => w.sideDraft()
+    ? !draftRuntimeOverride()
+    : Boolean(runtimeConversation() && !runtimeConversation()?.runtimeOverride);
   const runtimeHint = () => {
     const runtime = chatRuntime();
     const provider = chatProvider();
     const model = provider && w.runtimeCatalog.entries[provider.id]?.models?.find(({ id }) => id === runtime?.modelName);
     return [
-      runtimeConversation() && !runtimeConversation()?.runtimeOverride
+      inheritingBotDefault()
         ? t("切换运行时 · 继承 Bot 默认", "Switch runtime · Inherits Bot default") : t("切换运行时", "Switch runtime"),
       provider && runnerName(provider), model?.name !== runtime?.modelName && model?.name, runtime?.modelName,
       runtime?.reasoningEffort && reasoningLabel(runtime.reasoningEffort),
     ].filter(Boolean).join(" · ");
   };
   const chatRuntimeBusy = () => {
+    if (w.sideDraft()) return w.sending();
     const conversation = runtimeConversation();
     return conversation ? w.runtimeSaving(conversation.id) || w.isRunning(conversation) : defaultRuntimeBusy();
   };
@@ -423,9 +434,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   function openRunner(trigger: HTMLButtonElement, source: "chat" | "details" | "workspace") {
     const agent = w.agent();
+    if (!agent || agent.providerId === "external-dot-mcp") return;
+    const draft = source === "chat" ? w.sideDraft() : undefined;
+    if (draft) {
+      if (w.sending()) return;
+      setRunnerTarget({ agentId: agent.id, draftKey: draft.key, trigger, source });
+      return;
+    }
     const conversation = source === "chat" ? runtimeConversation() : undefined;
-    if (!agent || agent.providerId === "external-dot-mcp" ||
-        (source !== "workspace" && (conversation ? w.isRunning(conversation) : defaultRuntimeBusy()))) return;
+    if (source !== "workspace" && (conversation ? w.isRunning(conversation) : defaultRuntimeBusy())) return;
     setRunnerTarget({ agentId: agent.id, conversationId: conversation?.id, trigger, source });
   }
   function connectRunner(runner: ProviderProfile) {
@@ -558,7 +575,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           {(close, mode) => <ConversationTabs agent={agent()} compact={mode() === "hover"} summary={chatDescription()}
           mainId={w.mainChatFor(agent().id)?.id ?? (!w.threadFor(w.id()) ? w.id() : undefined)}
           chats={[...w.chatsFor(agent().id).filter(({ id }) => !w.threadFor(id)?.archivedAt), ...w.archivedChats()]}
-          selected={w.id()} pinned={pinned()} activity={chatActivity}
+          selected={w.id()} pinned={pinned()} usage={w.usage} activity={chatActivity}
           open={(id) => { close(true); openChat(id); }} archiveAction={archiveAction}
           archivedAt={(id) => w.threadFor(id)?.archivedAt ?? undefined} originLabel={workspaceOriginLabel}
           preview={(id) => w.previewFor(id)?.content}
@@ -709,7 +726,29 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                     const agent = () => sidebarAgents().get(agentId);
                     const chosen = () => chatActive() && w.agent()?.id === agentId;
                     const cloud = () => agent()?.providerId === "external-dot-mcp";
-                    const host = () => cloud() ? undefined : w.hostFor(agentId);
+                    const host = () => w.hostFor(agentId);
+                    const dotIdentity = () => {
+                      const item = agent();
+                      return item && cloud() ? resolveBotIdentity({
+                        id: item.id, name: item.name, providerId: item.providerId,
+                        hostId: host()?.id, hostName: host()?.name, cloudIdentity: item.cloudIdentity,
+                      }) : undefined;
+                    };
+                    const verifiedCloudHosts = () => {
+                      const item = agent();
+                      return dotIdentity()?.kind === "cloud_verified" ? item?.cloudIdentity?.hosts ?? [] : [];
+                    };
+                    const cloudBadgeHint = () => {
+                      const identity = dotIdentity();
+                      if (identity?.kind === "cloud_verified") {
+                        const hosts = verifiedCloudHosts().map((h) => h.hostName).join("、");
+                        return [t("已核验云端主体", "Verified cloud identity"), identity.accountLabel, hosts].filter(Boolean).join(" · ");
+                      }
+                      if (identity?.kind === "cloud_unverified") {
+                        return [t("待核验", "Pending verification"), cloudReasonLabel(identity.reason)].join(" · ");
+                      }
+                      return "";
+                    };
                     const hostLabel = () => {
                       const device = host();
                       return device ? `${device.name} · ${hostStatusLabel(device, w.directory()?.hostId)}` : "";
@@ -741,8 +780,19 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                         <span class="sidebar-agent-content">
                           <span class="sidebar-agent-summary">
                             <span class="sidebar-agent-name">{agent()?.name}</span>
-                            <Show when={cloud()}><span class="sidebar-agent-host">{t("云端", "Cloud")}</span></Show>
-                            <Show when={host()}>{(device) => (
+                            <Show when={dotIdentity()?.kind === "cloud_verified"}>
+                              <span class="sidebar-agent-host" data-hint={cloudBadgeHint()}>
+                                {verifiedCloudHosts().length > 1
+                                  ? t(`云端 · ${verifiedCloudHosts().length} 台主机`, `Cloud · ${verifiedCloudHosts().length} hosts`)
+                                  : t("云端", "Cloud")}
+                              </span>
+                            </Show>
+                            <Show when={dotIdentity()?.kind === "cloud_unverified"}>
+                              <span class="sidebar-agent-host host-unverified" data-hint={cloudBadgeHint()}>
+                                {host() ? host()!.name + " · " : ""}{t("待核验", "Unverified")}
+                              </span>
+                            </Show>
+                            <Show when={!cloud() && host()}>{(device) => (
                               <span class="sidebar-agent-host" classList={{ "host-unreachable": !device().online }} data-hint={hostLabel()}>
                                 {device().name}{!device().online ? " · " + hostConnectionLabel(device()) : ""}
                               </span>
@@ -876,7 +926,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               <AgentDetails w={w} agent={agent()} provider={provider()}
                 running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
                 close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
-                switchRunner={(trigger, workspace) => openRunner(trigger, workspace ? "workspace" : "details")} runnerOpen={runnerTarget()?.source === "details"} />
+                switchRunner={(trigger, workspace) => openRunner(trigger, workspace ? "workspace" : "details")} runnerOpen={runnerTarget()?.source === "details"} workspaceRunnerOpen={runnerTarget()?.source === "workspace"} />
             )}
           </Show>
         </div>
@@ -901,21 +951,30 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         {(target) => {
           const agent = () => w.agents().find(({ id }) => id === target.agentId);
           const conversation = () => w.chats().find(({ id }) => id === target.conversationId);
+          const draft = () => target.draftKey && w.sideDraft()?.key === target.draftKey ? w.sideDraft() : undefined;
+          const draftOverride = () => {
+            const current = draft();
+            return current ? (current.runtime !== undefined ? current.runtime : agent()?.workspaceRuntime ?? null) : undefined;
+          };
           const hostId = parseWorkspaceItemId(target.agentId)?.hostId;
-          return <Show when={agent()}>
+          return <Show when={agent() && (!target.draftKey || draft())}>
             <RunnerPicker
-              value={(target.source === "workspace" ? agent()?.workspaceRuntime : conversation()?.runtimeOverride) ?? agent()!}
+              value={(target.source === "workspace" ? agent()?.workspaceRuntime : target.draftKey ? draftOverride() : conversation()?.runtimeOverride) ?? agent()!}
               runners={w.providers()}
               catalog={w.runtimeCatalog}
               hostId={hostId}
               w={w}
               source={target.source === "workspace" ? "details" : target.source}
               trigger={target.trigger}
-              conversation={target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}
+              conversation={target.draftKey ? { overridden: !!draftOverride() } : target.conversationId ? { overridden: !!conversation()?.runtimeOverride } : undefined}
               close={() => setRunnerTarget((current) => current === target ? undefined : current)}
               use={async (choice) => {
                 if (target.source === "workspace" && choice) {
                   await w.updateAgentRuntime(target.agentId, choice, "workspace-runtime");
+                  return;
+                }
+                if (target.draftKey) {
+                  w.setSideDraftRuntime(target.draftKey, choice);
                   return;
                 }
                 const pending = w.saveRuntime(target.agentId, target.conversationId, choice);
@@ -1037,6 +1096,7 @@ export default function App() {
     }
   }
   const unauthorized = () => {
+    if (scope()) clearUsageSnapshots(scope());
     dismissLaunch?.();
     setScope("");
     setToken("");

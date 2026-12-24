@@ -408,3 +408,277 @@ test("respects disabled runtime connectors on older hosts without offering an un
   await legacy.click();
   await expect(legacy).not.toBeChecked();
 });
+
+test("groups verified cloud Dot in sidebar and agent details while keeping unverified legacy Dot separate", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
+  const { agent: localDot, conversation } = await (await request.post("/api/agents", { data: {
+    name: "OpenAI Dot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
+  } })).json();
+  const hostA = "1".repeat(64);
+  const hostB = "2".repeat(64);
+  const hostC = "3".repeat(64);
+  const remoteUnverifiedId = "dot-legacy-unverified";
+  const remoteUnverifiedAgent = {
+    ...localDot,
+    id: remoteUnverifiedId,
+    name: "OpenAI Dot",
+    providerId: "external-dot-mcp",
+    cloudIdentity: { source: "dot_legacy", status: "unverified", reason: "legacy_binding" },
+    connectorCapabilities: [],
+  };
+  const verifiedDot = {
+    ...localDot,
+    providerId: "external-dot-mcp",
+    cloudIdentity: {
+      principalId: "dot:v1:verified123",
+      source: "dot_worker_mesh",
+      status: "verified",
+      issuer: "https://entra-dot-0123456789abcdef.example.workers.dev",
+      accountLabel: "entra-dot-0123456789abcdef.example.workers.dev",
+      authEpoch: "a".repeat(24),
+      hosts: [
+        { hostId: hostA, hostName: "MacBook", agentId: localDot.id, online: true },
+        { hostId: hostB, hostName: "Ubuntu", agentId: hostB + "~" + localDot.id, online: true },
+        { hostId: "4".repeat(64), hostName: "Fedora", agentId: "4".repeat(64) + "~" + localDot.id, online: false },
+      ],
+    },
+    connectorCapabilities: [],
+  };
+  await page.route("**/api/agents", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.agents = json.agents.map((item: { id: string }) => item.id === localDot.id ? verifiedDot : item);
+    await route.fulfill({ response, json });
+  });
+  await page.route("**/api/workspace**", route => route.fulfill({ json: {
+    hostId: hostA,
+    workspaceId: hostA,
+    mesh: true,
+    shared: true,
+    selection: null,
+    hosts: [
+      { id: hostA, name: "MacBook", platform: "macos", online: true, agents: [verifiedDot] },
+      { id: hostB, name: "Ubuntu", platform: "linux", online: true, agents: [] },
+      { id: hostC, name: "Debian", platform: "linux", online: true, agents: [remoteUnverifiedAgent] },
+    ],
+  } }));
+  await page.route("**/api/workspace/hosts/" + hostC + "/**", route => route.fulfill({ json: {
+    conversations: [], threads: [], previews: {}, replySeqs: {}, waitingConversationIds: [],
+  } }));
+  await page.goto("/#chat/" + conversation.id);
+  const verifiedRow = page.locator(".sidebar .sidebar-agent").filter({ hasText: "云端 · 3 台主机" });
+  const unverifiedRow = page.locator(".sidebar .sidebar-agent").filter({ hasText: "Debian · 待核验" });
+  await expect(verifiedRow).toHaveCount(1);
+  await expect(unverifiedRow).toHaveCount(1);
+  await page.getByRole("button", { name: /^查看助手资料：/u }).click();
+  const panel = page.getByRole("complementary", { name: "助手资料" });
+  await expect(panel).toContainText("已核验");
+  await expect(panel).toContainText("entra-dot-0123456789abcdef.example.workers.dev");
+  await expect(panel).toContainText("MacBook · 此电脑");
+  await expect(panel).toContainText("Ubuntu · 在线");
+  await expect(panel).toContainText("Fedora · 离线");
+  await page.screenshot({ path: info.outputPath("dot-directory-identity.png"), animations: "disabled" });
+  await unverifiedRow.click();
+  await expect(panel).toContainText("待核验");
+  await expect(panel).toContainText("旧绑定");
+});
+
+test("filters Gmail candidates by capability, groups verified cloud grants, and supports per-host revoke", { tag: "@fresh-daemon" }, async ({ page }, info) => {
+  const hostA = "a".repeat(64);
+  const hostB = "b".repeat(64);
+  const hostC = "c".repeat(64);
+  const dotId = "11111111-1111-4111-8111-111111111111";
+  const mailBotId = "22222222-2222-4222-8222-222222222222";
+  const legacyDotId = hostC + "~" + dotId;
+  const remoteDotId = hostB + "~" + dotId;
+  const account = {
+    id: "33333333-3333-4333-8333-333333333333",
+    kind: "gmail" as const,
+    label: "ops@example.test",
+    canWrite: true,
+    needsSignIn: false,
+  };
+  let grants = [
+    { connectionId: account.id, agentId: dotId, access: "read", repositories: [] },
+    { connectionId: account.id, agentId: remoteDotId, access: "write", repositories: [] },
+    { connectionId: account.id, agentId: legacyDotId, access: "read", repositories: [] },
+  ];
+  const verifiedIdentity = {
+    principalId: "dot:v1:verified123",
+    source: "dot_worker_mesh",
+    status: "verified",
+    issuer: "https://entra-dot-0123456789abcdef.example.workers.dev",
+    accountLabel: "entra-dot-0123456789abcdef.example.workers.dev",
+    authEpoch: "a".repeat(24),
+  };
+  await page.route("**/api/connectors", route => route.fulfill({ json: {
+    accounts: [account],
+    grants,
+    nativeDisabled: [],
+    nativeAsk: [],
+    signInAvailable: { github: false, gmail: false, outlook: false },
+    selfHost: { id: hostA, name: "MacBook" },
+    localBots: [
+      { id: mailBotId, name: "邮件助手", providerId: "codex-app-server", connectorCapabilities: ["github", "gmail"] },
+      { id: dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: verifiedIdentity, connectorCapabilities: [] },
+    ],
+    connectorHosts: [
+      {
+        id: hostB,
+        name: "Ubuntu",
+        accounts: [account.id],
+        blocked: [],
+        bots: [{ id: remoteDotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: verifiedIdentity, connectorCapabilities: [] }],
+      },
+      {
+        id: hostC,
+        name: "Debian",
+        accounts: [account.id],
+        blocked: [],
+        bots: [{ id: legacyDotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_legacy", status: "unverified", reason: "legacy_binding" }, connectorCapabilities: [] }],
+      },
+    ],
+  } }));
+  await page.route("**/api/connectors/grants/revoke", async route => {
+    const body = route.request().postDataJSON();
+    grants = grants.filter(g => !(g.connectionId === body.connectionId && g.agentId === body.agentId));
+    await route.fulfill({ json: {} });
+  });
+  await page.route("**/api/connectors/grants/" + account.id + "/*", async route => {
+    const id = decodeURIComponent(route.request().url().split("/").at(-1)!);
+    grants = grants.filter(g => !(g.connectionId === account.id && g.agentId === id));
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/#connectors/gmail");
+  const panel = page.getByRole("region", { name: "Gmail", exact: true });
+  const group = panel.locator(".connector-grant-group");
+  await expect(group).toHaveCount(1);
+  await expect(group).toContainText("已核验云端主体");
+  await expect(group).toContainText("ops@example.test");
+  await expect(group).toContainText("2 台主机");
+  await expect(group).toContainText("MacBook（此电脑）");
+  await expect(group).toContainText("Ubuntu");
+  await expect(group).toContainText("无 Gmail 工具能力 · 仅可查看和撤销");
+  await expect(group.getByRole("button", { name: "编辑权限" })).toHaveCount(0);
+  await expect(panel).toContainText("Debian");
+  await expect(panel).toContainText("待核验");
+  await expect(panel).toContainText("旧绑定");
+  await page.screenshot({ path: info.outputPath("gmail-dot-grouped-grants.png"), animations: "disabled" });
+
+  // Dot without Gmail capability must be excluded from new grant candidates.
+  await panel.getByRole("button", { name: "授权 Bot", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "授权 Bot", exact: true });
+  await dialog.getByRole("combobox", { name: "Bot", exact: true }).click();
+  const listbox = page.getByRole("listbox", { name: "Bot", exact: true });
+  await expect(listbox.getByRole("option", { name: "邮件助手", exact: true })).toBeVisible();
+  await expect(listbox.getByRole("option", { name: /OpenAI Dot/u })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  // Revoke Ubuntu only; MacBook and Debian stay intact.
+  const ubuntuRow = group.locator(".connector-grant").filter({ hasText: "Ubuntu" });
+  await ubuntuRow.getByRole("button", { name: "撤销", exact: true }).click();
+  await page.getByRole("dialog", { name: "撤销 Bot 权限", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
+  await expect(group).toContainText("1 台主机");
+  await expect(group).toContainText("MacBook（此电脑）");
+  await expect(panel).toContainText("Debian");
+
+  // Revoke unverified Debian grant independently; MacBook stays intact.
+  const debianRow = panel.locator(".connector-account > .connector-grant").filter({ hasText: "Debian" });
+  await debianRow.getByRole("button", { name: "撤销", exact: true }).click();
+  await page.getByRole("dialog", { name: "撤销 Bot 权限", exact: true }).getByRole("button", { name: "确认", exact: true }).click();
+  await expect(debianRow).toHaveCount(0);
+  await expect(group).toContainText("MacBook（此电脑）");
+});
+
+test("renders distinct unverified Dot reasons and groups capability-enabled Dot candidates by host scope", { tag: "@fresh-daemon" }, async ({ page }) => {
+  const hostB = "b".repeat(64);
+  const hostD = "d".repeat(64);
+  const hostE = "e".repeat(64);
+  const hostF = "f".repeat(64);
+  const host0 = "0".repeat(64);
+  const dotId = "11111111-1111-4111-8111-111111111111";
+  const unverifiedCandidateId = "55555555-5555-4555-8555-555555555555";
+  const remoteDotId = hostB + "~" + dotId;
+  const account = {
+    id: "44444444-4444-4444-8444-444444444444",
+    kind: "gmail" as const,
+    label: "ops@example.test",
+    canWrite: true,
+    needsSignIn: false,
+  };
+  const verifiedIdentity = {
+    principalId: "dot:v1:verified123",
+    source: "dot_worker_mesh",
+    status: "verified",
+    issuer: "https://entra-dot-0123456789abcdef.example.workers.dev",
+    accountLabel: "entra-dot-0123456789abcdef.example.workers.dev",
+    authEpoch: "a".repeat(24),
+  };
+  const savedGrants: Record<string, unknown>[] = [];
+  await page.route("**/api/connectors", route => route.fulfill({ json: {
+    accounts: [account],
+    grants: [
+      { connectionId: account.id, agentId: hostD + "~" + dotId, access: "read", repositories: [] },
+      { connectionId: account.id, agentId: hostE + "~" + dotId, access: "read", repositories: [] },
+      { connectionId: account.id, agentId: hostF + "~" + dotId, access: "read", repositories: [] },
+      { connectionId: account.id, agentId: host0 + "~" + dotId, access: "read", repositories: [] },
+    ],
+    nativeDisabled: [],
+    nativeAsk: [],
+    signInAvailable: { github: false, gmail: false, outlook: false },
+    selfHost: undefined,
+    localBots: [
+      { id: dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: verifiedIdentity, connectorCapabilities: ["gmail"] },
+    ],
+    connectorHosts: [
+      {
+        id: hostB, name: "Ubuntu", accounts: [account.id], blocked: [],
+        bots: [{ id: remoteDotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: verifiedIdentity, connectorCapabilities: ["gmail"] }],
+      },
+      {
+        id: hostD, name: "Host-1", accounts: [account.id], blocked: [],
+        bots: [
+          { id: hostD + "~" + dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_worker_mesh", status: "unverified", reason: "unverified_source" }, connectorCapabilities: [] },
+          { id: hostD + "~" + unverifiedCandidateId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_legacy", status: "unverified", reason: "legacy_binding" }, connectorCapabilities: ["gmail"] },
+        ],
+      },
+      {
+        id: hostE, name: "Host-2", accounts: [account.id], blocked: [],
+        bots: [{ id: hostE + "~" + dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_worker_mesh", status: "unverified", reason: "verification_failed" }, connectorCapabilities: [] }],
+      },
+      {
+        id: hostF, name: "Host-3", accounts: [account.id], blocked: [],
+        bots: [{ id: hostF + "~" + dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_worker_mesh", status: "unverified", reason: "session_mismatch" }, connectorCapabilities: [] }],
+      },
+      {
+        id: host0, name: "", accounts: [account.id], blocked: [],
+        bots: [{ id: host0 + "~" + dotId, name: "OpenAI Dot", providerId: "external-dot-mcp", cloudIdentity: { source: "dot_worker_mesh", status: "unverified" }, connectorCapabilities: [] }],
+      },
+    ],
+  } }));
+  await page.route("**/api/connectors/grants", async route => {
+    const body = route.request().postDataJSON();
+    savedGrants.push(body);
+    await route.fulfill({ json: {} });
+  });
+
+  await page.goto("/#connectors/gmail");
+  const panel = page.getByRole("region", { name: "Gmail", exact: true });
+  await expect(panel).toContainText("来源未核验");
+  await expect(panel).toContainText("核验失败");
+  await expect(panel).toContainText("会话不一致");
+  await expect(panel).toContainText("缺少可信标识");
+  await expect(panel).toContainText("远端主机");
+
+  await panel.getByRole("button", { name: "授权 Bot", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "授权 Bot", exact: true });
+  await dialog.getByRole("combobox", { name: "Bot", exact: true }).click();
+  const listbox = page.getByRole("listbox", { name: "Bot", exact: true });
+  await expect(listbox.locator(".select-group-label")).toContainText("已核验云端主体");
+  await expect(listbox.getByRole("option", { name: "OpenAI Dot · 此电脑", exact: true })).toBeVisible();
+  await expect(listbox.getByRole("option", { name: "OpenAI Dot · Host-1 · 待核验", exact: true })).toBeVisible();
+  await listbox.getByRole("option", { name: "OpenAI Dot · Ubuntu", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => savedGrants[0]).toMatchObject({ connectionId: account.id, agentId: remoteDotId });
+});

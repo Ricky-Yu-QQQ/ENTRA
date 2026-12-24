@@ -1,5 +1,5 @@
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
-import type { Agent, Conversation, DailyTokenUsage, Message, Outcome, Task } from "@entra/contracts";
+import { restrictedUsageId, type Agent, type Conversation, type DailyTokenUsage, type Message, type Outcome, type Task } from "@entra/contracts";
 import { expect, test } from "./fixtures.js";
 
 async function post<T>(request: APIRequestContext, resource: string, data: object): Promise<T> {
@@ -300,6 +300,114 @@ test("recovers a failed report and groups historical messages without a runtime 
   await expect(usage.getByRole("row", { name: /Codex/u })).toContainText("320");
   await expect(historical).toHaveCount(0);
   await page.unrouteAll({ behavior: "wait" });
+});
+
+test("attributes visible and archived workspaces with owner Bot and redacts restricted usage without losing totals", async ({ page, request }) => {
+  const { agent, conversation: main } = await seedChat(request, "归档归属助手", "主聊归属");
+  const { conversation: visibleSide } = await post<{ conversation: Conversation }>(request, `conversations/${main.id}/side-threads`, { title: "可见核对工作区" });
+  await sendMeteredReply(request, visibleSide);
+  const { conversation: internalSide } = await post<{ conversation: Conversation }>(request, `conversations/${main.id}/side-threads`, { title: "内部自动工作区" });
+  await page.goto(`/#chat/${main.id}`);
+
+  const day = new Date().toISOString().slice(0, 10);
+  const until = new Date(Date.parse(day + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
+  const from = new Date(Date.parse(until + "T00:00:00Z") - 365 * 86400000).toISOString().slice(0, 10);
+  const secretId = "hidden-private-workspace-9981";
+  const secretBotId = "hidden-bot-9981";
+  const usageRows: DailyTokenUsage[] = [
+    {
+      day, conversationId: visibleSide.id, agentId: agent.id, providerId: "codex-app-server",
+      conversationTitle: "可见核对工作区", conversationKind: "side", agentName: agent.name,
+      replies: 1, inputTokens: 1000, cachedInputTokens: 500, outputTokens: 200,
+    },
+    {
+      day, conversationId: restrictedUsageId, agentId: restrictedUsageId, providerId: "codex-app-server",
+      restricted: true, replies: 2, inputTokens: 11_021_535, cachedInputTokens: 10_881_848, outputTokens: 32_723,
+    },
+    {
+      // Older daemon omitting restricted/conversationTitle for a conversation missing from /api/conversations.
+      day, conversationId: secretId, agentId: secretBotId, providerId: "codex-app-server",
+      replies: 1, inputTokens: 500, cachedInputTokens: 400, outputTokens: 100,
+    },
+    {
+      // Authorized non-linkable conversation (e.g. internal automation thread).
+      day, conversationId: internalSide.id, agentId: "unlisted-authorized-agent", providerId: "codex-app-server",
+      conversationTitle: "内部自动工作区", conversationKind: "task", agentName: "内部执行助手",
+      replies: 1, inputTokens: 400, cachedInputTokens: 200, outputTokens: 50,
+    },
+    {
+      // Authorized non-linkable main thread uses agentName as title without duplicate owner.
+      day, conversationId: "authorized-main-not-listed", agentId: "unlisted-main-agent", providerId: "codex-app-server",
+      conversationKind: "main", conversationTitle: "旧主聊标题", agentName: "已归档主助手",
+      replies: 1, inputTokens: 300, cachedInputTokens: 150, outputTokens: 50,
+    },
+  ];
+  await page.route("**/api/usage?*", (route) => route.fulfill({ json: { from, until, usage: usageRows } }));
+  await page.route((url) => url.pathname === "/api/conversations" && url.search.includes("threads=1"), async (route) => {
+    const response = await route.fetch();
+    const index = await response.json() as { conversations: Conversation[]; threads?: { id: string }[] };
+    await route.fulfill({
+      response,
+      json: {
+        ...index,
+        conversations: index.conversations.filter((c) => c.id !== internalSide.id),
+        threads: index.threads?.filter((t) => t.id !== internalSide.id),
+      },
+    });
+  });
+
+  const assertView = async () => {
+    const usage = await openUsage(page);
+    // Exact aggregate across all rows: input 11,023,735; cached 10,883,098; output 33,123; total 11,056,858; hit 98.7%.
+    await expect(usage.locator(".usage-totals strong")).toHaveText(["11.02m", "10.88m", "33.12k", "11.06m", "98.7%"]);
+
+    const table = usage.locator(".usage-table");
+    const visibleRow = table.locator("tbody tr").filter({ hasText: "可见核对工作区" });
+    await expect(visibleRow.getByRole("link", { name: "可见核对工作区", exact: true })).toHaveAttribute("href", `#chat/${visibleSide.id}`);
+    await expect(visibleRow.locator(".usage-row-owner")).toHaveText(agent.name);
+
+    const restrictedRow = table.locator("tbody tr").filter({ hasText: "受限工作区" });
+    await expect(restrictedRow).toHaveCount(1);
+    await expect(restrictedRow.getByRole("link")).toHaveCount(0);
+    await expect(restrictedRow.locator(".avatar")).toHaveCount(0);
+    await expect(restrictedRow.locator(".usage-row-owner")).toHaveCount(0);
+    await expect(restrictedRow).not.toContainText(secretId);
+    await expect(restrictedRow).not.toContainText(secretBotId);
+    await expect(restrictedRow).not.toContainText(agent.name);
+    await expect(restrictedRow.getByRole("cell")).toHaveText(["11.02m", "10.88m", "32.82k", "11.05m", "98.7%"]);
+
+    const internalRow = table.locator("tbody tr").filter({ hasText: "内部自动工作区" });
+    await expect(internalRow.getByRole("link")).toHaveCount(0);
+    await expect(internalRow.locator(".usage-row-owner")).toHaveText("内部执行助手");
+
+    const mainFallbackRow = table.locator("tbody tr").filter({ hasText: "已归档主助手" });
+    await expect(mainFallbackRow.getByRole("link")).toHaveCount(0);
+    await expect(mainFallbackRow.locator(".usage-row-owner")).toHaveCount(0);
+
+    await usage.getByRole("button", { name: "按助手", exact: true }).click();
+    const agentRestricted = table.locator("tbody tr").filter({ hasText: "受限工作区" });
+    await expect(agentRestricted).toHaveCount(1);
+    await expect(agentRestricted.getByRole("link")).toHaveCount(0);
+    await expect(agentRestricted).not.toContainText(secretBotId);
+    await expect(table.locator("tbody tr").filter({ hasText: "内部执行助手" }).getByRole("link")).toHaveCount(0);
+    await expect(table.getByRole("link", { name: agent.name, exact: true })).toHaveAttribute("href", `#agents/${agent.id}`);
+
+    await usage.getByRole("button", { name: "按运行时", exact: true }).click();
+    await expect(table.locator("tbody tr").filter({ hasText: /Codex/u }).getByRole("cell")).toHaveText(["11.02m", "10.88m", "33.12k", "11.06m", "98.7%"]);
+
+    await usage.getByRole("button", { name: "按助手会话", exact: true }).click();
+    return usage;
+  };
+
+  const before = await assertView();
+  await before.getByRole("button", { name: "关闭", exact: true }).click();
+  const archive = await request.patch(`/api/conversations/${visibleSide.id}/archive`, { data: { archived: true } });
+  await expect(archive).toBeOK();
+  await page.reload();
+  const after = await assertView();
+  await after.getByRole("link", { name: "可见核对工作区", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`#chat/${visibleSide.id}$`, "u"));
+  await expect(page.getByRole("tabpanel", { name: "可见核对工作区" })).toContainText("用量核对完成");
 });
 
 test("links outcomes and automations and keeps scheduled results in their run history", async ({ page, request }, info) => {

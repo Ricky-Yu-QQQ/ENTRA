@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
@@ -8,13 +9,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { restrictedUsageId } from "@entra/contracts";
 import {
-  EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, migrations,
+  EntraDatabase, FILE_STORE_AREAS, LocalFileStore, MemoryVersionConflictError, PeerChatCache, migrations,
   type NewMemory,
 } from "../src/index.js";
 import * as schema from "../src/schema.js";
 
-const dropChannelCopies = "DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;";
+const dropChannelCopies = "DROP TABLE IF EXISTS channel_review_wakes; DROP TABLE IF EXISTS channel_rounds; DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;";
 const now = "2026-12-01T10:00:00.000Z";
 const later = "2026-12-01T10:05:00.000Z";
 
@@ -158,6 +160,8 @@ describe("EntraDatabase", () => {
     expect(db.getAgent("empty")?.workspaceRuntime?.modelName).toBe("first");
     expect(db.getAgent("explicit")?.workspaceRuntime).toEqual(runtime);
     expect(db.upsertConversation({ ...conversation, id: "task" }, { kind: "task" }).runtimeOverride).toEqual(runtime);
+    expect(db.upsertConversation({ ...conversation, id: "implicit-side" }, { kind: "side" }).runtimeOverride).toEqual(runtime);
+    expect(db.upsertConversation({ ...conversation, id: "explicit-null", runtimeOverride: null }, { kind: "side", explicitRuntime: true }).runtimeOverride ?? null).toBeNull();
   });
 
   it("adds peer write logs to v34 without changing local channels or replaying messages", () => {
@@ -194,6 +198,74 @@ describe("EntraDatabase", () => {
     expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
+  it("adds channel discussion settings and review wake tables while preserving existing channels", () => {
+    const { agent } = seedRun(db);
+    db.saveChannel({
+      id: "legacy-room",
+      spaceId: db.createConversationSpace(),
+      title: "Legacy",
+      instructions: "Keep instructions",
+      leadAgentId: agent.id,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    db.sqlite.exec(`
+      ALTER TABLE channels DROP COLUMN discussion_limit;
+      ALTER TABLE channels DROP COLUMN discussion_mode;
+      ALTER TABLE channel_deliveries DROP COLUMN review_revision;
+      ALTER TABLE channel_deliveries DROP COLUMN review_task_id;
+      ALTER TABLE channel_deliveries DROP COLUMN review_notice_id;
+      DROP TABLE channel_rounds;
+      DROP TABLE channel_review_wakes;
+    `);
+    db.close();
+    db = new EntraDatabase(filename);
+    const restored = db.getChannel("legacy-room")!;
+    expect(restored).toMatchObject({
+      title: "Legacy",
+      instructions: "Keep instructions",
+      discussionMode: null,
+      discussionLimit: null,
+    });
+    const configured = db.saveChannel({
+      ...restored,
+      discussionMode: "continuous",
+      discussionLimit: 25,
+    });
+    expect(configured).toMatchObject({ discussionMode: "continuous", discussionLimit: 25 });
+    const renamed = db.saveChannel({
+      id: configured.id,
+      spaceId: configured.spaceId,
+      title: "Renamed",
+      instructions: configured.instructions,
+      leadAgentId: configured.leadAgentId,
+      archivedAt: null,
+      createdAt: configured.createdAt,
+      updatedAt: later,
+    });
+    expect(renamed).toMatchObject({ title: "Renamed", discussionMode: "continuous", discussionLimit: 25 });
+    const tables = db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((row) => row.name);
+    expect(tables).toEqual(expect.arrayContaining(["channel_review_wakes", "channel_rounds"]));
+    expect(db.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    const unifiedDir = mkdtempSync(join(tmpdir(), "entra-storage-unified-"));
+    const unifiedPath = join(unifiedDir, "entra.sqlite");
+    const unified = new EntraDatabase(unifiedPath, { files: new LocalFileStore(unifiedDir) });
+    try {
+      const channelCols = unified.sqlite.prepare("SELECT name FROM pragma_table_info('channels')").all().map((r) => r.name);
+      const deliveryCols = unified.sqlite.prepare("SELECT name FROM pragma_table_info('channel_deliveries')").all().map((r) => r.name);
+      expect(channelCols).toEqual(expect.arrayContaining(["discussion_mode", "discussion_limit"]));
+      expect(deliveryCols).toEqual(expect.arrayContaining(["review_notice_id", "review_task_id", "review_revision"]));
+      const unifiedTables = unified.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((r) => r.name);
+      expect(unifiedTables).toEqual(expect.arrayContaining(["channel_review_wakes", "channel_rounds"]));
+      expect(unified.sqlite.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    } finally {
+      unified.close();
+      rmSync(unifiedDir, { recursive: true, force: true });
+    }
+  });
+
   it("moves legacy tool steps onto each reply without changing message references", () => {
     const { run } = seedRun(db);
     const steps = [now, later].map((startedAt, i) => ({
@@ -213,6 +285,33 @@ describe("EntraDatabase", () => {
     expect(db.listRunReplies(run.id)).toMatchObject([
       { id: "first", traceSteps: [steps[0]] }, { id: "last", traceSteps: [steps[1]], replyToMessageId: "first" },
     ]);
+  });
+
+  it("aggregates runSteps across assistant replies and steered user messages in timeline order", () => {
+    const { run } = seedRun(db);
+    const t1 = "2026-12-24T12:00:01.000Z";
+    const t2 = "2026-12-24T12:00:02.000Z";
+    const t3 = "2026-12-24T12:00:03.000Z";
+    const makeStep = (id: string, startedAt: string) => ({
+      id, kind: "tool" as const, label: id, status: "completed" as const, startedAt, durationMs: 10,
+    });
+    const [s1, s2, s3] = [makeStep("s1", t1), makeStep("s2", t2), makeStep("s3", t3)];
+    // Initial user prompt (seq 1).
+    db.upsertMessage({ id: "u1", conversationId: run.conversationId, runId: run.id, role: "user", content: "Start", createdAt: now });
+    // Steered user message persisted mid-run (seq 2), owns s2 before the steer.
+    db.upsertMessage({ id: "u2", conversationId: run.conversationId, runId: run.id, role: "user", content: "Follow up", createdAt: t2, traceSteps: [s2] });
+    // Earlier progress reply persisted at finish() with higher seq (seq 3), anchored after seq 1.
+    db.upsertMessage({ id: "p1", conversationId: run.conversationId, runId: run.id, role: "assistant", content: "Progress 1", createdAt: t1, traceSteps: [s1] });
+    // Final assistant reply (seq 4), owns s3.
+    db.upsertMessage({ id: "p2", conversationId: run.conversationId, runId: run.id, role: "assistant", content: "Done", createdAt: t3, traceSteps: [s3] });
+    db.appendEvent({
+      id: randomUUID(), taskId: run.taskId, runId: run.id, conversationId: run.conversationId,
+      type: "message_added", createdAt: t3,
+      payload: { message: { id: "p1" }, replyPosition: { afterMessageSeq: 1, createdAt: t1 } },
+    });
+    const completed = db.upsertTaskRun({ ...run, status: "COMPLETED", finishedAt: t3, traceSteps: [] });
+    expect(db.runSteps(completed).map(step => step.id)).toEqual(["s1", "s2", "s3"]);
+    expect(db.listReplyPositions(run.conversationId, run.id)).toEqual({ p1: { afterMessageSeq: 1, createdAt: t1 } });
   });
 
   it("migrates all tables and enables WAL, foreign keys, and the busy timeout", () => {
@@ -272,6 +371,35 @@ describe("EntraDatabase", () => {
       inputTokens: 15167798, cacheHitUnavailable: true, cacheHitRate: 0 } });
     expect(db.conversationUsage(conversation.id)).toMatchObject({ cacheHitUnavailable: true, contextWindow: null });
     expect(db.getTaskRun("old")?.traceMetrics?.inputTokens).toBe(15167798);
+
+    const secondConversation = db.upsertConversation({ ...conversation, id: "conv-2" });
+    const emptyConversation = db.upsertConversation({ ...conversation, id: "conv-empty" });
+    const task2 = db.upsertTask({ ...db.getTask(run.taskId)!, id: "task-2", conversationId: secondConversation.id });
+    db.upsertTaskRun({ ...run, id: "run-2", taskId: task2.id, conversationId: secondConversation.id, attempt: 1,
+      traceMetrics: { ...metrics, inputTokens: 1000, cachedInputTokens: 200, outputTokens: 50, contextUsed: 400, contextWindow: 8000 } });
+    expect(db.conversationUsages([])).toEqual({});
+    const batch = db.conversationUsages([conversation.id, secondConversation.id, emptyConversation.id, conversation.id]);
+    expect(Object.keys(batch)).toEqual([conversation.id, secondConversation.id, emptyConversation.id]);
+    expect(batch[conversation.id]).toEqual(db.conversationUsage(conversation.id));
+    expect(batch[secondConversation.id]).toEqual(db.conversationUsage(secondConversation.id));
+    expect(batch[emptyConversation.id]).toEqual({ inputTokens: null, outputTokens: null, cachedInputTokens: null, cacheHitUnavailable: false });
+
+    const cache = new PeerChatCache(db.sqlite);
+    cache.write("ws-1", "host-a", "usage", "admin:conv-1", { usage: batch[conversation.id], fetchedAt: 1 });
+    cache.write("ws-1", "host-a", "usage", "device:dev-1:conv-1", { usage: batch[secondConversation.id], fetchedAt: 2 });
+    cache.write("ws-1", "host-a", "usage", "device:dev-10:conv-1", { usage: batch[emptyConversation.id], fetchedAt: 3 });
+    cache.write("ws-1", "host-b", "usage", "admin:conv-1", { usage: batch[secondConversation.id], fetchedAt: 4 });
+    cache.clearScope("usage", "device:dev-1");
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-1:conv-1")).toBeUndefined();
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-10:conv-1")).toBeDefined();
+    expect(cache.read("ws-1", "host-a", "usage", "admin:conv-1")).toBeDefined();
+    cache.delete("ws-1", "host-a", "usage", "admin:conv-1");
+    expect(cache.read("ws-1", "host-a", "usage", "admin:conv-1")).toBeUndefined();
+    expect(cache.read("ws-1", "host-b", "usage", "admin:conv-1")).toBeDefined();
+    cache.clear("host-b");
+    expect(cache.read("ws-1", "host-b", "usage", "admin:conv-1")).toBeUndefined();
+    cache.clear();
+    expect(cache.read("ws-1", "host-a", "usage", "device:dev-10:conv-1")).toBeUndefined();
   });
 
   it("aggregates dated metered replies once and preserves the original runner or unknown attribution", () => {
@@ -288,7 +416,14 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...message, id: "no-metrics", traceMetrics: null });
     db.upsertMessage({ ...message, id: "user", role: "user" });
     db.upsertMessage({ ...message, id: "outside", createdAt: "2026-12-02T00:00:00.000Z" });
-    const ids = { day: "2026-12-01", conversationId: conversation.id, agentId: agent.id };
+    const ids = {
+      day: "2026-12-01",
+      conversationId: conversation.id,
+      agentId: agent.id,
+      conversationTitle: conversation.title,
+      conversationKind: "main" as const,
+      agentName: agent.name,
+    };
     expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toEqual([
       { ...ids, providerId: null, replies: 1, inputTokens: 100, cachedInputTokens: 25, outputTokens: 30 },
       { ...ids, providerId: provider.id, replies: 2, inputTokens: 200, cachedInputTokens: 50, outputTokens: 60 },
@@ -300,6 +435,103 @@ describe("EntraDatabase", () => {
     db.upsertMessage({ ...message, id: "legacy", runId: null, traceMetrics: { ...traceMetrics, cacheHitUnavailable: true } });
     expect(db.listDailyTokenUsage("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")).toMatchObject([
       { cacheHitUnavailable: true }, { inputTokens: 210, cachedInputTokens: 61, cacheHitUnavailable: true },
+    ]);
+  });
+
+  it("redacts hidden threads and runs while preserving visible archived workspace attribution and totals", () => {
+    const { provider, agent, conversation: main, task: mainTask, run: mainRun } = seedRun(db);
+    const otherProvider = db.upsertProvider({ ...provider, id: "other-runner", name: "Other runner" });
+    const traceMetrics = {
+      inputTokens: 1000, cachedInputTokens: 800, outputTokens: 50,
+      ttftMs: 10, durationMs: 40, outputTokensPerSec: 5, cacheHitRate: 0.8,
+    };
+    const makeSide = (id: string, title: string, runId: string, runProviderId: string, metrics: typeof traceMetrics) => {
+      const side = db.upsertConversation(
+        { id, agentId: agent.id, title, workspacePath: agent.workspacePath, compactionEpoch: 0, createdAt: now, updatedAt: now },
+        { kind: "side", parentThreadId: main.id, workspaceOrigin: "bot" },
+      );
+      const task = db.upsertTask({
+        id: `task-${id}`, conversationId: side.id, agentId: agent.id, title, description: title,
+        status: "COMPLETED", attemptCount: 1, createdAt: now, updatedAt: later,
+      });
+      db.upsertTaskRun({
+        id: runId, taskId: task.id, conversationId: side.id, agentId: agent.id,
+        providerId: runProviderId, attempt: 1, status: "COMPLETED", traceMetrics: metrics,
+        traceSteps: [], artifacts: [], startedAt: now, finishedAt: later,
+      });
+      db.upsertMessage({
+        id: `msg-${runId}`, conversationId: side.id, runId, role: "assistant",
+        content: title, createdAt: now, traceMetrics: metrics,
+      });
+      return side;
+    };
+    const visibleSide = makeSide("visible-side", "Visible Release Check", "run-visible-side", provider.id, {
+      ...traceMetrics, inputTokens: 2000, cachedInputTokens: 1500, outputTokens: 100,
+    });
+    const secretSideA = makeSide("secret-side-a", "Secret Peer Task A", "run-secret-a", provider.id, {
+      ...traceMetrics, inputTokens: 5000, cachedInputTokens: 4500, outputTokens: 200,
+    });
+    const secretSideB = makeSide("secret-side-b", "Secret Peer Task B", "run-secret-b", provider.id, {
+      ...traceMetrics, inputTokens: 100, cachedInputTokens: 120, outputTokens: 20,
+    });
+    const secretSideOther = makeSide("secret-side-other", "Secret Peer Other Runner", "run-secret-other", otherProvider.id, {
+      ...traceMetrics, inputTokens: 300, cachedInputTokens: 200, outputTokens: 30,
+    });
+    // Mix a visible reply and a private run inside the public main thread.
+    db.upsertMessage({
+      id: "main-public-msg", conversationId: main.id, runId: mainRun.id, role: "assistant",
+      content: "Public main reply", createdAt: now, traceMetrics: {
+        ...traceMetrics, inputTokens: 400, cachedInputTokens: 100, outputTokens: 40,
+      },
+    });
+    const privateMainRun = db.upsertTaskRun({
+      id: "run-main-private", taskId: mainTask.id, conversationId: main.id, agentId: agent.id,
+      providerId: provider.id, attempt: 2, status: "COMPLETED", traceMetrics,
+      traceSteps: [], artifacts: [], startedAt: now, finishedAt: later,
+    });
+    db.upsertMessage({
+      id: "main-private-msg", conversationId: main.id, runId: privateMainRun.id, role: "assistant",
+      content: "Private intake in main", createdAt: now, traceMetrics: {
+        ...traceMetrics, inputTokens: 600, cachedInputTokens: 500, outputTokens: 10,
+      },
+    });
+
+    const sum = (rows: ReturnType<EntraDatabase["listDailyTokenUsage"]>) => rows.reduce((acc, row) => ({
+      inputTokens: acc.inputTokens + row.inputTokens,
+      cachedInputTokens: acc.cachedInputTokens + row.cachedInputTokens,
+      outputTokens: acc.outputTokens + row.outputTokens,
+      replies: acc.replies + row.replies,
+    }), { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, replies: 0 });
+    const hidden = [secretSideA.id, "run-secret-b", privateMainRun.id, secretSideOther.id];
+    const from = "2026-12-01T00:00:00.000Z";
+    const until = "2026-12-02T00:00:00.000Z";
+    const raw = db.listDailyTokenUsage(from, until);
+    const beforeArchive = db.listDailyTokenUsage(from, until, hidden);
+    db.archiveThread(visibleSide.id, later);
+    db.archiveThread(secretSideA.id, later);
+    const afterArchive = db.listDailyTokenUsage(from, until, hidden);
+
+    expect(afterArchive).toEqual(beforeArchive);
+    expect(sum(beforeArchive)).toEqual(sum(raw));
+    expect(beforeArchive).toEqual([
+      {
+        day: "2026-12-01", conversationId: main.id, agentId: agent.id, providerId: provider.id,
+        conversationTitle: main.title, conversationKind: "main", agentName: agent.name,
+        replies: 1, inputTokens: 400, cachedInputTokens: 100, outputTokens: 40,
+      },
+      {
+        day: "2026-12-01", conversationId: visibleSide.id, agentId: agent.id, providerId: provider.id,
+        conversationTitle: "Visible Release Check", conversationKind: "side", agentName: agent.name,
+        replies: 1, inputTokens: 2000, cachedInputTokens: 1500, outputTokens: 100,
+      },
+      {
+        day: "2026-12-01", conversationId: restrictedUsageId, agentId: restrictedUsageId, providerId: otherProvider.id,
+        restricted: true, replies: 1, inputTokens: 300, cachedInputTokens: 200, outputTokens: 30,
+      },
+      {
+        day: "2026-12-01", conversationId: restrictedUsageId, agentId: restrictedUsageId, providerId: provider.id,
+        restricted: true, cacheHitUnavailable: true, replies: 3, inputTokens: 5700, cachedInputTokens: 5120, outputTokens: 230,
+      },
     ]);
   });
 
@@ -1037,3 +1269,174 @@ it("validates agent messages before consuming a dedupe key",()=>{
  expect(db.createAssistantMessage(record).body).toBe(record.body)
  }finally{db.close()}
 })
+
+it.each([false, true])("isolates background-wait resume prompts by relational metadata (unified=%s)", (unified) => {
+  const dir = unified ? mkdtempSync(join(tmpdir(), "entra-storage-bg-")) : undefined;
+  const db = unified ? new EntraDatabase(":memory:", { files: new LocalFileStore(dir!) }) : new EntraDatabase(":memory:");
+  try {
+    const { agent, conversation } = seedConversation(db);
+    const side = db.upsertConversation({
+      id: "side-1", agentId: agent.id, title: "Side", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: now, updatedAt: later,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id });
+    const makeRun = (taskId: string, runId: string, conversationId: string, origin: "chat" | "resume" = "chat",
+      source: "chat" | "task" = "chat", status: "COMPLETED" | "FAILED" = "COMPLETED", errorMessage?: string) => {
+      db.upsertTask({
+        id: taskId, conversationId, agentId: agent.id, title: "Turn", description: "desc",
+        status, attemptCount: 1, source, errorMessage: errorMessage ?? null, createdAt: now, updatedAt: later,
+      }, origin);
+      return db.upsertTaskRun({
+        id: runId, taskId, conversationId, agentId: agent.id, providerId: agent.providerId,
+        attempt: 1, status, startedAt: now, finishedAt: later,
+      });
+    };
+
+    const userRun = makeRun("user-task", "user-run", conversation.id, "chat", "chat");
+    const samePrefix = "Background wait ended. QA-human";
+    const userMsg = db.upsertMessage({
+      id: "user-msg", conversationId: conversation.id, runId: userRun.id, role: "user", content: samePrefix, createdAt: now,
+    });
+
+    const waitInsert = db.sqlite.prepare(
+      "INSERT INTO background_waits(id,conversation_id,run_id,spec,deadline,next_check,state) VALUES(?,?,?,?,?,?,?)",
+    );
+    const timerRun = makeRun("wait-timer", "wait-timer-run", conversation.id, "resume", "chat", "FAILED", "boom");
+    waitInsert.run("wait-timer", conversation.id, userRun.id,
+      JSON.stringify({ condition: "timer", onComplete: "resume", timeout: 1 }), 0, 0, "finished");
+    const timerPrompt = db.upsertMessage({
+      id: "timer-prompt", conversationId: conversation.id, runId: timerRun.id, role: "user",
+      content: 'Background wait ended. internal\n{"instruction":"QA-timer","result":"TIMER"}', createdAt: now,
+    });
+    const timerReply = db.upsertMessage({
+      id: "timer-reply", conversationId: conversation.id, runId: timerRun.id, role: "assistant",
+      content: "Timer reply", createdAt: later,
+    });
+
+    const allRun = makeRun("wait-all", "wait-all-run", conversation.id, "resume", "chat");
+    waitInsert.run("wait-all", conversation.id, userRun.id,
+      JSON.stringify({ condition: "all", taskIds: ["x"], onComplete: "resume", timeout: 10 }), 0, 0, "finished");
+    const allPrompt = db.upsertMessage({
+      id: "all-prompt", conversationId: conversation.id, runId: allRun.id, role: "user",
+      content: 'Background wait ended. internal\n{"instruction":"QA-all","result":"x · COMPLETED"}', createdAt: now,
+    });
+    const steeredId = "steered-user-msg";
+    const steeredText = "Background wait ended. Steered human follow-up";
+    db.upsertTask({
+      id: steeredId, conversationId: conversation.id, agentId: agent.id, title: "Steer", description: steeredText,
+      status: "COMPLETED", attemptCount: 0, source: "chat",
+      checkpointJson: JSON.stringify({ type: "chat-prompt", artifacts: [] }), createdAt: now, updatedAt: later,
+    }, "chat");
+    const steeredMsg = db.upsertMessage({
+      id: steeredId, conversationId: conversation.id, runId: allRun.id, role: "user", content: steeredText, createdAt: later,
+    });
+    if (unified) {
+      expect(db.sqlite.prepare("SELECT 1 FROM confirmed_steers WHERE message_id=? AND run_id=?").get(steeredId, allRun.id)).toBeTruthy();
+    }
+
+    const notifyMsg = db.upsertMessage({
+      id: "notify-msg", conversationId: conversation.id, runId: null, role: "system",
+      content: "← Builder\n设定的 1 秒提醒已到。", createdAt: later,
+      assistantInteraction: { requestId: "wait-notify", kind: "reply", peerAgentId: agent.id, peerName: agent.name, backgroundNotice: true },
+    });
+
+    const orphanedRun = makeRun("wait-orphaned", "wait-orphaned-run", conversation.id, "resume", "chat");
+    const orphanedPrompt = db.upsertMessage({
+      id: "orphaned-prompt", conversationId: conversation.id, runId: orphanedRun.id, role: "user",
+      content: 'Background wait ended. orphaned\n{"instruction":"QA-orphaned"}', createdAt: later,
+    });
+
+    const sideOriginRun = makeRun("side-origin", "side-origin-run", side.id, "chat", "task");
+    const sideWakeRun = makeRun("side-wake", "side-wake-run", side.id, "resume", "chat");
+    db.createAssistantMessage({
+      id: "side-wake-mail", dedupeKey: "background:side-wake", senderRunId: sideOriginRun.id,
+      recipientAgentId: agent.id, recipientWorkspacePath: agent.workspacePath, body: "internal wake",
+      taskId: "side-wake", route: "task", expectsReply: true, createdAt: now,
+    });
+    const sideWakePrompt = db.upsertMessage({
+      id: "side-wake-prompt", conversationId: side.id, runId: sideWakeRun.id, role: "system",
+      content: "← Builder\ninternal wake JSON", createdAt: now,
+    });
+    const sideWakeReply = db.upsertMessage({
+      id: "side-wake-reply", conversationId: side.id, runId: sideWakeRun.id, role: "assistant",
+      content: "Side reply", createdAt: later,
+    });
+    const branched = db.upsertConversation({
+      id: "side-branch", agentId: agent.id, title: "Branch", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: later, updatedAt: later,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: side.id });
+    const branchCopy = db.upsertMessage({
+      id: "branch-copy", conversationId: branched.id, runId: null, role: "user",
+      content: timerPrompt.content, createdAt: later,
+    });
+    db.recordBranchSource(branchCopy.id, timerPrompt.id);
+
+    const visibleMain = db.listMessages(conversation.id).map((m) => m.id);
+    expect(visibleMain).toContain(userMsg.id);
+    expect(visibleMain).toContain(timerReply.id);
+    expect(visibleMain).toContain(steeredMsg.id);
+    expect(visibleMain).toContain(notifyMsg.id);
+    expect(visibleMain).not.toContain(timerPrompt.id);
+    expect(visibleMain).not.toContain(allPrompt.id);
+    if (unified) expect(visibleMain).not.toContain(orphanedPrompt.id);
+
+    expect(db.listMessages(side.id).map((m) => m.id)).toEqual([sideWakeReply.id]);
+    expect(db.listMessages(branched.id)).toEqual([]);
+
+    expect(db.isBackgroundWaitResumeTask("wait-timer", conversation.id)).toBe(true);
+    expect(db.isBackgroundWaitResumeTask("side-wake", side.id)).toBe(true);
+    expect(db.isBackgroundWaitResumeTask("wait-orphaned", conversation.id)).toBe(unified);
+    expect(db.isInternalTask("wait-timer")).toBe(true);
+    expect(db.isInternalTask("side-wake")).toBe(true);
+    expect(db.isInternalTask("user-task")).toBe(false);
+
+    expect(db.isHiddenBackgroundWaitPrompt(userMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(timerPrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(allPrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(steeredMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(notifyMsg.id)).toBe(false);
+    expect(db.isHiddenBackgroundWaitPrompt(sideWakePrompt.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(branchCopy.id)).toBe(true);
+    expect(db.isHiddenBackgroundWaitPrompt(orphanedPrompt.id)).toBe(unified);
+
+    expect(db.hasUserPrompt(userRun)).toBe(true);
+    expect(db.hasUserPrompt(timerRun)).toBe(false);
+    expect(db.hasUserPrompt(allRun)).toBe(true);
+    expect(db.hasUserPrompt(sideWakeRun)).toBe(false);
+    expect(db.promptReceipt(conversation.id, timerRun.id)).toBeUndefined();
+    expect(db.promptReceipt(conversation.id, timerRun.id, timerPrompt.id)).toBeUndefined();
+    expect(db.promptReceipt(conversation.id, userRun.id)?.id).toBe(userMsg.id);
+    expect(db.promptFailures(conversation.id)[timerPrompt.id]).toBeUndefined();
+    expect(db.promptFailures(conversation.id)[timerReply.id]).toBe("failed");
+
+    expect(db.latestConversationPreviews()[conversation.id]?.content).toBe(unified ? steeredText : orphanedPrompt.content);
+    expect(db.latestAssistantReplies()[side.id]).toBe(sideWakeReply.seq);
+
+    const historyIds = db.sqlite.prepare(
+      `SELECT id FROM messages WHERE conversation_id = ? AND ${db.threadHistoryFilter("messages")} ORDER BY seq`,
+    ).all(conversation.id).map((r) => String(r.id));
+    expect(historyIds).toContain(userMsg.id);
+    expect(historyIds).toContain(timerReply.id);
+    expect(historyIds).toContain(steeredMsg.id);
+    expect(historyIds).not.toContain(timerPrompt.id);
+    expect(historyIds).not.toContain(allPrompt.id);
+    if (unified) expect(historyIds).not.toContain(orphanedPrompt.id);
+
+    const child = db.upsertConversation({
+      id: "child-ws", agentId: agent.id, title: "Child", workspacePath: agent.workspacePath,
+      compactionEpoch: 0, createdAt: now, updatedAt: now,
+    }, { kind: "side", spaceId: db.getThread(conversation.id)!.spaceId, parentThreadId: conversation.id });
+    db.upsertTask({
+      id: "child-task", conversationId: child.id, agentId: agent.id, title: "Child", description: "work",
+      status: "RUNNING", attemptCount: 0, source: "task", createdAt: now, updatedAt: now,
+    }, "task");
+    db.createAssistantMessage({
+      id: "child-mail", dedupeKey: "child-mail", senderRunId: timerRun.id, recipientAgentId: agent.id,
+      recipientWorkspacePath: agent.workspacePath, body: "work", taskId: "child-task", route: "task",
+      expectsReply: true, createdAt: now,
+    });
+    expect(db.singleActiveWorkspaceTask(conversation.id, child.id)).toBeUndefined();
+  } finally {
+    db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});

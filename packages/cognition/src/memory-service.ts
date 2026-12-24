@@ -82,7 +82,8 @@ export class MemoryService {
       const agent = context.agentId;
       const message = this.database.getMessage(sourceMessageId);
       if (!agent || this.database.getConversation(conversationId)?.agentId !== agent ||
-          message?.conversationId !== conversationId || message.seq <= floor || message.role !== "user")
+          message?.conversationId !== conversationId || message.seq <= floor || message.role !== "user" ||
+          this.database.isHiddenBackgroundWaitPrompt(message.id))
         throw new MemoryAccessError("Invalid user message source");
       const digest = hash(JSON.stringify([conversationId,input]));
       const db = this.database.sqlite;

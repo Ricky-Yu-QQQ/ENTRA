@@ -127,7 +127,7 @@ class NativeActivity : ComponentActivity() {
                 if (resumed) {
                     updates.check()
                     alertToken?.let { model.followAlert(it); alertToken = null }
-                    model.selectedWorkbench.activeChat?.let { model.selectedWorkbench.load(it) }
+                    model.onForeground()
                 }
             }
             LaunchedEffect(resumed, updates.installRequest, model.unlinking) {

@@ -43,6 +43,7 @@ internal data class Transcript(
     val channelRetryStates: List<ChannelRetryState> = emptyList(),
     val channelTaskActivities: List<ChannelTaskActivity> = emptyList(),
     val channelRunsCount: Int = 0,
+    val historyVersion: String? = null,
 )
 
 internal fun parseTranscript(
@@ -50,6 +51,7 @@ internal fun parseTranscript(
     group: Boolean,
     merged: List<Message>,
     nextBefore: Long?,
+    historyVersion: String? = null,
 ): Transcript {
     val failuresMap = if (group) emptyMap() else result.optJSONObject("promptFailures")?.let { obj ->
         obj.keys().asSequence().mapNotNull { id -> obj.string(id)?.let { id to it } }.toMap()
@@ -68,6 +70,7 @@ internal fun parseTranscript(
         channelRetryStates = if (group) result.objects("retryStates").mapNotNull(ChannelRetryState::from) else emptyList(),
         channelTaskActivities = if (group) result.objects("taskActivities").mapNotNull(ChannelTaskActivity::from) else emptyList(),
         channelRunsCount = if (group) result.optJSONObject("runs")?.length() ?: 0 else 0,
+        historyVersion = historyVersion,
     )
 }
 
@@ -219,6 +222,8 @@ internal class Workbench(
     private var reconnects = 0
     private var session = 0
     private val transcriptReloads = mutableSetOf<ChatKey>()
+    private val forcedTranscriptReloads = mutableSetOf<ChatKey>()
+    private val catchup = RemoteChatCatchupController(scope)
     private val transcripts = mutableStateMapOf<ChatKey, Transcript>()
     private val drafts = mutableStateMapOf<String, String>()
     private val runs = mutableStateMapOf<String, LiveReply>()
@@ -514,7 +519,10 @@ internal class Workbench(
                     val query = cursor.query()
                     val batch = withContext(Dispatchers.IO) { route.events(host.id, query) }
                     connection = route
-                    if (previous == null) updates.check()
+                    if (previous == null) {
+                        catchup.reset()
+                        updates.check()
+                    }
                     if (batch.optBoolean("reset")) cursor.read(json("type" to "sync_required"), ::resync)
                     cursor.read(json("type" to "journal", "journalGeneration" to batch.text("journalGeneration"),
                         "maxSeq" to batch.optLong("maxSeq")), ::resync)
@@ -531,6 +539,7 @@ internal class Workbench(
                     connection = null
                     connectionState = WorkspaceConnection.Offline
                     clearRuns()
+                    catchup.cancel()
                     delay(2_500)
                     continue
                 }
@@ -581,6 +590,7 @@ internal class Workbench(
         connection = null
         connectionState = state
         clearRuns()
+        catchup.cancel()
     }
 
     private fun scheduleReconnect() {
@@ -722,6 +732,8 @@ internal class Workbench(
         groupRepliesSeq.clear()
         transcripts.clear()
         transcriptReloads.clear()
+        forcedTranscriptReloads.clear()
+        catchup.cancel()
         submittingChats.clear()
         activeChat = null
         lastOpenedChat = null
@@ -920,6 +932,7 @@ internal class Workbench(
                 connectionState = WorkspaceConnection.Connected
                 reconnects = 0
                 issue = null
+                catchup.reset()
                 if (topology == null) refresh()
             }
 
@@ -969,6 +982,7 @@ internal class Workbench(
         pending.clear()
         approvalDecisions.clear()
         clearRuns()
+        catchup.reset()
         promptTasks.clear()
         if (topology == null) {
             resetRead()
@@ -1089,7 +1103,14 @@ internal class Workbench(
                         if (route !== connection) return@coroutineScope
                         applyChatIndex(agentList, chatList, channelList)
                         taskSnapshot = taskList
-                        activeChat?.let { load(it); markRead(it) }
+                        activeChat?.let { chat ->
+                            val targetSeq = expectedSeq(chat)
+                            if (!chat.group && targetSeq > latestVisibleMessageSeq(transcript(chat).messages)) {
+                                catchup.schedule(catchupKey(chat), targetSeq, inFlight = true) {}
+                            }
+                            load(chat)
+                            markRead(chat)
+                        }
                         if (connected) issue = null
                         cachedHost()?.let {
                             val saved = cache.write(it, json("agents" to JSONArray(agentList), "chats" to chatList, "channels" to channelList))
@@ -1261,6 +1282,7 @@ internal class Workbench(
             if (owner.selectedPeer !== this) owner.selectedWorkbench.leave()
             owner.selectedPeer = this
         }
+        if (activeChat != chat) catchup.cancel()
         val readKey = key(chat, "read")
         val prevSeq = read[readKey] ?: local.getLong(readKey, 0L)
         val hasUnread = if (chat.group) group(chat)?.let(::groupUnread) == true
@@ -1287,6 +1309,7 @@ internal class Workbench(
     }
 
     fun leave() {
+        catchup.cancel()
         activeChat?.let {
             unreadAnchors.remove(it)
             pendingUnreadSeq.remove(it)
@@ -1437,19 +1460,48 @@ internal class Workbench(
         local.edit { local.all.keys.filter { it.startsWith(prefix) }.forEach { remove(it) } }
     }
 
-    fun load(chat: ChatKey, earlier: Boolean = false) {
+    private fun catchupKey(chat: ChatKey) = ChatCatchupKey(hostKey, chat)
+
+    private fun expectedSeq(chat: ChatKey) = if (chat.group) 0L else expectedSummarySeq(previews, replies, chat.id)
+
+    fun onForeground() {
+        val target = selectedWorkbench
+        target.activeChat?.let(target::revalidateChat) ?: if (connected || peers.values.any { it.connected }) {
+            chatWorkbenches.forEach { if (it.connected) it.refresh() }
+        } else {
+            reconnect()
+        }
+    }
+
+    fun revalidateChat(chat: ChatKey) {
+        if (!chat.group) catchup.reset(catchupKey(chat))
+        if (connection != null) {
+            refresh()
+            load(chat, force = true)
+        } else {
+            reconnect()
+        }
+    }
+
+    fun load(chat: ChatKey, earlier: Boolean = false, force: Boolean = false) {
         val current = transcript(chat)
         val before = if (earlier) current.before ?: return else null
         if (earlier && !connected) return
+        if (force && !earlier && !chat.group) catchup.reset(catchupKey(chat))
         if (current.working) {
-            if (!earlier) transcriptReloads.add(chat)
+            if (!earlier) {
+                transcriptReloads.add(chat)
+                if (force) forcedTranscriptReloads.add(chat)
+            }
             return
         }
         val stamp = session
         val host = cachedHost()
+        val requestHistoryVersion = if (!earlier && !chat.group) current.historyVersion else null
         transcripts[chat] = current.copy(working = true, error = null)
         scope.launch {
             var route: Connection? = null
+            var catchupTargetSeq: Long? = null
             try {
                 if (!current.loaded && host != null) {
                     val saved = cache.read(host, chat)?.let { runCatching { it.cachedTranscript(chat.group) }.getOrNull() }
@@ -1459,69 +1511,91 @@ internal class Workbench(
                 val source = connection ?: return@launch
                 route = source
                 val result = withContext(Dispatchers.IO) {
-                    source.call(if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
-                        query = buildMap {
-                            if (!chat.group) {
-                                put("replyParts", "1")
-                                put("compact", "1")
-                            }
-                            before?.let { put("before", it.toString()) }
-                        })
+                    source.call(
+                        if (chat.group) "api/channels/${chat.id}" else "api/conversations/${chat.id}/messages",
+                        query = transcriptQuery(chat, requestHistoryVersion, before),
+                    )
                 }
                 if (stamp != session || route !== connection) return@launch
-                val messages = transcriptMessages(result, chat.group)
                 val previous = transcript(chat)
-                val merged = if (earlier) messages + previous.messages
-                    else if (chat.group && previous.messages.isNotEmpty()) {
-                        val first = messages.firstOrNull()?.id
-                        val at = previous.messages.indexOfFirst { it.id == first }
-                        if (at >= 0) previous.messages.take(at) + messages else messages
-                    } else messages
-                val retainedEarlier = !earlier && merged.size > messages.size
-                val next = if (retainedEarlier) previous.before else (result.opt("nextBefore") as? Number)?.toLong()
-                val updated = parseTranscript(result, chat.group, merged, next)
-                transcripts[chat] = updated
-                val notification = notifications.optJSONObject(chat.id)
-                if (rootWorkbench.foreground && !earlier && !chat.group && activeChat == chat && notification != null && !notification.optBoolean("read")
-                    && updated.messages.any { it.id == notification.optString("messageId") }) {
-                    val messageId = notification.optString("messageId")
-                    scope.launch {
-                        try {
-                            if (stamp == session && source === connection) withContext(Dispatchers.IO) {
-                                source.call("api/conversations/${chat.id}/notifications/read", JSONObject().put("messageId", messageId))
+                val reconciled = reconcileTranscriptResponse(
+                    chat = chat,
+                    earlier = earlier,
+                    previous = previous,
+                    requestHistoryVersion = requestHistoryVersion,
+                    result = result,
+                    expectedSeq = expectedSeq(chat),
+                )
+                when (reconciled) {
+                    is TranscriptReconciliation.RejectMismatch -> {
+                        catchupTargetSeq = reconciled.catchupTargetSeq
+                    }
+                    is TranscriptReconciliation.KeepPrevious -> {
+                        catchupTargetSeq = reconciled.catchupTargetSeq
+                        if (catchupTargetSeq == null && !earlier && !chat.group) catchup.markCaughtUp(catchupKey(chat))
+                    }
+                    is TranscriptReconciliation.Apply -> {
+                        val updated = reconciled.transcript
+                        catchupTargetSeq = reconciled.catchupTargetSeq
+                        transcripts[chat] = updated
+                        if (catchupTargetSeq == null && !earlier && !chat.group) catchup.markCaughtUp(catchupKey(chat))
+                        val notification = notifications.optJSONObject(chat.id)
+                        if (rootWorkbench.foreground && !earlier && !chat.group && activeChat == chat && notification != null && !notification.optBoolean("read")
+                            && updated.messages.any { it.id == notification.optString("messageId") }) {
+                            val messageId = notification.optString("messageId")
+                            scope.launch {
+                                try {
+                                    if (stamp == session && source === connection) withContext(Dispatchers.IO) {
+                                        source.call("api/conversations/${chat.id}/notifications/read", JSONObject().put("messageId", messageId))
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { /* Reconcile on next refresh. */ }
                             }
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { /* Reconcile on next refresh. */ }
+                        }
+                        val prevSeq = pendingUnreadSeq[chat]
+                        if (!earlier && prevSeq != null && unreadAnchors[chat] == null) {
+                            val anchor = updated.messages.firstOrNull { !it.mine && (it.sequence ?: 0L) > prevSeq }
+                            if (anchor != null) {
+                                unreadAnchors[chat] = anchor.rowId
+                                pendingUnreadSeq.remove(chat)
+                            } else if (updated.messages.isNotEmpty() && updated.messages.none { (it.sequence ?: 0L) > prevSeq }) {
+                                pendingUnreadSeq.remove(chat)
+                            }
+                        }
+                        if (host != null) cache.writeTranscript(host, chat, updated)
                     }
                 }
-                val prevSeq = pendingUnreadSeq[chat]
-                if (!earlier && prevSeq != null && unreadAnchors[chat] == null) {
-                    val anchor = updated.messages.firstOrNull { !it.mine && (it.sequence ?: 0L) > prevSeq }
-                    if (anchor != null) {
-                        unreadAnchors[chat] = anchor.rowId
-                        pendingUnreadSeq.remove(chat)
-                    } else if (updated.messages.isNotEmpty() && updated.messages.none { (it.sequence ?: 0L) > prevSeq }) {
-                        pendingUnreadSeq.remove(chat)
-                    }
-                }
-                if (host != null) cache.writeTranscript(host, chat, updated)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (stamp == session && route === connection) {
                     when {
                         error is ApiError && error.status == 401 -> connectionRejected()
                         error is ApiError && error.status in setOf(403, 404) -> {
+                            catchup.cancel(catchupKey(chat))
                             transcripts[chat] = Transcript(error = message(error))
                             if (host != null) cache.remove(host, chat)
                         }
-                        else -> transcripts[chat] = transcript(chat).copy(error = message(error))
+                        else -> {
+                            transcripts[chat] = transcript(chat).copy(error = message(error))
+                            if (!earlier && !chat.group && activeChat == chat) {
+                                catchupTargetSeq = maxOf(expectedSeq(chat), 1L)
+                            }
+                        }
                     }
                 }
             } finally {
                 if (stamp == session) {
                     val updated = transcript(chat)
                     if (updated.working) transcripts[chat] = updated.copy(working = false)
-                    if (transcriptReloads.remove(chat) && connection != null) load(chat)
+                    val reload = transcriptReloads.remove(chat)
+                    val forceReload = forcedTranscriptReloads.remove(chat)
+                    if (reload && connection != null) {
+                        load(chat, force = forceReload)
+                    } else if (catchupTargetSeq != null && !earlier && !chat.group && activeChat == chat && connection != null) {
+                        catchup.schedule(catchupKey(chat), catchupTargetSeq, inFlight = false) {
+                            if (activeChat == chat && connection != null) load(chat)
+                        }
+                    }
                 }
             }
         }
@@ -1758,6 +1832,7 @@ internal class Workbench(
     }
 
     fun close() {
+        catchup.cancel()
         detachGateway()
         daemon.close()
     }

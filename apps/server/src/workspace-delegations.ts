@@ -2,11 +2,12 @@ import {workspacePayloadLimit} from "./workspace-wire.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId,
+  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, resolveBotIdentity, workspaceItemId,
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
-  DispatchChain, executionLedger, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, interactionMessageId, ServiceError, type DeliveryStatus, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
+  DispatchChain, executionLedger, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, replyRejected, interactionMessageId, ServiceError,
+  type DeliveryStatus, type ExistingReplyStatus, type ReplyReceipt, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
   type RunArtifacts, type SendAssistantMessage, type TaskEngine,
 } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
@@ -173,11 +174,21 @@ export class WorkspaceDelegations {
     return hosts.flatMap((host) => host.agents.filter((agent) => agent.status !== "paused" &&
       !ancestors.has(workspaceItemId(host.id, agent.id)) &&
       terms.every((term) => `${agent.name} ${agent.role} ${host.name} ${host.platform}`.toLowerCase().includes(term)))
-      .map((agent) => ({
-        id: host.id === this.hosts.id ? agent.id : workspaceItemId(host.id, agent.id),
-        name: agent.name, role: agent.role,
-        host: agent.providerId === "external-dot-mcp" ? "Cloud" : host.name, platform: host.platform, online: host.online,
-      }))).slice(0, limit);
+      .map((agent) => {
+        const identity = resolveBotIdentity({
+          id: agent.id,
+          name: agent.name,
+          providerId: agent.providerId,
+          hostId: host.id,
+          hostName: host.name,
+          cloudIdentity: agent.cloudIdentity,
+        });
+        return {
+          id: host.id === this.hosts.id ? agent.id : workspaceItemId(host.id, agent.id),
+          name: agent.name, role: agent.role,
+          host: identity.kind === "cloud_verified" ? "Cloud" : host.name, platform: host.platform, online: host.online,
+        };
+      })).slice(0, limit);
   }
 
   // Probe only for messages above the previous protocol limit. A failed probe
@@ -189,79 +200,460 @@ export class WorkspaceDelegations {
       throw new ServiceError(409,"Upgrade or reconnect the paired host before sending more than 4000 UTF-16 units. Nothing was sent.");
   }
 
-  async reply(run: TaskRun, requestId: string, text: string, target?: string, ids: string[] = [], floor = 0) {
+  private hasVisibleReceivedMessage(conversationId: string, floor: number, requestId: string, peerAgentId: string): boolean {
+    return !!this.database.sqlite.prepare(`SELECT 1 FROM messages
+      WHERE conversation_id=? AND seq>? AND json_extract(assistant_interaction,'$.requestId')=?
+      AND json_extract(assistant_interaction,'$.kind')='received'
+      AND json_extract(assistant_interaction,'$.peerAgentId')=?`)
+      .get(conversationId, floor, requestId, peerAgentId);
+  }
+
+  private replyConflictReceipt(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming): ReplyReceipt {
     const sql = this.database.sqlite;
-    const active = this.database.getConversation(run.conversationId)?.activeRunId === run.id;
+    const requestId = incoming.id;
+    const botId = workspaceItemId(incoming.hostId, incoming.sourceAgentId);
+    const scope = { owner: run.agentId, thread: run.conversationId };
+    const log = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId) as
+      | { status: string; deadline: number }
+      | undefined;
+    const receiptRow = this.receipts.exposeExisting(scope, requestId, botId, -1);
+    const workspace = this.hosts.connectorDirectory()?.workspace;
+    const outbox = typeof workspace === "string"
+      ? (sql.prepare("SELECT state FROM mail_outbox WHERE workspace=? AND peer=? AND action='bot_reply' AND id=?")
+          .get(workspace, incoming.hostId, requestId) as { state: string } | undefined)
+      : undefined;
+    const confirmed = !!sql.prepare(`SELECT 1 FROM mail_execution x JOIN mail_entry e ON e.stream=x.stream AND e.id=x.request
+      WHERE x.task=? AND x.request=? AND e.result='confirmed'`).get(taskId, requestId);
+    let existingStatus: ExistingReplyStatus = "unknown";
+    if (log?.status === "delivered" || outbox?.state === "delivered") {
+      existingStatus = "delivered";
+    } else if (log?.status === "pending") {
+      existingStatus = Number(log.deadline) > Date.now() ? "pending" : "unknown";
+    } else if (
+      log?.status === "offline" ||
+      log?.status === "unknown" ||
+      log?.status === "rejected" ||
+      log?.status === "cancelled"
+    ) {
+      existingStatus = log.status;
+    } else if (receiptRow) {
+      existingStatus =
+        receiptRow.status === "timeout"
+          ? "unknown"
+          : receiptRow.status === "duplicate"
+            ? "delivered"
+            : receiptRow.status;
+    }
+    const checkHint = receiptRow ? ` You can inspect the existing reply receipt with get_delivery({ deliveryId: "${receiptRow.deliveryId}" }).` : "";
+    const nextStep =
+      existingStatus === "delivered"
+        ? `Do not treat this new message as delivered and do not retry with replyTo.${checkHint} If additional authorized information must be sent, send a new message without replyTo.`
+        : existingStatus === "pending"
+          ? `Do not treat this new message as delivered and do not resend while pending.${checkHint}`
+          : existingStatus === "offline" || existingStatus === "unknown"
+            ? `Do not treat this new message as delivered and do not retry different content with replyTo.${checkHint} Retry the original reply content only if still needed, or send a new message without replyTo if authorized.`
+            : `Do not treat this new message as delivered and do not retry with replyTo.${checkHint}`;
+    const message = `Not sent. This request already has a different reply (existing status: ${existingStatus}). The new content was not delivered.`;
+    return replyRejected("reply_content_conflict", message, {
+      requestId,
+      botId,
+      existingStatus,
+      ...(receiptRow && { existingDeliveryId: receiptRow.deliveryId }),
+      ...(confirmed && { existingReceipt: "confirmed" as const }),
+      nextStep,
+    });
+  }
+
+  private replyStatusMessage(status: DeliveryStatus, botId: string, requestId: string): ReplyReceipt {
+    const base = { ...delivery(status), botId, requestId };
+    switch (status) {
+      case "duplicate":
+        return {
+          ...base,
+          reason: "duplicate_reply",
+          message: "This exact reply was already delivered for this request. No duplicate message was sent.",
+        };
+      case "offline":
+        return {
+          ...base,
+          reason: "peer_offline",
+          message: "Not delivered because the requester Bot is offline. Watch presence or retry the same reply when online.",
+        };
+      case "timeout":
+        return {
+          ...base,
+          reason: "delivery_timeout",
+          message: "Delivery confirmation timed out. Do not assume failure; check get_delivery before retrying the same reply.",
+        };
+      case "cancelled":
+        return {
+          ...base,
+          reason: "request_cancelled",
+          message: "Not sent. The original request was cancelled. Do not resend.",
+        };
+      case "rejected":
+        return {
+          ...base,
+          reason: "peer_rejected",
+          message: "Not sent. The remote host rejected this reply. Do not resend blindly.",
+        };
+      default:
+        return base;
+    }
+  }
+
+  getDelivery(run: Pick<TaskRun, "agentId" | "conversationId">, deliveryId: string, floor = 0) {
+    const scope = { owner: run.agentId, thread: run.conversationId };
+    const entry = this.receipts.get(scope, deliveryId);
+    const remote = parseWorkspaceItemId(entry.botId);
+    if (remote) {
+      const row = this.database.sqlite
+        .prepare(`SELECT i.task_id FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
+          WHERE i.host_id=? AND i.id=? AND t.agent_id=? AND t.conversation_id=?
+          AND json_extract(i.request,'$.sourceAgentId')=?`)
+        .get(remote.hostId, entry.requestId, run.agentId, run.conversationId, remote.id) as { task_id: string } | undefined;
+      if (row) {
+        const inspected = this.inspectIncoming({ agentId: run.agentId, taskId: row.task_id });
+        if (
+          !inspected ||
+          inspected.authError ||
+          this.database.getThread(run.conversationId)?.archivedAt ||
+          (floor > 0 && !this.hasVisibleReceivedMessage(run.conversationId, floor, entry.requestId, entry.botId))
+        ) {
+          throw new ServiceError(404, "Unknown delivery");
+        }
+        if (entry.status === "pending") {
+          const log = this.database.sqlite
+            .prepare("SELECT status FROM workspace_reply_log WHERE task=? AND origin=task")
+            .get(row.task_id) as { status: string } | undefined;
+          if (log && log.status !== "pending") {
+            const settled: DeliveryStatus =
+              log.status === "delivered"
+                ? "delivered"
+                : log.status === "offline" || log.status === "rejected" || log.status === "cancelled"
+                  ? log.status
+                  : "timeout";
+            this.receipts.finish(deliveryId, settled);
+            return this.receipts.get(scope, deliveryId);
+          }
+        }
+      }
+    }
+    return entry;
+  }
+
+  async reply(
+    run: TaskRun,
+    requestId: string,
+    text: string,
+    target?: string,
+    ids: string[] = [],
+    floor = 0,
+    authorize: () => boolean = () => true,
+  ): Promise<ReplyReceipt> {
+    const sql = this.database.sqlite;
+    const conversation = this.database.getConversation(run.conversationId);
+    if (
+      !authorize() ||
+      conversation?.activeRunId !== run.id ||
+      (conversation.agentId !== undefined && conversation.agentId !== run.agentId)
+    ) {
+      return replyRejected(
+        "run_inactive",
+        "Not sent. This run is no longer active in this conversation. Do not resend from an inactive context.",
+      );
+    }
     // A workspace can return work to its owner, but it cannot borrow the
     // owner's cross-host request. Verify the actual dispatch chain first.
-    if (active && this.database.getThread(run.conversationId)?.kind === "side") {
+    if (this.database.getThread(run.conversationId)?.kind === "side") {
       const row = sql.prepare(`SELECT i.task_id FROM task_plans p JOIN task_runs r ON r.id=p.origin_run_id
         JOIN workspace_incoming i ON i.task_id=r.task_id
         WHERE p.task_id=? AND i.id=? AND r.agent_id=? AND json_extract(i.request,'$.manual')=1`)
         .get(run.taskId, requestId, run.agentId);
       if (row) {
         const task = String(row.task_id);
-        const original = this.incomingForRun({ ...run, taskId: task });
-        if (!original?.expectsReply || target && target !== workspaceItemId(original.hostId, original.sourceAgentId))
-          return delivery("rejected");
+        const original = this.inspectIncoming({ ...run, taskId: task });
+        if (!original) {
+          return replyRejected(
+            "reply_not_authorized",
+            "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+          );
+        }
+        const expectedBotId = workspaceItemId(original.incoming.hostId, original.incoming.sourceAgentId);
+        const targetMatches = !target || target === expectedBotId;
+        if (original.authError) {
+          return targetMatches
+            ? replyRejected(
+                "reply_permission_revoked",
+                "Not sent. Reply permission for this request is no longer valid because pairing, workspace, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+              )
+            : replyRejected(
+                "reply_not_authorized",
+                "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+              );
+        }
+        if (!targetMatches) {
+          return replyRejected(
+            "reply_not_authorized",
+            "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+          );
+        }
+        if (!original.incoming.expectsReply) {
+          return replyRejected(
+            "reply_not_expected",
+            "Not sent. The original request did not request a reply. Do not resend.",
+            { requestId, botId: expectedBotId },
+          );
+        }
         sql.prepare("INSERT OR IGNORE INTO workspace_reply_log VALUES (?,?,?,?,?,0)")
           .run(task, run.taskId, text, "original_chat", new Date().toISOString());
-        return { ...delivery("rejected"), reason: "reply_from_original_chat",
-          message: "Not sent. Return the result to the main chat that received this request. Only it can reply." };
+        return {
+          ...delivery("rejected"),
+          reason: "reply_from_original_chat",
+          message: "Not sent. Return the result to the main chat that received this request. Only it can reply.",
+        };
       }
     }
-    const address = target && parseWorkspaceItemId(target);
-    if (active && address) {
+    const address = target ? parseWorkspaceItemId(target) : undefined;
+    if (address) {
       const source = sql.prepare(`SELECT i.task_id,t.status FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
         WHERE i.host_id=? AND i.id=? AND t.agent_id=? AND t.conversation_id=?
         AND json_extract(i.request,'$.sourceAgentId')=? AND coalesce(json_extract(i.request,'$.manual'),0)=0
         AND coalesce(json_extract(i.request,'$.expectsReply'),1)=1`)
-        .get(address.hostId,requestId,run.agentId,run.conversationId,address.id);
+        .get(address.hostId, requestId, run.agentId, run.conversationId, address.id);
       if (source && source.task_id !== run.taskId && terminal.has(String(source.status))) {
-        this.incomingForRun({...run,taskId:String(source.task_id)});
+        const autoInspected = this.inspectIncoming({ ...run, taskId: String(source.task_id) });
+        if (!autoInspected || autoInspected.authError || this.database.getThread(run.conversationId)?.archivedAt) {
+          return replyRejected(
+            "reply_permission_revoked",
+            "Not sent. Reply permission for this request is no longer valid because pairing, workspace, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+          );
+        }
+        const expectedBotId = workspaceItemId(autoInspected.incoming.hostId, autoInspected.incoming.sourceAgentId);
+        if (floor > 0 && !this.hasVisibleReceivedMessage(run.conversationId, floor, requestId, expectedBotId)) {
+          return replyRejected(
+            "reply_not_authorized",
+            "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+          );
+        }
         const confirmed = sql.prepare(`SELECT 1 FROM mail_execution x JOIN mail_entry e ON e.stream=x.stream AND e.id=x.request
-          WHERE x.task=? AND x.request=? AND e.result='confirmed'`).get(source.task_id,requestId);
+          WHERE x.task=? AND x.request=? AND e.result='confirmed'`).get(source.task_id, requestId);
         const receipt = confirmed ? "confirmed" : "unknown";
         sql.prepare("INSERT OR IGNORE INTO workspace_reply_log VALUES (?,?,?,'rejected',?,0)")
-          .run(source.task_id,run.taskId,"automatic_return:"+receipt,new Date().toISOString());
-        return {...delivery("rejected"),reason:"automatic_return",receipt,
-          message:"Automatic return owns this request. Check the original receipt before any further action. Do not resend."};
+          .run(source.task_id, run.taskId, "automatic_return:" + receipt, new Date().toISOString());
+        return {
+          ...delivery("rejected"),
+          reason: "automatic_return",
+          receipt,
+          message: "Automatic return owns this request. Check the original receipt before any further action. Do not resend.",
+        };
       }
     }
-    const previous = this.database.sqlite
+    const previous = sql
       .prepare(
         `SELECT t.id FROM bot_reply_attempts r JOIN tasks t ON t.id=r.task
-      WHERE r.request=? AND t.conversation_id=? AND t.agent_id=?`,
+         LEFT JOIN workspace_incoming i ON i.task_id=t.id
+         WHERE r.request=? AND t.conversation_id=? AND t.agent_id=?
+         ORDER BY CASE WHEN i.host_id=? THEN 0 ELSE 1 END, t.rowid DESC LIMIT 1`,
       )
-      .get(requestId, run.conversationId, run.agentId);
-    const manual = this.database.sqlite.prepare(`SELECT t.id FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
-      WHERE i.id=? AND t.conversation_id=? AND t.agent_id=? AND json_extract(i.request,'$.manual')=1`).get(requestId,run.conversationId,run.agentId);
+      .get(requestId, run.conversationId, run.agentId, address?.hostId ?? null);
+    const manual = sql
+      .prepare(
+        `SELECT t.id FROM workspace_incoming i JOIN tasks t ON t.id=i.task_id
+         WHERE i.id=? AND t.conversation_id=? AND t.agent_id=? AND json_extract(i.request,'$.manual')=1
+         ORDER BY CASE WHEN i.host_id=? THEN 0 ELSE 1 END, t.rowid DESC LIMIT 1`,
+      )
+      .get(requestId, run.conversationId, run.agentId, address?.hostId ?? null);
     const taskId = previous ? String(previous.id) : manual ? String(manual.id) : run.taskId;
-    const incoming = this.incomingForRun({ ...run, taskId });
-    if (!incoming) {
-      const source=this.database.getAssistantMessage(requestId);
-      if(target && (!source || this.database.getTaskRun(source.senderRunId)?.agentId!==target)) return delivery("rejected");
-      return this.assistants.replyMessage(run, requestId, text, this.selectArtifacts(run.conversationId, ids, floor));
+    const inspected = this.inspectIncoming({ ...run, taskId });
+    if (!inspected) {
+      const source = this.database.getAssistantMessage(requestId);
+      if (!source || source.recipientAgentId !== run.agentId || source.route !== "message") {
+        return replyRejected(
+          "reply_not_authorized",
+          "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+        );
+      }
+      const sourceTask = source.taskId ? this.database.getTask(source.taskId) : undefined;
+      const sourceSender = this.database.getTaskRun(source.senderRunId);
+      if (!sourceTask || sourceTask.conversationId !== run.conversationId || !sourceSender) {
+        return replyRejected(
+          "reply_not_authorized",
+          "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+        );
+      }
+      const localTargetMatches = !target || target === sourceSender.agentId;
+      if (floor > 0 && !this.hasVisibleReceivedMessage(run.conversationId, floor, requestId, sourceSender.agentId)) {
+        return replyRejected(
+          "reply_not_authorized",
+          "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+        );
+      }
+      const localAgent = this.database.getAgent(run.agentId);
+      if (
+        !localAgent ||
+        localAgent.status === "paused" ||
+        localAgent.workspacePath !== source.recipientWorkspacePath ||
+        (localAgent.projectId ?? null) !== source.recipientProjectId ||
+        this.database.getThread(run.conversationId)?.archivedAt
+      ) {
+        return localTargetMatches
+          ? replyRejected(
+              "reply_permission_revoked",
+              "Not sent. Reply permission for this request is no longer valid because workspace, project, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+            )
+          : replyRejected(
+              "reply_not_authorized",
+              "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+            );
+      }
+      if (!localTargetMatches) {
+        return replyRejected(
+          "reply_target_mismatch",
+          "Not sent. The target Bot does not match the original requester for this request. Verify the requester Bot ID; do not resend blindly.",
+        );
+      }
+      let artifacts;
+      try {
+        artifacts = this.selectArtifacts(run.conversationId, ids, floor);
+      } catch (error) {
+        if (error instanceof ServiceError) {
+          return replyRejected(
+            "attachment_unavailable",
+            "Not sent. One or more attachments are unavailable in this conversation. Verify attachment access before retrying.",
+            { requestId, botId: sourceSender.agentId },
+          );
+        }
+        throw error;
+      }
+      return this.assistants.replyMessage(run, requestId, text, artifacts, { target, floor });
     }
-    if(target && target!==workspaceItemId(incoming.hostId,incoming.sourceAgentId)) return delivery("rejected");
-    if (
-      incoming.id !== requestId ||
-      incoming.expectsReply === false ||
-      this.database.getConversation(run.conversationId)?.activeRunId !== run.id
-    )
-      return delivery("rejected");
-    await this.requireCapacity(incoming.hostId,incoming.sourceAgentId,text);
-    if (this.database.getConversation(run.conversationId)?.activeRunId!==run.id) return delivery("cancelled");
-    if (this.database.getTask(taskId)?.status === "CANCELLED") return delivery("cancelled");
-    const files = this.selectArtifacts(run.conversationId, ids, floor).map(file => file.id);
-    if(files.length) this.exportArtifacts(files);
-    const claimed=this.database.transaction(()=>{
-      if(!this.assistants.claimReply(taskId,requestId,text,run.id,files)) return false;
-      if(files.length) this.database.sqlite.prepare("INSERT OR IGNORE INTO workspace_reply_files VALUES(?,?,?)")
-        .run(taskId,JSON.stringify(files),floor);
+    const { incoming } = inspected;
+    const expectedBotId = workspaceItemId(incoming.hostId, incoming.sourceAgentId);
+    if (incoming.id !== requestId) {
+      return replyRejected(
+        "reply_not_authorized",
+        "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+      );
+    }
+    if (floor > 0 && !this.hasVisibleReceivedMessage(run.conversationId, floor, requestId, expectedBotId)) {
+      return replyRejected(
+        "reply_not_authorized",
+        "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+      );
+    }
+    const targetMatches = !target || target === expectedBotId;
+    if (inspected.authError || this.database.getThread(run.conversationId)?.archivedAt) {
+      return targetMatches
+        ? replyRejected(
+            "reply_permission_revoked",
+            "Not sent. Reply permission for this request is no longer valid because pairing, workspace, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+          )
+        : replyRejected(
+            "reply_not_authorized",
+            "Not sent. This conversation is not authorized to reply to this request. Do not resend.",
+          );
+    }
+    if (!targetMatches) {
+      return replyRejected(
+        "reply_target_mismatch",
+        "Not sent. The target Bot does not match the original requester for this request. Verify the requester Bot ID; do not resend blindly.",
+      );
+    }
+    if (incoming.expectsReply === false) {
+      return replyRejected(
+        "reply_not_expected",
+        "Not sent. The original request did not request a reply. Do not resend.",
+        { requestId, botId: expectedBotId },
+      );
+    }
+    let files: string[];
+    try {
+      files = this.selectArtifacts(run.conversationId, ids, floor).map(file => file.id).sort();
+    } catch (error) {
+      if (error instanceof ServiceError) {
+        return replyRejected(
+          "attachment_unavailable",
+          "Not sent. One or more attachments are unavailable in this conversation. Verify attachment access before retrying.",
+          { requestId, botId: expectedBotId },
+        );
+      }
+      throw error;
+    }
+    const priorClaim = sql.prepare("SELECT request, fingerprint FROM bot_reply_attempts WHERE task=?").get(taskId);
+    if (priorClaim) {
+      const matches = this.assistants.claimReply(taskId, requestId, text, undefined, files);
+      if (!matches) return this.replyConflictReceipt(run, taskId, incoming);
+      const prior = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId) as
+        | { status: string; deadline: number }
+        | undefined;
+      const scope = { owner: run.agentId, thread: run.conversationId };
+      if (prior?.status === "delivered") {
+        const existing = this.receipts.latest(scope, requestId, expectedBotId);
+        return {
+          ...this.replyStatusMessage("duplicate", expectedBotId, requestId),
+          ...(existing && { deliveryId: existing.deliveryId }),
+        };
+      }
+      if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) {
+        const pending = this.receipts.exposePending(scope, requestId, expectedBotId, Number(prior.deadline), 0);
+        return { ...pending, botId: expectedBotId };
+      }
+      if (prior?.status === "cancelled") {
+        return this.replyStatusMessage("cancelled", expectedBotId, requestId);
+      }
+      if (prior?.status === "rejected") {
+        return this.replyStatusMessage("rejected", expectedBotId, requestId);
+      }
+    }
+    if (this.database.getTask(taskId)?.status === "CANCELLED") {
+      return this.replyStatusMessage("cancelled", expectedBotId, requestId);
+    }
+    try {
+      await this.requireCapacity(incoming.hostId, incoming.sourceAgentId, text);
+    } catch (error) {
+      if (error instanceof ServiceError) {
+        return replyRejected("payload_unsupported", error.message, { requestId, botId: expectedBotId });
+      }
+      throw error;
+    }
+    const latestConversation = this.database.getConversation(run.conversationId);
+    if (!authorize() || latestConversation?.activeRunId !== run.id) {
+      return {
+        ...delivery("cancelled"),
+        reason: "run_inactive",
+        message: "Not sent. This run ended before the reply could be sent. Do not resend from an inactive context.",
+      };
+    }
+    const rechecked = this.inspectIncoming({ agentId: run.agentId, taskId });
+    if (!rechecked || rechecked.authError || this.database.getThread(run.conversationId)?.archivedAt) {
+      return replyRejected(
+        "reply_permission_revoked",
+        "Not sent. Reply permission for this request is no longer valid because pairing, workspace, or thread access changed. Online presence does not grant reply permission. Do not resend.",
+      );
+    }
+    if (this.database.getTask(taskId)?.status === "CANCELLED") {
+      return this.replyStatusMessage("cancelled", expectedBotId, requestId);
+    }
+    if (files.length) {
+      try {
+        this.exportArtifacts(files);
+      } catch (error) {
+        if (error instanceof ServiceError) {
+          return replyRejected("payload_unsupported", error.message, { requestId, botId: expectedBotId });
+        }
+        throw error;
+      }
+    }
+    const claimed = this.database.transaction(() => {
+      if (!this.assistants.claimReply(taskId, requestId, text, run.id, files)) return false;
+      if (files.length) {
+        this.database.sqlite.prepare("INSERT OR IGNORE INTO workspace_reply_files VALUES(?,?,?)")
+          .run(taskId, JSON.stringify(files), floor);
+      }
       return true;
     });
-    if(!claimed) return delivery("rejected");
+    if (!claimed) return this.replyConflictReceipt(run, taskId, incoming);
     return this.sendClaimedReply(run, taskId, incoming, text, files);
   }
 
@@ -276,48 +668,101 @@ export class WorkspaceDelegations {
     const { agentId } = conversation;
     const taskId = String(row[0].task);
     const text = String(row[0].body);
-    const incoming = this.incomingForRun({ agentId, taskId });
-    const stored=this.database.sqlite.prepare("SELECT ids,floor FROM workspace_reply_files WHERE task=?").get(taskId);
-    const current=this.database.unified ? this.database.sqlite.prepare("SELECT history_after_seq FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversationId) : undefined;
-    const files=stored ? this.selectArtifacts(conversationId,JSON.parse(String(stored.ids)),Math.max(Number(stored.floor),Number(current?.history_after_seq??0))).map(file=>file.id) : [];
-    if (!incoming?.expectsReply || incoming.id !== requestId || !this.assistants.claimReply(taskId, requestId, text,undefined,files))
+    const inspected = this.inspectIncoming({ agentId, taskId });
+    if (!inspected) throw new ServiceError(409, "Reply unavailable for retry");
+    if (inspected.authError === "pairing_revoked") throw new ServiceError(403, "Pairing revoked");
+    if (inspected.authError === "workspace_changed" || inspected.authError === "agent_paused") {
       throw new ServiceError(409, "Reply unavailable for retry");
-    return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text,files);
+    }
+    const { incoming } = inspected;
+    const stored = this.database.sqlite.prepare("SELECT ids,floor FROM workspace_reply_files WHERE task=?").get(taskId);
+    const current = this.database.unified ? this.database.sqlite.prepare("SELECT history_after_seq FROM cognition_prompt_baselines WHERE conversation_id=?").get(conversationId) : undefined;
+    const files = stored
+      ? this.selectArtifacts(conversationId, JSON.parse(String(stored.ids)), Math.max(Number(stored.floor), Number(current?.history_after_seq ?? 0))).map(file => file.id).sort()
+      : [];
+    if (!incoming.expectsReply || incoming.id !== requestId || !this.assistants.claimReply(taskId, requestId, text, undefined, files))
+      throw new ServiceError(409, "Reply unavailable for retry");
+    return this.sendClaimedReply({ agentId, conversationId }, taskId, incoming, text, files);
   }
 
-  private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string, files: string[] = []) {
+  private sendClaimedReply(run: Pick<TaskRun, "agentId" | "conversationId">, taskId: string, incoming: Incoming, text: string, files: string[] = []): Promise<ReplyReceipt> | ReplyReceipt {
     const sql = this.database.sqlite;
     const requestId = incoming.id;
     const botId = workspaceItemId(incoming.hostId, incoming.sourceAgentId);
+    const scope = { owner: run.agentId, thread: run.conversationId };
     const deliveryDeadline = Date.now() + botDeliveryTimeoutMs;
-    const prior = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId);
-    if (prior?.status === "delivered") return { ...delivery("duplicate"), botId };
-    if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) return { ...this.receipts.pending({owner:run.agentId,thread:run.conversationId}, requestId, botId, Number(prior.deadline)), botId };
+    const prior = sql.prepare("SELECT status, deadline FROM workspace_reply_log WHERE task=? AND origin=task").get(taskId) as
+      | { status: string; deadline: number }
+      | undefined;
+    if (prior?.status === "delivered") {
+      const existing = this.receipts.latest(scope, requestId, botId);
+      return {
+        ...this.replyStatusMessage("duplicate", botId, requestId),
+        ...(existing && { deliveryId: existing.deliveryId }),
+      };
+    }
+    if (prior?.status === "pending" && Number(prior.deadline) > Date.now()) {
+      const pending = this.receipts.exposePending(scope, requestId, botId, Number(prior.deadline), 0);
+      return { ...pending, botId };
+    }
+    if (prior?.status === "cancelled") {
+      return this.replyStatusMessage("cancelled", botId, requestId);
+    }
+    if (prior?.status === "rejected") {
+      return this.replyStatusMessage("rejected", botId, requestId);
+    }
+    const reserved = this.receipts.open(scope, requestId, botId, deliveryDeadline, randomUUID(), true);
+    let exposed = false;
     sql.prepare(`INSERT INTO workspace_reply_log VALUES (?,?,?,?,?,?)
       ON CONFLICT(task,origin) DO UPDATE SET status=excluded.status, deadline=excluded.deadline`)
       .run(taskId, taskId, text, "pending", new Date().toISOString(), deliveryDeadline);
-    const finish = (status: DeliveryStatus) => {
-      const result = delivery(status);
-      if (sql.isOpen) sql.prepare(`UPDATE workspace_reply_log SET status=? WHERE task=? AND origin=task AND deadline=?`)
-        .run(result.delivered ? "delivered" : status === "timeout" ? "unknown" : status, taskId, deliveryDeadline);
-      return { ...result, botId };
-    };
-    return this.receipts.wait(
-      { owner: run.agentId, thread: run.conversationId },
-      requestId,
-      botId,
-      deliveryDeadline,
-      (async () => {
-        try {
-          const status = await this.mail.queue(incoming.hostId,"bot_reply",requestId,{id:requestId,text,...(files.length ? {attachments:this.exportArtifacts(files)} : {})});
-          return finish(z.enum(["delivered", "duplicate", "pending", "cancelled", "offline", "rejected"]).parse(status));
-        } catch (error) {
-          // A dropped connection can also mean the acknowledgement was lost.
-          return finish(error instanceof ServiceError && error.statusCode === 503 &&
-            error.message === "The target host is offline" ? "offline" : "timeout");
+    const finish = (status: DeliveryStatus): ReplyReceipt => {
+      const result = this.replyStatusMessage(status, botId, requestId);
+      if (sql.isOpen) {
+        sql.prepare(`UPDATE workspace_reply_log SET status=? WHERE task=? AND origin=task AND deadline=?`)
+          .run(result.delivered ? "delivered" : status === "timeout" ? "unknown" : status, taskId, deliveryDeadline);
+        const row = sql.prepare("SELECT notify FROM bot_receipts WHERE kind='internal' AND id=?").get(reserved.deliveryId) as
+          | { notify: number }
+          | undefined;
+        const wasExposed = exposed || (row !== undefined && row.notify !== -2);
+        if (result.delivered) {
+          sql.prepare(`UPDATE bot_receipts SET status='delivered', notify=CASE WHEN notify=-2 THEN -1 ELSE notify END
+            WHERE kind='internal' AND id=?`).run(reserved.deliveryId);
+          return { ...result, deliveryId: reserved.deliveryId };
         }
-      })(),
-    );
+        if (wasExposed) {
+          this.receipts.finish(reserved.deliveryId, status);
+          return result;
+        }
+        this.receipts.confirmReservation(reserved.deliveryId, false);
+        return result;
+      }
+      return result;
+    };
+    const work = (async (): Promise<ReplyReceipt> => {
+      try {
+        const status = await this.mail.queue(incoming.hostId, "bot_reply", requestId, {
+          id: requestId,
+          text,
+          ...(files.length ? { attachments: this.exportArtifacts(files) } : {}),
+        });
+        const parsed = z.enum(["delivered", "duplicate", "pending", "cancelled", "offline", "rejected"]).parse(status);
+        if (parsed === "pending") {
+          exposed = true;
+          if (sql.isOpen) this.receipts.confirmReservation(reserved.deliveryId, true);
+          return { ...this.receipts.get(scope, reserved.deliveryId), botId };
+        }
+        return finish(parsed);
+      } catch (error) {
+        // A dropped connection can also mean the acknowledgement was lost.
+        return finish(
+          error instanceof ServiceError && error.statusCode === 503 && error.message === "The target host is offline"
+            ? "offline"
+            : "timeout",
+        );
+      }
+    })();
+    return this.receipts.waitReserved(reserved, work, () => { exposed = true; });
   }
 
   private acknowledgeOutcome(entry: Outgoing, id: string, status: Snapshot["status"], hasReply: boolean) {
@@ -1152,16 +1597,30 @@ export class WorkspaceDelegations {
     return directory.workspace;
   }
 
-  private incomingForRun(run: Pick<TaskRun, "agentId" | "taskId">): Incoming | undefined {
+  private inspectIncoming(
+    run: Pick<TaskRun, "agentId" | "taskId">,
+  ): { incoming: Incoming; authError: "pairing_revoked" | "workspace_changed" | "agent_paused" | null } | undefined {
     const row = this.database.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id = ?").get(run.taskId);
     if (typeof row?.request !== "string") return;
     const incoming = JSON.parse(row.request) as Incoming;
-    this.requirePeer(incoming.hostId);
+    const directory = this.hosts.connectorDirectory();
+    if (!directory.peers.some(p => p.id === incoming.hostId)) return { incoming, authError: "pairing_revoked" };
     const agent = this.database.getAgent(run.agentId);
     if (!agent || agent.workspacePath !== incoming.workspacePath || (agent.projectId ?? null) !== incoming.projectId) {
+      return { incoming, authError: "workspace_changed" };
+    }
+    if (agent.status === "paused") return { incoming, authError: "agent_paused" };
+    return { incoming, authError: null };
+  }
+
+  private incomingForRun(run: Pick<TaskRun, "agentId" | "taskId">): Incoming | undefined {
+    const inspected = this.inspectIncoming(run);
+    if (!inspected) return;
+    if (inspected.authError === "pairing_revoked") throw new ServiceError(403, "Pairing revoked");
+    if (inspected.authError === "workspace_changed") {
       throw new ServiceError(409, "The recipient Bot's workspace changed after delegation");
     }
-    return incoming;
+    return inspected.incoming;
   }
 
   private ancestors(run: TaskRun): string[] {

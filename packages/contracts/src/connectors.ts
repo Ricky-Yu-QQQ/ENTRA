@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentCloudIdentity } from "./cloud-identity.js";
 
 export const ConnectorKindSchema = z.enum(["github", "gmail", "outlook"]);
 export type ConnectorKind = z.infer<typeof ConnectorKindSchema>;
@@ -94,10 +95,20 @@ export const GitHubDeliverySchema = z.object({
 });
 export type GitHubDelivery = z.infer<typeof GitHubDeliverySchema>;
 
+export interface ConnectorBotInfo {
+  id: string;
+  name: string;
+  providerId?: string;
+  cloudIdentity?: AgentCloudIdentity;
+  connectorCapabilities?: ConnectorKind[];
+}
+
 export interface ConnectorSettings {
   workspaceApplications?: ConnectorKind[];
   availableAccounts?: ConnectorAccount[];
-  connectorHosts?: { id: string; name: string; accounts: string[]; blocked: string[]; bots: { id: string; name: string }[] }[];
+  selfHost?: { id: string; name: string };
+  localBots?: ConnectorBotInfo[];
+  connectorHosts?: { id: string; name: string; accounts: string[]; blocked: string[]; bots: ConnectorBotInfo[] }[];
   github?: { relayUrl?: string; configuredLocally?: boolean; managedAccounts?: string[]; bot: boolean; webhook: boolean; installUrl?: string; rules: GitHubRule[]; deliveries: GitHubDelivery[] };
   accounts: ConnectorAccount[];
   grants: ConnectorGrant[];

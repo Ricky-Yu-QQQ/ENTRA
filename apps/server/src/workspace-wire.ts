@@ -91,9 +91,10 @@ type WorkspaceFrame = z.input<typeof frameSchema>;
 export function replayable(call: WorkspaceCall) {
   if (["agents", "events", "directory", "status"].includes(call.action)) return true;
   const data = call.data;
-  return call.action === "api" && !!data && typeof data === "object" && "method" in data && data.method === "GET" &&
-    "resource" in data && typeof data.resource === "string" &&
-    /^(?:conversations|runs|tasks|channels)(?:[/?]|$)/u.test(data.resource);
+  if (call.action !== "api" || !data || typeof data !== "object" || !("method" in data) || !("resource" in data) ||
+      typeof data.resource !== "string") return false;
+  if (data.method === "GET") return /^(?:conversations|runs|tasks|channels)(?:[/?]|$)/u.test(data.resource);
+  return data.method === "POST" && data.resource === "conversations/usage";
 }
 
 export type RpcDiagnostic = {

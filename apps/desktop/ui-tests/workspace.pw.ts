@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceItemId } from "@entra/contracts";
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
@@ -208,6 +210,109 @@ test("combines metered replies on both paired hosts and recovers after a failed 
     await tab.unrouteAll({ behavior: "wait" });
     await refresh.click();
     await expect(tab.locator(".usage-totals strong").first()).toHaveText("1.25b");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
+test("redacts cross-host DM-derived workspace usage and keeps visible archived workspaces attributed on both hosts", async ({ browser }, info) => {
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--metered");
+  const owner = await openHost(browser, mac);
+  const peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const macHostId = (await (await owner.context.request.get(mac.url + "/api/workspace")).json()).hostId as string;
+    const linuxHostId = (await (await peer.context.request.get(linux.url + "/api/workspace")).json()).hostId as string;
+    await expect.poll(async () => {
+      const hosts = (await (await owner.context.request.get(mac.url + "/api/workspace")).json()).hosts as { id: string; online: boolean }[];
+      return hosts.find((h) => h.id === linuxHostId)?.online;
+    }).toBe(true);
+
+    const visibleSide = (await (await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`, {
+      data: { title: "跨主机可见工作区" },
+    })).json()).conversation as { id: string };
+    const privateSide = (await (await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/side-threads`, {
+      data: { title: "跨主机私密工作区" },
+    })).json()).conversation as { id: string };
+
+    const sendMetered = async (conversationId: string, reply: string, inputTokens: number, cachedInputTokens: number, outputTokens: number) => {
+      const content = "Fixture metered reply: " + JSON.stringify({ reply, inputTokens, cachedInputTokens, outputTokens });
+      await expect(await peer.context.request.post(linux.url + `/api/conversations/${conversationId}/prompt`, { data: { content } })).toBeOK();
+      await expect.poll(async () => {
+        const { messages } = await (await peer.context.request.get(linux.url + `/api/conversations/${conversationId}/messages`)).json();
+        return messages.find((m: { role: string; content: string; traceMetrics?: { inputTokens: number } }) => m.role === "assistant" && m.content === reply)?.traceMetrics?.inputTokens;
+      }).toBe(inputTokens);
+    };
+    await sendMetered(visibleSide.id, "可见工作区计量", 2_000_000, 1_000_000, 200_000);
+    await sendMetered(privateSide.id, "私密工作区计量", 11_021_535, 10_881_848, 32_723);
+    const intake = await (await peer.context.request.post(linux.url + `/api/conversations/${linux.conversationId}/prompt`, {
+      data: { content: "Fixture reply: 跨主机私信入口" },
+    })).json() as { runId: string };
+    await expect.poll(async () => {
+      const { messages } = await (await peer.context.request.get(linux.url + `/api/conversations/${linux.conversationId}/messages`)).json();
+      return messages.some((m: { role: string; runId?: string }) => m.role === "assistant" && m.runId === intake.runId);
+    }).toBe(true);
+
+    const db = new DatabaseSync(join(linux.dataDir, "entra.sqlite"));
+    try {
+      const intakeRun = db.prepare("SELECT task_id FROM task_runs WHERE id=?").get(intake.runId) as { task_id: string };
+      const privateRun = db.prepare("SELECT task_id FROM task_runs WHERE conversation_id=? ORDER BY started_at DESC LIMIT 1").get(privateSide.id) as { task_id: string };
+      db.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
+        .run(macHostId, randomUUID(), intakeRun.task_id, JSON.stringify({ manual: true }));
+      db.prepare("INSERT INTO task_plans (task_id, origin_run_id) VALUES (?, ?)")
+        .run(privateRun.task_id, intake.runId);
+    } finally {
+      db.close();
+    }
+    // Bump total_changes() on the daemon's own SQLite connection so privateWork reloads the seeded durable origins.
+    await expect(await peer.context.request.patch(linux.url + `/api/conversations/${visibleSide.id}/archive`, { data: { archived: false } })).toBeOK();
+
+    const assertBothHosts = async (phase: "active" | "archived") => {
+      for (const [{ tab }, host, isRemote] of [[owner, mac, true], [peer, linux, false]] as const) {
+        await tab.goto(host.url + "/#usage");
+        const totals = tab.locator(".usage-totals strong");
+        // Total across visibleSide + privateSide: input 13,021,535; cached 11,881,848; output 232,723; total 13,254,258; hit 91.2%.
+        await expect(totals).toHaveText(["13.02m", "11.88m", "232.72k", "13.25m", "91.2%"]);
+        const table = tab.locator(".usage-table");
+        const visibleRow = table.locator("tbody tr").filter({ hasText: "跨主机可见工作区" });
+        const expectedHref = `#chat/${encodeURIComponent(isRemote ? `${linuxHostId}~${visibleSide.id}` : visibleSide.id)}`;
+        await expect(visibleRow.getByRole("link", { name: "跨主机可见工作区", exact: true })).toHaveAttribute("href", expectedHref);
+        await expect(visibleRow.locator(".usage-row-owner")).toHaveText("Linux 测试 Bot");
+
+        const restrictedRow = table.locator("tbody tr").filter({ hasText: "受限工作区" });
+        await expect(restrictedRow).toHaveCount(1);
+        await expect(restrictedRow.getByRole("link")).toHaveCount(0);
+        await expect(restrictedRow.locator(".usage-row-owner")).toHaveCount(0);
+        await expect(table).not.toContainText(privateSide.id);
+        await expect(table).not.toContainText("跨主机私密工作区");
+        await expect(restrictedRow).not.toContainText("Linux 测试 Bot");
+        await expect(restrictedRow.getByRole("cell")).toHaveText(["11.02m", "10.88m", "32.72k", "11.05m", "98.7%"]);
+
+        await tab.getByRole("button", { name: "按助手", exact: true }).click();
+        const agentRestricted = table.locator("tbody tr").filter({ hasText: "受限工作区" });
+        await expect(agentRestricted).toHaveCount(1);
+        await expect(agentRestricted.getByRole("link")).toHaveCount(0);
+        await expect(agentRestricted).not.toContainText("Linux 测试 Bot");
+
+        await tab.getByRole("button", { name: "按主机", exact: true }).click();
+        await expect(table.getByRole("row", { name: /Linux fixture/u })).toContainText("13.25m");
+        await tab.getByRole("button", { name: "按助手会话", exact: true }).click();
+        await tab.screenshot({ path: info.outputPath(`usage-privacy-${host === mac ? "mac" : "linux"}-${phase}.png`) });
+      }
+    };
+
+    await assertBothHosts("active");
+    await expect(await peer.context.request.patch(linux.url + `/api/conversations/${visibleSide.id}/archive`, { data: { archived: true } })).toBeOK();
+    const archiveDb = new DatabaseSync(join(linux.dataDir, "entra.sqlite"));
+    try {
+      archiveDb.prepare("UPDATE conversation_threads SET archived_at=? WHERE id=?").run(new Date().toISOString(), privateSide.id);
+    } finally {
+      archiveDb.close();
+    }
+    await assertBothHosts("archived");
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();
@@ -1917,6 +2022,133 @@ test("pages remote history, keeps main chat process details unloaded and restore
     await checkMain();
     await older.click();
     await expect(feed).toContainText("History row 20");
+  } finally {
+    await Promise.all([owner.context.close(), peer.context.close()]);
+    await close();
+  }
+});
+
+test("configures remote memory runtime from another host without leaking local candidates", async ({ browser }, info) => {
+  test.setTimeout(60_000);
+  const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-memory");
+  const owner = await openHost(browser, mac), peer = await openHost(browser, linux);
+  try {
+    const invite = await peer.context.request.post(linux.url + "/api/workspace/invites", { data: { endpoint: linux.url } });
+    await expect(invite).toBeOK();
+    expect((await owner.context.request.post(mac.url + "/api/workspace/join", { data: (await invite.json()).invite })).status()).toBe(204);
+    const { hostId } = await (await peer.context.request.get(linux.url + "/api/workspace")).json();
+    const tab = owner.tab;
+    await tab.reload();
+    await expect(tab.getByRole("button", { name: "Linux 测试 Bot", exact: true })).toBeVisible();
+
+    await tab.getByRole("button", { name: "新建", exact: true }).click();
+    await tab.getByRole("button", { name: "新建助手", exact: true }).click();
+    const form = tab.getByRole("dialog", { name: "新建助手" });
+    await form.getByRole("textbox", { name: "助手名称" }).fill("远端记忆验收");
+
+    // Local host (Mac fixture) does not support memory runtimes.
+    const localMem = form.getByRole("button", { name: "记忆整理模型", exact: true });
+    await expect(localMem).toContainText("当前平台不支持");
+    await localMem.click();
+    await expect(form.locator(".memory-runtime-status-panel")).toContainText("暂不支持隔离后台记忆整理");
+
+    // Switching to Linux host lists only Linux host's memory runtime candidates.
+    await form.getByRole("combobox", { name: "所在主机" }).click();
+    await tab.getByRole("option", { name: "Linux fixture", exact: true }).click();
+    await form.getByRole("button", { name: "运行时和模型" }).click();
+    await form.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    await form.getByRole("button", { name: "新工作区默认模型", exact: true }).click();
+    await form.getByRole("button", { name: "Codex Fast", exact: true }).click();
+    const memTrigger = form.getByRole("button", { name: "记忆整理模型", exact: true });
+    await memTrigger.click();
+    await form.locator(".runtime-picker-panel").getByRole("button", { name: "Codex Fast", exact: true }).click();
+    await expect(memTrigger).toContainText("Codex Fast");
+    await tab.screenshot({ path: info.outputPath("remote-create-memory-picker.png"), animations: "disabled" });
+
+    await form.getByRole("button", { name: "创建助手", exact: true }).click();
+    await expect(form).toBeHidden();
+
+    // Verify all 3 models persisted on Host 1 (Linux fixture) and NOT on Host 0.
+    const readPeerBot = async () =>
+      (await (await peer.context.request.get(linux.url + "/api/agents")).json()).agents
+        .find((a: { name: string }) => a.name === "远端记忆验收");
+    await expect.poll(readPeerBot).toMatchObject({
+      providerId: "codex-app-server",
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+    });
+
+    // Open remote Bot details from Host 0, switch A -> B -> Off, verifying Host 1 matches each step.
+    const relay = `**/api/workspace/hosts/${hostId}/relay`;
+    await tab.getByRole("button", { name: "查看助手资料：远端记忆验收" }).click();
+    const details = tab.getByRole("complementary", { name: "助手资料" });
+    const memRow = details.getByRole("button", { name: "记忆整理模型", exact: true });
+    await expect(memRow).toContainText("Codex Fast");
+    await memRow.click();
+    const popup = tab.getByRole("dialog", { name: "记忆整理模型" });
+    await popup.getByRole("button", { name: "Codex Deep", exact: true }).click();
+    await popup.getByRole("slider", { name: "推理强度" }).press("End");
+    await tab.route(relay, (route) => {
+      const req = route.request().postDataJSON();
+      if (req.method !== "PATCH" || !req.resource.endsWith("/memory-runtime")) return route.fallback();
+      return route.fulfill({ status: 503, json: { message: "The target host is offline" } });
+    });
+    await popup.getByRole("button", { name: "应用", exact: true }).click();
+    await expect(popup.getByRole("alert")).toContainText("目标主机离线，原配置已保留");
+    await tab.unroute(relay);
+    await popup.getByRole("button", { name: "应用", exact: true }).click();
+    await expect(popup).toBeHidden();
+    await expect(memRow).toContainText(/Codex Deep.*高/);
+    await expect.poll(readPeerBot).toMatchObject({
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: { providerId: "codex-app-server", modelName: "codex-deep", reasoningEffort: "high" },
+    });
+
+    // Simulate admin denied, unsupported older daemon, and offline host: never leak local candidates and preserve saved value.
+    let mode: "none" | "forbidden" | "old_daemon" = "forbidden";
+    await tab.route(relay, (route) => {
+      const req = route.request().postDataJSON();
+      if (mode === "none" || req.resource !== "memory-runtimes") return route.fallback();
+      return route.fulfill({
+        status: 403,
+        json: { message: mode === "forbidden" ? "Admin credentials required" : "This operation is outside the workspace connection" },
+      });
+    });
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*无管理权限/);
+    await memRow.click();
+    await expect(popup.locator(".memory-runtime-saved")).toContainText("已保留");
+    await popup.getByRole("button", { name: "取消", exact: true }).click();
+
+    mode = "old_daemon";
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*目标主机不支持/);
+    await tab.unroute(relay);
+
+    await tab.route("**/api/workspace?cached=1", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const target = data.hosts.find((h: { id: string }) => h.id === hostId);
+      if (target) target.online = false;
+      return route.fulfill({ response, json: data });
+    });
+    await tab.reload();
+    await expect(memRow).toContainText(/codex-deep.*高.*主机离线/);
+    await tab.unroute("**/api/workspace?cached=1");
+
+    await tab.reload();
+    await expect(memRow).toContainText(/Codex Deep.*高/);
+    await memRow.click();
+    await popup.getByRole("button", { name: "关闭", exact: true }).click();
+    await expect(popup).toBeHidden();
+    await expect(memRow).toContainText("关闭");
+    await expect.poll(readPeerBot).toMatchObject({
+      modelName: "codex-deep",
+      workspaceRuntime: { providerId: "codex-app-server", modelName: "codex-fast" },
+      memoryRuntime: null,
+    });
   } finally {
     await Promise.all([owner.context.close(), peer.context.close()]);
     await close();

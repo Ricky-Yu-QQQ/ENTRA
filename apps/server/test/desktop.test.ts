@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RuleAssistedDreamProvider, type AuditedDreamRun } from "@entra/cognition";
-import { AssistantChatSchema, MemoryItemSchema, RunnerLoginSchema, workspaceItemId, type Approval, type Message, type TaskEvent } from "@entra/contracts";
+import { AssistantChatSchema, DailyTokenUsageSchema, MemoryItemSchema, RunnerLoginSchema, restrictedUsageId, workspaceItemId, type Approval, type DailyTokenUsage, type Message, type TaskEvent } from "@entra/contracts";
 import { TaskEngine } from "@entra/core";
 import { AntigravityAcpDriver, CodexAppServerDriver, GrokAcpDriver, SimulatedProviderDriver, type AcpMcpServer } from "@entra/providers";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
@@ -386,6 +386,112 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
     held.resolve();
     await app.close();
     prompts.mockRestore();
+    wire.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it("applies explicit and inherited reasoning effort on first turn of draft workspaces", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-draft-effort-"));
+  const fixture = await nativeRunnerFixture(root);
+  const providerId = "codex-app-server";
+  const deep = { providerId, modelName: "codex-deep" };
+  const fast = { providerId, modelName: "codex-fast" };
+  const wire = vi.spyOn(StdioRpc.prototype, "request");
+  const app = createEntraServer(fixture.options);
+  async function api(method: "GET" | "POST" | "PATCH", path: string, status = 200, payload?: object) {
+    const result = await app.inject({ method, url: `/api/${path}`, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(result.statusCode, result.body).toBe(status);
+    return result.json();
+  }
+  const start = async (id: string, content: string) => (await api("POST", `conversations/${id}/prompt`, 202, { content })).runId;
+  const finish = (id: string) => vi.waitFor(async () => {
+    const { run } = await api("GET", `runs/${id}/trace`);
+    expect(run.status, JSON.stringify(run)).toBe("COMPLETED");
+    return run;
+  }, { timeout: 4000 });
+  const lastTurnEffort = () => {
+    const call = wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1] as Record<string, unknown> | undefined;
+    return call && "effort" in call ? call.effort : undefined;
+  };
+  try {
+    await fixture.install("codex");
+    const profile = join(fixture.dataDir, "homes", providerId, ".profile");
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+
+    // 1. Bot=high, workspaceRuntime=medium -> implicit side-thread sends effort=medium; explicit runtime:null sends effort=high.
+    const { conversation: splitMain } = await api("POST", "agents", 201, {
+      name: "Split effort", ...deep, reasoningEffort: "high",
+      workspaceRuntime: { ...deep, reasoningEffort: "medium" }, greetingLanguage: "en",
+    });
+    const inheritedDraft = (await api("POST", `conversations/${splitMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Inherited medium",
+    })).conversation;
+    expect(inheritedDraft.runtimeOverride).toEqual({ ...deep, reasoningEffort: "medium" });
+    await finish(await start(inheritedDraft.id, "Check inherited medium."));
+    expect(lastTurnEffort()).toBe("medium");
+
+    const botDefaultDraft = (await api("POST", `conversations/${splitMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Explicit Bot default", runtime: null,
+    })).conversation;
+    expect(botDefaultDraft.runtimeOverride).toBeNull();
+    await finish(await start(botDefaultDraft.id, "Check Bot default high."));
+    expect(lastTurnEffort()).toBe("high");
+
+    // 2. Bot=null, workspaceRuntime=null -> draft explicit high overrides only this workspace and sends effort=high.
+    const { agent: unsetBot, conversation: unsetMain } = await api("POST", "agents", 201, {
+      name: "Unset effort", ...deep, reasoningEffort: null, greetingLanguage: "en",
+    });
+    expect(unsetBot.reasoningEffort).toBeNull();
+    expect(unsetBot.workspaceRuntime).toEqual({ ...deep, reasoningEffort: null });
+
+    const draftId = randomUUID();
+    const override = { ...deep, reasoningEffort: "high" };
+    const overridden = (await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 201, {
+      title: "Draft high", runtime: override,
+    })).conversation;
+    expect(overridden.runtimeOverride).toEqual(override);
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 200, {
+      title: "Draft high", runtime: override,
+    });
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 409, {
+      title: "Draft high", runtime: { ...deep, reasoningEffort: "medium" },
+    });
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 409, {
+      title: "Draft high", runtime: null,
+    });
+    const { agents } = await api("GET", "agents");
+    expect(agents.find(({ id }: { id: string }) => id === unsetBot.id)).toMatchObject({
+      reasoningEffort: null,
+      workspaceRuntime: { ...deep, reasoningEffort: null },
+    });
+    await finish(await start(overridden.id, "Check explicit high."));
+    expect(lastTurnEffort()).toBe("high");
+
+    // Unmodified draft with unset Bot & workspaceRuntime omits effort on turn/start.
+    const plainDraft = (await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Draft unset",
+    })).conversation;
+    expect(plainDraft.runtimeOverride).toEqual({ ...deep, reasoningEffort: null });
+    await finish(await start(plainDraft.id, "Check unset effort."));
+    expect(lastTurnEffort()).toBeUndefined();
+
+    // 3. Invalid runtime returns 400 without creating a conversation; updating workspaceRuntime leaves existing workspaces intact.
+    const beforeCount = (await api("GET", "conversations")).conversations.length;
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${randomUUID()}`, 400, {
+      title: "Invalid effort", runtime: { ...fast, reasoningEffort: "high" },
+    });
+    expect((await api("GET", "conversations")).conversations).toHaveLength(beforeCount);
+
+    await api("PATCH", `agents/${unsetBot.id}/workspace-runtime`, 200, { ...deep, reasoningEffort: "medium" });
+    const { conversations } = await api("GET", "conversations");
+    expect(conversations.find(({ id }: { id: string }) => id === overridden.id)?.runtimeOverride).toEqual(override);
+    expect(conversations.find(({ id }: { id: string }) => id === plainDraft.id)?.runtimeOverride).toEqual({ ...deep, reasoningEffort: null });
+  } finally {
+    await app.close();
     wire.mockRestore();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
@@ -2905,6 +3011,176 @@ function botEnvelope({targetAgentId, priority=true, ...body}: {
 }) {
   return {target:{type:"agent",id:targetAgentId},priority,...body};
 }
+
+it("redacts cross-host DM-derived workspace usage while attributing visible archived workspaces", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-usage-privacy-"));
+  const fixture = await nativeRunnerFixture(root);
+  const linuxData = join(root, "linux");
+  const mac = createEntraServer({ ...fixture.options, workspaceName: "Mac fixture" });
+  const linux = createEntraServer({ ...fixture.options, dataDir: linuxData, workspaceName: "Linux fixture" });
+  async function api(app: typeof mac, method: "GET" | "POST" | "PATCH", path: string, payload?: object, status = 200) {
+    const response = await app.inject({ method, url: "/api/" + path, payload,
+      headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  const waitReply = async (app: typeof mac, conversationId: string, content: string) =>
+    vi.waitFor(async () => {
+      const { messages } = await api(app, "GET", `conversations/${conversationId}/messages`) as { messages: Message[] };
+      const reply = messages.find((m) => m.role === "assistant" && m.content === content && m.traceMetrics);
+      expect(reply).toBeDefined();
+      return reply!;
+    }, { timeout: 5_000 });
+  try {
+    await fixture.install("codex");
+    for (const dataDir of [fixture.dataDir, linuxData]) {
+      const home = join(dataDir, "homes", "codex-app-server", ".profile");
+      await mkdir(home, { recursive: true });
+      await writeFile(join(home, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    }
+    const targetData = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    const sourceData = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
+    try {
+      const provider = sourceData.getProvider("codex-app-server")!;
+      targetData.upsertProvider({ ...provider, isolatedHomeDir: join(linuxData, "homes", provider.id, ".profile") });
+    } finally {
+      sourceData.close();
+      targetData.close();
+    }
+    const [endpoint] = await Promise.all([mac.listen({ host: "127.0.0.1", port: 0 }), linux.listen({ host: "127.0.0.1", port: 0 })]);
+    const linuxBot = await api(linux, "POST", "agents", { name: "Linux 测试 Bot", providerId: "codex-app-server", greetingLanguage: "zh-CN" }, 201);
+    const { invite } = await api(mac, "POST", "workspace/invites", { endpoint }, 201);
+    await api(linux, "POST", "workspace/join", invite, 204);
+    const macHostId = (await api(mac, "GET", "workspace")).hostId;
+    const linuxHostId = (await api(linux, "GET", "workspace")).hostId;
+    await vi.waitFor(async () => expect((await api(mac, "GET", "workspace")).hosts).toContainEqual(
+      expect.objectContaining({ id: linuxHostId, online: true })), { timeout: 5_000 });
+
+    const { conversation: visibleSide } = await api(linux, "POST", `conversations/${linuxBot.conversation.id}/side-threads`, { title: "可见核对工作区" }, 201);
+    const { conversation: privateSide } = await api(linux, "POST", `conversations/${linuxBot.conversation.id}/side-threads`, { title: "私密派生工作区" }, 201);
+    await api(linux, "POST", `conversations/${linuxBot.conversation.id}/prompt`, {
+      content: `Fixture metered reply: ${JSON.stringify({ reply: "主聊计量", inputTokens: 1000, cachedInputTokens: 500, outputTokens: 100 })}`,
+    }, 202);
+    await api(linux, "POST", `conversations/${visibleSide.id}/prompt`, {
+      content: `Fixture metered reply: ${JSON.stringify({ reply: "可见工作区计量", inputTokens: 2000, cachedInputTokens: 1000, outputTokens: 200 })}`,
+    }, 202);
+    await api(linux, "POST", `conversations/${privateSide.id}/prompt`, {
+      content: `Fixture metered reply: ${JSON.stringify({ reply: "私密工作区计量", inputTokens: 11_021_535, cachedInputTokens: 10_881_848, outputTokens: 32_723 })}`,
+    }, 202);
+    await waitReply(linux, linuxBot.conversation.id, "主聊计量");
+    await waitReply(linux, visibleSide.id, "可见工作区计量");
+    const privateReply = await waitReply(linux, privateSide.id, "私密工作区计量");
+    await vi.waitFor(async () => {
+      const { conversations } = await api(linux, "GET", "conversations") as { conversations: { id: string; activeRunId: string | null }[] };
+      expect(conversations.find((c) => c.id === linuxBot.conversation.id)?.activeRunId).toBeNull();
+    }, { timeout: 5_000 });
+    const intake = await api(linux, "POST", `conversations/${linuxBot.conversation.id}/prompt`, {
+      content: "Fixture reply: 跨主机私信入口",
+    }, 202);
+    await vi.waitFor(async () => {
+      const { messages } = await api(linux, "GET", `conversations/${linuxBot.conversation.id}/messages`) as { messages: Message[] };
+      expect(messages.some((m) => m.role === "assistant" && m.runId === intake.runId)).toBe(true);
+    }, { timeout: 5_000 });
+
+    // Link privateSide's task as derived via task_plans from a cross-host manual DM intake on main.
+    const linuxDb = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    let expectedTotals: { inputTokens: number; cachedInputTokens: number; outputTokens: number; total: number; cacheHitRate: number };
+    try {
+      const intakeRun = linuxDb.getTaskRun(intake.runId)!;
+      const privateRun = linuxDb.getTaskRun(privateReply.runId!)!;
+      linuxDb.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
+        .run(macHostId, randomUUID(), intakeRun.taskId, JSON.stringify({ manual: true }));
+      linuxDb.sqlite.prepare("INSERT INTO task_plans (task_id, origin_run_id) VALUES (?, ?)")
+        .run(privateRun.taskId, intakeRun.id);
+      const raw = linuxDb.listDailyTokenUsage("2000-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z");
+      const inputTokens = raw.reduce((s, r) => s + r.inputTokens, 0);
+      const cachedInputTokens = raw.reduce((s, r) => s + r.cachedInputTokens, 0);
+      const outputTokens = raw.reduce((s, r) => s + r.outputTokens, 0);
+      expectedTotals = {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        total: inputTokens + outputTokens,
+        cacheHitRate: cachedInputTokens / inputTokens,
+      };
+    } finally {
+      linuxDb.close();
+    }
+    // Bump total_changes() on the daemon's own SQLite connection so privateWork reloads the seeded durable origins.
+    await api(linux, "PATCH", `conversations/${visibleSide.id}/archive`, { archived: false });
+
+    const assertUsage = async () => {
+      const local = await api(linux, "GET", "usage?days=30") as { usage: DailyTokenUsage[] };
+      const relayed = await api(mac, "POST", `workspace/hosts/${linuxHostId}/relay`, { method: "GET", resource: "usage?days=30" }) as { usage: DailyTokenUsage[] };
+      const index = await api(linux, "GET", "conversations") as { conversations: { id: string }[] };
+      expect(index.conversations.map((c) => c.id)).toContain(visibleSide.id);
+      expect(index.conversations.map((c) => c.id)).not.toContain(privateSide.id);
+      await api(linux, "GET", `conversations/${privateSide.id}/messages`, undefined, 404);
+      await api(linux, "GET", `conversations/${privateSide.id}/usage`, undefined, 404);
+
+      for (const report of [local, relayed]) {
+        const rows = DailyTokenUsageSchema.array().parse(report.usage);
+        const rawJson = JSON.stringify(report);
+        expect(rawJson).not.toContain(privateSide.id);
+        expect(rawJson).not.toContain("私密派生工作区");
+
+        const visibleMainRow = rows.find((r) => r.conversationId === linuxBot.conversation.id);
+        const visibleSideRow = rows.find((r) => r.conversationId === visibleSide.id);
+        const restrictedRow = rows.find((r) => r.restricted === true);
+        expect(visibleMainRow).toMatchObject({
+          agentId: linuxBot.agent.id,
+          conversationKind: "main",
+          agentName: "Linux 测试 Bot",
+        });
+        expect(visibleSideRow).toMatchObject({
+          agentId: linuxBot.agent.id,
+          conversationTitle: "可见核对工作区",
+          conversationKind: "side",
+          agentName: "Linux 测试 Bot",
+        });
+        expect(restrictedRow).toMatchObject({
+          conversationId: restrictedUsageId,
+          agentId: restrictedUsageId,
+          restricted: true,
+          inputTokens: 11_021_535,
+          cachedInputTokens: 10_881_848,
+          outputTokens: 32_723,
+        });
+        expect(restrictedRow?.conversationTitle).toBeUndefined();
+        expect(restrictedRow?.conversationKind).toBeUndefined();
+        expect(restrictedRow?.agentName).toBeUndefined();
+        expect(JSON.stringify(restrictedRow)).not.toContain(linuxBot.agent.id);
+        expect(JSON.stringify(restrictedRow)).not.toContain("Linux 测试 Bot");
+
+        const inputTokens = rows.reduce((s, r) => s + r.inputTokens, 0);
+        const cachedInputTokens = rows.reduce((s, r) => s + r.cachedInputTokens, 0);
+        const outputTokens = rows.reduce((s, r) => s + r.outputTokens, 0);
+        expect({
+          inputTokens,
+          cachedInputTokens,
+          outputTokens,
+          total: inputTokens + outputTokens,
+          cacheHitRate: cachedInputTokens / inputTokens,
+        }).toEqual(expectedTotals);
+      }
+    };
+
+    await assertUsage();
+    await api(linux, "PATCH", `conversations/${visibleSide.id}/archive`, { archived: true });
+    await api(linux, "PATCH", `conversations/${privateSide.id}/archive`, { archived: true }, 404);
+    const archiveDb = new EntraDatabase(join(linuxData, "entra.sqlite"));
+    try {
+      archiveDb.archiveThread(privateSide.id, new Date().toISOString());
+    } finally {
+      archiveDb.close();
+    }
+    await assertUsage();
+  } finally {
+    await Promise.allSettled([linux.close(), mac.close()]);
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
 
 it.each(["plain","memory"])("resident native idle compaction %s respects opt-in and restores the exact thread",async mode=>{
   const root=await mkdtemp(join(tmpdir(),"entra-idle-native-"));

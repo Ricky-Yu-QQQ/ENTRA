@@ -16,10 +16,10 @@ export class PeerChatCache {
     try { return JSON.parse(row.value); } catch { return; }
   }
 
-  write(workspace: string, host: string, kind: "history" | "trace" | "index", key: string, data: unknown) {
+  write(workspace: string, host: string, kind: "history" | "trace" | "index" | "usage", key: string, data: unknown) {
     const value = JSON.stringify(data);
     const bytes = Buffer.byteLength(value);
-    const limit = (kind === "trace" ? 64 : kind === "history" ? 32 : 8) * 1024 * 1024;
+    const limit = (kind === "trace" ? 64 : kind === "history" ? 32 : kind === "index" ? 8 : 4) * 1024 * 1024;
     if (bytes > limit / 2) return;
     this.db.prepare("INSERT OR REPLACE INTO peer_chat_cache VALUES (?,?,?,?,?,?)")
       .run(workspace, host, kind, key, value, bytes);
@@ -27,6 +27,17 @@ export class PeerChatCache {
       SELECT id FROM (SELECT rowid AS id, sum(bytes) OVER (ORDER BY rowid DESC) AS total
       FROM peer_chat_cache WHERE kind=?) WHERE total > ?
     )`).run(kind, limit);
+  }
+
+  delete(workspace: string, host: string, kind: string, key: string) {
+    this.db.prepare("DELETE FROM peer_chat_cache WHERE workspace=? AND host=? AND kind=? AND key=?")
+      .run(workspace, host, kind, key);
+  }
+
+  clearScope(kind: string, scope: string) {
+    const prefix = scope + ":";
+    this.db.prepare("DELETE FROM peer_chat_cache WHERE kind=? AND substr(key, 1, length(?))=?")
+      .run(kind, prefix, prefix);
   }
 
   clear(host?: string) {

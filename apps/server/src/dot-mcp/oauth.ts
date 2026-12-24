@@ -110,6 +110,7 @@ export function installOAuth(app: FastifyInstance, issuer: string, key: string, 
       return { resource, code: pin, expiresAt: new Date(pinExpires).toISOString() };
     },
     connected: () => !!session && session.until > Date.now(),
+    sessionId: () => (session && session.until > Date.now() ? session.id : undefined),
     disconnect: clear,
     authorize(header: string) {
       const match = /^Bearer (\d{13})\.([\w-]{43})$/.exec(header);

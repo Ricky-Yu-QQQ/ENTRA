@@ -41,7 +41,12 @@ export class BackgroundWaits {
     private tasks: TaskEngine, private peers: WorkspaceDelegations, private connectors: ConnectorService) { this.inputs = new UserInputs(db.sqlite); }
 
   start() {
-    this.db.sqlite.prepare("DELETE FROM background_waits WHERE state!='waiting' AND deadline < ?").run(now() - 30 * 86400000);
+    this.db.sqlite.prepare(`DELETE FROM background_waits WHERE state!='waiting' AND deadline < ?
+      AND NOT EXISTS (
+        SELECT 1 FROM task_runs r JOIN messages m ON m.run_id = r.id
+        WHERE r.task_id = background_waits.id AND r.conversation_id = background_waits.conversation_id
+          AND m.role != 'assistant'
+      )`).run(now() - 30 * 86400000);
     this.timer = setInterval(() => this.tick(), 1000).unref();
     this.tick();
   }

@@ -62,6 +62,56 @@ export class BotReceipts {
     }
     return receipt(row);
   }
+  latest(scope: Scope, request: string, target: string): Receipt | undefined {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT * FROM bot_receipts WHERE notify!=-2 AND kind=? AND owner=? AND thread=? AND request=? AND target=?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(this.kind, scope.owner, scope.thread, request, target) as Row | undefined;
+    if (!row) return;
+    if (row.status === "pending" && row.deadline <= Date.now()) {
+      this.finish(row.id, "timeout");
+      row.status = "timeout";
+    }
+    return receipt(row);
+  }
+  exposeExisting(scope: Scope, request: string, target: string, notify: 0 | -1 = -1): Receipt | undefined {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT * FROM bot_receipts WHERE kind=? AND owner=? AND thread=? AND request=? AND target=?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(this.kind, scope.owner, scope.thread, request, target) as (Row & { notify: number }) | undefined;
+    if (!row) return;
+    if (row.notify === -2) {
+      this.db.sqlite.prepare("UPDATE bot_receipts SET notify=? WHERE kind=? AND id=? AND notify=-2").run(notify, this.kind, row.id);
+    }
+    if (row.status === "pending" && row.deadline <= Date.now()) {
+      this.finish(row.id, "timeout");
+      row.status = "timeout";
+    }
+    return receipt(row);
+  }
+  exposePending(scope: Scope, request: string, target: string, deadline: number, notify: 0 | -1 = 0): Receipt {
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT * FROM bot_receipts WHERE kind=? AND owner=? AND thread=? AND request=? AND target=?
+         AND status='pending' AND deadline>? ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(this.kind, scope.owner, scope.thread, request, target, Date.now()) as (Row & { notify: number }) | undefined;
+    if (row) {
+      if (row.notify === -2) {
+        this.db.sqlite.prepare("UPDATE bot_receipts SET notify=? WHERE kind=? AND id=? AND notify=-2").run(notify, this.kind, row.id);
+      }
+      return receipt(row);
+    }
+    const created = this.open(scope, request, target, deadline, randomUUID(), false);
+    if (notify === -1) {
+      this.db.sqlite.prepare("UPDATE bot_receipts SET notify=-1 WHERE kind=? AND id=?").run(this.kind, created.deliveryId);
+    }
+    return created;
+  }
   pending(scope: Scope, request: string, target: string, deadline: number) {
     const row = this.db.sqlite.prepare(`SELECT * FROM bot_receipts WHERE kind=? AND owner=? AND thread=?
       AND request=? AND target=? AND status='pending' AND deadline>? AND notify!=-2 LIMIT 1`)
@@ -76,6 +126,25 @@ export class BotReceipts {
         "UPDATE bot_receipts SET status=CASE WHEN deadline<=? THEN 'timeout' ELSE ? END WHERE kind=? AND id=? AND status='pending'",
       )
       .run(Date.now(), terminalDelivery.parse(status), this.kind, id);
+  }
+  async waitReserved<T extends { status: DeliveryStatus }>(reserved: Receipt, work: Promise<T>, onPending?: () => void): Promise<T | Receipt> {
+    let timer: NodeJS.Timeout | undefined;
+    const result = await Promise.race([
+      work,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), pendingAfterMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (result) return result;
+    onPending?.();
+    if (!this.stopped && this.db.sqlite.isOpen) {
+      this.confirmReservation(reserved.deliveryId, true);
+    }
+    void work.then(
+      (r) => this.finish(reserved.deliveryId, r.status),
+      () => this.finish(reserved.deliveryId, "rejected"),
+    );
+    return reserved;
   }
   async wait<T extends { status: DeliveryStatus }>(scope: Scope, request: string, target: string, deadline: number, work: Promise<T>) {
     let timer: NodeJS.Timeout | undefined;
@@ -123,6 +192,17 @@ export class BotReceipts {
           AND r.target=json_extract(w.state,'$.targetHostId')||'~'||json_extract(w.state,'$.targetAgentId')
           AND (json_extract(f.value,'$.delivered')=1 OR json_extract(f.value,'$.failure') IN ('offline','timeout','rejected')
             OR json_extract(w.state,'$.status')='CANCELLED')`).run();
+      sql.prepare(`UPDATE bot_receipts AS r SET status=CASE
+          WHEN l.status='delivered' THEN 'delivered'
+          WHEN l.status IN ('offline','rejected','cancelled') THEN l.status
+          ELSE 'timeout' END
+        FROM workspace_reply_log l
+        JOIN workspace_incoming i ON i.task_id=l.task
+        JOIN tasks t ON t.id=l.task
+        WHERE r.kind='internal' AND r.status='pending' AND r.notify!=-2
+          AND l.origin=l.task AND l.status!='pending'
+          AND r.request=i.id AND r.thread=t.conversation_id AND r.owner=t.agent_id
+          AND r.target=i.host_id||'~'||json_extract(i.request,'$.sourceAgentId')`).run();
     }
     sql.prepare("DELETE FROM bot_receipts WHERE kind=? AND deadline<?").run(this.kind, now - 86400000);
     const rows = sql

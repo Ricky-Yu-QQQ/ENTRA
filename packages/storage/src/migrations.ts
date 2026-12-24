@@ -811,7 +811,8 @@ export const migrations: readonly Migration[] = [
       INSERT INTO channels (id, space_id, title, instructions, lead_agent_id, archived_at, created_at, updated_at) SELECT id, space_id, title, instructions, lead_agent_id, archived_at, created_at, updated_at FROM old_channels;
       INSERT INTO channel_members SELECT * FROM old_members;
       INSERT INTO channel_messages SELECT id,channel_id,seq,author_agent_id,content,reply_to_message_id,created_at,run_id,artifacts,NULL FROM old_messages;
-      INSERT INTO channel_deliveries SELECT * FROM old_deliveries;
+      INSERT INTO channel_deliveries (task_id, channel_id, root_message_id, prompt_message_id, public_message_id, depth)
+      SELECT task_id, channel_id, root_message_id, prompt_message_id, public_message_id, depth FROM old_deliveries;
       DROP TABLE old_deliveries;
       DROP TABLE old_members;
       DROP TABLE old_messages;

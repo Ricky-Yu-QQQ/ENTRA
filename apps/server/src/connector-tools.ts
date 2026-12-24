@@ -8,6 +8,7 @@ import { z } from "zod";
 import { githubWriteNames, registerGitHubTools } from "./github-tools.js";
 import type { ConnectorService } from "./connectors.js";
 import type { LocalRunMcpContext } from "./local-mcp.js";
+import { deriveConnectorCapabilities } from "./dot-mcp/identity.js";
 
 // Reads check the Bot grant at invocation. Writes additionally check the operation policy in write().
 export const connectorHandledTools = [
@@ -15,6 +16,7 @@ export const connectorHandledTools = [
   "gmail_search", "gmail_read", "outlook_search", "outlook_read",
   "github_write_issue", ...githubWriteNames, "gmail_send", "outlook_send",
 ];
+export const localRunConnectorCapabilities = deriveConnectorCapabilities(connectorHandledTools);
 const connectionId = z.string().uuid();
 const readLimit = z.number().int().min(1).max(10).default(5);
 const issueNumber = z.number().int().min(1).safe();

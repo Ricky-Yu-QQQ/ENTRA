@@ -5,11 +5,11 @@ import { Avatar, avatarSwatch, resolveAvatarColor } from "./avatar";
 import { t } from "./preferences";
 import { editorCaretRect } from "./ui";
 
-function mentionParts(text: string, agents: readonly Agent[]): { text: string; agent?: Agent }[] {
+function mentionParts(text: string, agents: readonly Agent[]): { start: number; end: number; text: string; agent?: Agent }[] {
   const mentions = [...text.matchAll(/(^|[\s(（])@/gu)];
-  if (!mentions.length) return [{ text }];
+  if (!mentions.length) return [{ start: 0, end: text.length, text }];
   const ordered = [...agents].sort((first, second) => second.name.length - first.name.length);
-  const result: { text: string; agent?: Agent }[] = [];
+  const result: { start: number; end: number; text: string; agent?: Agent }[] = [];
   let start = 0;
   for (const mention of mentions) {
     const position = mention.index + mention[1].length;
@@ -23,10 +23,10 @@ function mentionParts(text: string, agents: readonly Agent[]): { text: string; a
     const agent = explicitId ? named.find(({ id }) => id === explicitId[1]) : named.length === 1 ? named[0] : undefined;
     if (!agent) continue;
     const end = position + 1 + agent.name.length + (explicitId?.[0].length ?? 0);
-    result.push({ text: text.slice(start, position) }, { text: text.slice(position, end), agent });
+    result.push({ start, end: position, text: text.slice(start, position) }, { start: position, end, text: text.slice(position, end), agent });
     start = end;
   }
-  result.push({ text: text.slice(start) });
+  result.push({ start, end: text.length, text: text.slice(start) });
   return result;
 }
 
@@ -137,7 +137,9 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
   });
   const choices = createMemo(() => {
     const current = query();
-    return current ? agents().filter(({ name }) => name.toLocaleLowerCase().includes(current.term)) : [];
+    return current
+      ? agents().filter(({ status }) => status !== "paused").filter(({ name }) => name.toLocaleLowerCase().includes(current.term))
+      : [];
   });
   const isOpen = () => choices().length > 0;
   const dismiss = () => setQuery(undefined);
@@ -180,9 +182,11 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
     const { selectionStart, selectionEnd, value } = field;
     const match = selectionStart === selectionEnd && /(?:^|[\s(（])@([^@\r\n]{0,80})$/u.exec(value.slice(0, selectionStart));
     if (!match) return dismiss();
+    const start = selectionStart - match[1].length - 1;
+    if (mentionParts(value, agents()).some((part) => part.agent && part.start <= start && start < part.end)) return dismiss();
     if (query()?.value === value && query()?.end === selectionStart) return reposition();
     setActive(0);
-    setQuery({ start: selectionStart - match[1].length - 1, end: selectionStart, term: match[1].toLocaleLowerCase(), value });
+    setQuery({ start, end: selectionStart, term: match[1].toLocaleLowerCase(), value });
     reposition();
   }
 
@@ -197,9 +201,22 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
     dismiss();
   }
 
-  function keydown(event: KeyboardEvent): boolean {
-    if (!isOpen()) return false;
+  function keydown(event: KeyboardEvent, field: HTMLTextAreaElement): boolean {
     const { key } = event;
+    if ((key === "Backspace" || key === "Delete") && field.selectionStart === field.selectionEnd) {
+      const cursor = field.selectionStart;
+      const hit = mentionParts(field.value, agents()).find(
+        (part) => part.agent && (key === "Backspace" ? part.end : part.start) === cursor,
+      );
+      if (hit) {
+        event.preventDefault();
+        field.setRangeText("", hit.start, hit.end, "end");
+        write(field.value);
+        dismiss();
+        return true;
+      }
+    }
+    if (!isOpen()) return false;
     if (key === "Escape" || key === "Tab") {
       dismiss();
       if (key === "Tab") return false;
@@ -234,6 +251,7 @@ export function createBotMentions(agents: () => Agent[], write: (value: string) 
           <div role="option" id={`${listId}-${index()}`} aria-selected={active() === index()}
             class="select-option" classList={{ highlighted: active() === index() }}
             onPointerMove={() => setActive(index())} onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => insert(agent)}>
             <Avatar agent={agent} size="tiny" />
             <span>{agent.name}</span>

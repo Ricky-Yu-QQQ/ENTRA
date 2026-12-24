@@ -22,13 +22,14 @@ import { PeerMail } from "./peer-mail.js";
 import { mailReader } from "./mail-reader.js";
 import { WorkspaceChannels } from "./workspace-channels.js";
 import { historyPage, traceVersion } from "./history-page.js";
-import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
+import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema, WorkspaceItemIdSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
+  ChannelDiscussionModeSchema, maxChannelDiscussionLimit,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
 } from "@entra/contracts";
 import { dispatchGitHubEvent, registerGitHubWebhook } from "./github-events.js";
-import { ConnectorRepositorySchema, GitHubRuleSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema } from "@entra/contracts";
+import { ConnectorRepositorySchema, GitHubRuleSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorNicknameSchema, ConnectorRuntimeSchema, parseWorkspaceItemId, workspaceItemId, type ConnectorBotInfo, type ConnectorKind } from "@entra/contracts";
 import {
   dotProviderId, type AgentService, type AppendEvent, AssistantMessaging, ChannelService, containsPath, ConversationService, ExecutionCoordinator, InvalidPairingCodeError,
   isPairCode, loadAgentInstructions, localUserId, maxAgentInstructionsBytes, maxPairingTtlSeconds, PairingService,
@@ -64,6 +65,8 @@ import { deployment, deployWorker, linkWorker, loadWorker, saveWorker, type Pers
 import { deviceLogin, loginRequest } from "./dot-mcp/cloudflare-login.js";
 import { shareDot, revision } from "./dot-mcp/workspace.js";
 import { DotBridge } from "./dot-mcp/bridge.js";
+import { buildLocalDotIdentity, verifyDotCloudIdentity } from "./dot-mcp/identity.js";
+import { localRunConnectorCapabilities } from "./connector-tools.js";
 
 export interface EntraServerOptions {
   startupSignal?: AbortSignal;
@@ -172,6 +175,8 @@ const channelMemberIds = z.array(z.string().trim().min(1).max(193)).min(1).max(3
 const channelBody = z.object({
   title: conversationName, instructions: z.string().trim().max(4000).default(""),
   filterOpen: z.boolean().optional(), leadAgentId: z.string().trim().min(1).max(128).optional(), memberIds: channelMemberIds,
+  discussionMode: ChannelDiscussionModeSchema.optional(),
+  discussionLimit: z.number().int().min(1).max(maxChannelDiscussionLimit).optional(),
 }).strict();
 const channelUpdate = channelBody.extend({ instructions: z.string().trim().max(4000), archived: z.boolean() }).partial().strict();
 const channelMessageBody = z.object({
@@ -321,13 +326,62 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let link: ReturnType<typeof linkWorker> | undefined;
   let deploying = false;
   let login: ReturnType<typeof deviceLogin> | undefined;
+  const wireDotIdentityCallbacks = (bridge: DotBridge) => {
+    bridge.onPrincipalChanged = (previousAgentId) => {
+      connectors?.revokeAgentGrants(previousAgentId);
+      publishResource("workspace_updated", {});
+      workspaceHosts?.connectorPeer?.tick();
+    };
+    bridge.onIdentityChange = () => {
+      publishResource("workspace_updated", {});
+      workspaceHosts?.connectorPeer?.tick();
+    };
+  };
+  const dotCloudContext = (includeProof: boolean) => {
+    const workspaceId = workspaceHosts ? workspaceHosts.connectorDirectory().workspace : undefined;
+    return buildLocalDotIdentity({
+      hostId: workspaceHosts?.id ?? "",
+      agentId: dotId ?? "",
+      worker,
+      workspaceId,
+      bridge: dot,
+      includeProof,
+    });
+  };
+  const agentConnectorCapabilities = (agent: Agent): ConnectorKind[] => {
+    if (agent.providerId !== dotProviderId) return localRunConnectorCapabilities;
+    if (dot && agent.id === dotId) return dot.connectorCapabilities();
+    return [];
+  };
+  const decorateAgent = (agent: Agent, includeProof: boolean): Agent => {
+    const connectorCapabilities = agentConnectorCapabilities(agent);
+    if (agent.providerId !== dotProviderId) return { ...agent, connectorCapabilities };
+    if (dot && agent.id === dotId) {
+      return { ...agent, cloudIdentity: dotCloudContext(includeProof).identity, connectorCapabilities };
+    }
+    return {
+      ...agent,
+      cloudIdentity: { source: "dot_legacy", status: "unverified", reason: "missing_identity" },
+      connectorCapabilities: [],
+    };
+  };
   const bindPersonalDot = (value: PersonalWorker) => {
     const node = workspaceHosts.id.slice(0, 16);
     const bridge = value.mesh
       ? new DotBridge(value.mesh.authKey, undefined, { issuer: value.issuer, route: node + "." })
       : createDotBridge(files.dataDir, { issuer: value.issuer, port: 3293 });
-    dotId = bridge.bind(database!, agents, conversations, journal, channels, assistantMessaging, artifacts, value.mesh?.agentId);
+    wireDotIdentityCallbacks(bridge);
+    const previousWorker = worker;
+    const previousDot = dot;
+    worker = value;
     dot = bridge;
+    try {
+      dotId = bridge.bind(database!, agents, conversations, journal, channels, assistantMessaging, artifacts, value.mesh?.agentId);
+    } catch (error) {
+      worker = previousWorker;
+      dot = previousDot;
+      throw error;
+    }
     bridge.tasks=tasks;
     if (value.mesh) {
       bridge.canDeliver = () => link?.online() === true;
@@ -339,6 +393,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   };
   const updateDot = (value?: PersonalWorker) => {
     const replace = !value || value.issuer !== worker?.issuer || value.mesh?.authKey !== worker?.mesh?.authKey;
+    const previousDotId = dotId;
     if (value) saveWorker(files.dataDir, value);
     else rmSync(join(files.dataDir, "dot-mcp", "worker.json"), { force: true });
     if (!replace && !value?.enabled) dot?.oauth?.disconnect();
@@ -346,6 +401,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     if (replace) dot?.oauth?.disconnect();
     link = undefined;
     if (replace) {
+      if (previousDotId) connectors?.revokeAgentGrants(previousDotId);
       void dot?.close();
       dot = undefined;
       dotId = undefined;
@@ -399,7 +455,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     return options.memoryAdapters ? options.memoryAdapters.get(runtime.providerId)?.(runtime,stop)
       : nativeEnabled ? nativeMemory.provider(runtime,stop,agent,thread) : undefined;
   }
-  const listBots = () => agents.listAgents().filter(a => a.providerId !== dotProviderId || a.id === dotId);
+  const listBots = (includeProof = false) =>
+    agents.listAgents()
+      .filter((a) => a.providerId !== dotProviderId || a.id === dotId)
+      .map((a) => decorateAgent(a, includeProof));
   let conversations: ConversationService;
   let assistantMessaging: AssistantMessaging;
   let channels: ChannelService;
@@ -558,7 +617,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         endpoint: workspaceEndpoint,
         pingTailnet: (host) => tailscale.ping(host),
         embeddedAddress: (hostname) => auth.updateEmbeddedTailnetHost(hostname),
-        listAgents: listBots,
+        listAgents: () => listBots(true),
+        dotVerifier: () => dotCloudContext(false).verifier,
         handle: (call, origin) => call.action === "mail" ? receiveMail(origin,call.data) :
           call.action === "channel_sync" ? peers.sync(origin, call.data) :
           call.action === "channel_status" ? peers.accept(origin, call.data,true) : runWorkspaceRequest(call, app, journal, workspaceDelegations, origin, privacy.visible),
@@ -635,7 +695,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         workspaceHosts.dotPeer = shareDot(workspaceHosts, () => worker, updateDot, () => dot);
       }
       if (worker) bindPersonalDot(worker);
-      else dotId = dot?.bind(database, agents, conversations, journal, channels, assistantMessaging, artifacts);
+      else if (dot) {
+        wireDotIdentityCallbacks(dot);
+        dotId = dot.bind(database, agents, conversations, journal, channels, assistantMessaging, artifacts);
+      }
       if(dot) dot.tasks=tasks;
       workspaceDelegations.dot=()=>dot;
       tasks.reconcileStartup(task => task.agentId === dotId && !!task.leaseOwner && !!dot?.canResume(task.leaseOwner, task.id));
@@ -665,9 +728,79 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (diagnostic === "startup_timeout") app.log.warn({ runnerId: id, phase: "initialize",
           elapsedMs: Math.round(performance.now() - started) }, "Runner startup timed out");
       }
+      integrations.setHostContext({
+        selfHost: () => workspaceHosts.selfInfo(),
+        localBots: (): ConnectorBotInfo[] => {
+          const active = listBots(false).map(({ id, name, providerId, cloudIdentity, connectorCapabilities }) => ({
+            id,
+            name,
+            providerId,
+            ...(cloudIdentity ? { cloudIdentity } : {}),
+            ...(connectorCapabilities ? { connectorCapabilities } : {}),
+          }));
+          const knownIds = new Set(active.map((bot) => bot.id));
+          for (const agentId of integrations.grantedAgentIds()) {
+            if (knownIds.has(agentId) || parseWorkspaceItemId(agentId)) continue;
+            const orphaned = database!.getAgent(agentId);
+            if (!orphaned) continue;
+            knownIds.add(agentId);
+            active.push(
+              orphaned.providerId === dotProviderId
+                ? {
+                    id: orphaned.id,
+                    name: orphaned.name,
+                    providerId: orphaned.providerId,
+                    cloudIdentity: { source: "dot_legacy", status: "unverified", reason: "missing_identity" },
+                    connectorCapabilities: [],
+                  }
+                : {
+                    id: orphaned.id,
+                    name: orphaned.name,
+                    providerId: orphaned.providerId,
+                    connectorCapabilities: localRunConnectorCapabilities,
+                  },
+            );
+          }
+          return active;
+        },
+      });
       if (!localDebug) {
-        integrations.attachWorkspace(workspaceHosts, () => agents.listAgents().map(({ id, name }) => ({ id, name })), dispatchGitHubTask,
-          () => publishResource("workspace_updated", {}));
+        integrations.attachWorkspace(
+          workspaceHosts,
+          () => listBots(true).map(({ id, name, providerId, cloudIdentity, connectorCapabilities }) => ({
+            id,
+            name,
+            providerId,
+            ...(cloudIdentity ? { cloudIdentity } : {}),
+            ...(connectorCapabilities ? { connectorCapabilities } : {}),
+          })),
+          dispatchGitHubTask,
+          () => publishResource("workspace_updated", {}),
+          (hostId, bot): ConnectorBotInfo => {
+            const providerId = bot.providerId ?? workspaceHosts.cachedAgent(hostId, bot.id)?.providerId;
+            if (providerId === dotProviderId) {
+              return {
+                id: workspaceItemId(hostId, bot.id),
+                name: bot.name,
+                providerId,
+                cloudIdentity: verifyDotCloudIdentity({
+                  raw: bot.cloudIdentity,
+                  hostId,
+                  agentId: bot.id,
+                  isLocal: false,
+                  verifier: dotCloudContext(false).verifier,
+                }),
+                connectorCapabilities: bot.connectorCapabilities ?? [],
+              };
+            }
+            return {
+              id: workspaceItemId(hostId, bot.id),
+              name: bot.name,
+              ...(providerId ? { providerId } : {}),
+              ...(bot.connectorCapabilities ? { connectorCapabilities: bot.connectorCapabilities } : {}),
+            };
+          },
+        );
         workspaceHosts.start();
         mail.start();
         workspaceDelegations.start();
@@ -1135,10 +1268,21 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         q: ConnectorRepositorySchema.or(z.string().max(100).regex(/^[a-z0-9_.-]+$/iu)).optional() }).strict(), request.query);
       return connectors!.repositories(id, page, AbortSignal.timeout(20_000), q);
     });
+    const resolveConnectorBotCapabilities = (connectionId: string, agentId: string): ConnectorKind[] => {
+      if (!parseWorkspaceItemId(agentId)) {
+        const agent = database!.getAgent(agentId);
+        if (!agent) throw new ServiceError(404, "Bot not found on this host.");
+        return agent.providerId === dotProviderId && agent.id !== dotId ? [] : agentConnectorCapabilities(agent);
+      }
+      const remoteBot = connectors!.peers?.findBot(connectionId, agentId);
+      if (!remoteBot) throw new ServiceError(404, "Bot not found on this host.");
+      return remoteBot.connectorCapabilities ?? (remoteBot.providerId === dotProviderId ? [] : localRunConnectorCapabilities);
+    };
     routes.post("/api/connectors/github/rules", (request, reply) => {
       requireAdmin(request);
       const rule = parseBody(GitHubRuleSchema, request.body);
-      if (!database!.getAgent(rule.agentId) && !connectors!.peers?.hasBot(rule.connectionId, rule.agentId)) throw new ServiceError(404, "Bot not found on this host.");
+      const capabilities = resolveConnectorBotCapabilities(rule.connectionId, rule.agentId);
+      if (!capabilities.includes("github")) throw new ServiceError(400, "This Bot does not have GitHub tool capability.");
       return reply.code(201).send(connectors!.addRule(rule));
     });
     routes.delete("/api/connectors/github/rules/:id", (request, reply) => {
@@ -1196,8 +1340,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.patch("/api/connectors/grants", (request) => {
       requireAdmin(request);
       const grant = parseBody(ConnectorGrantSchema, request.body);
-      if (!database!.getAgent(grant.agentId) && !connectors!.peers?.hasBot(grant.connectionId, grant.agentId)) throw new ServiceError(404, "Bot not found on this host.");
-      connectors!.setGrant(grant);
+      const capabilities = resolveConnectorBotCapabilities(grant.connectionId, grant.agentId);
+      connectors!.setGrant(grant, capabilities);
       return connectors!.settings();
     });
     routes.post("/api/connectors/grants/revoke", (request) => {
@@ -1331,6 +1475,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       devices: [...pairing.listDevices().filter(({ id }) => !workspaceHosts.controlsDevice(id)), ...workspaceHosts.mobileDevices()],
     }));
     async function revokeDevice(id: string) {
+      workspaceHosts.clearDeviceUsageCache(id);
       const meshDevice = await workspaceHosts.revokeMobileDevice(id);
       const device = !meshDevice || database?.getDevice(id) ? pairing.revokeDevice(id) : meshDevice;
       await deviceChanged(id);
@@ -1478,10 +1623,23 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return item;
       });
     });
-    routes.get("/api/conversations/:id/usage", request => {
+    routes.get("/api/conversations/:id/usage", (request, reply) => {
       const { id } = parseBody(idParams, request.params);
       if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");
+      reply.header("Cache-Control", "no-store");
       return database!.conversationUsage(id);
+    });
+    routes.post("/api/conversations/usage", (request, reply) => {
+      const { ids } = parseBody(z.object({ ids: z.array(WorkspaceItemIdSchema).min(1).max(100) }).strict(), request.body);
+      const unique = [...new Set(ids)];
+      const allowed: string[] = [];
+      const unavailableConversationIds: string[] = [];
+      for (const id of unique) {
+        if (privacy.hidden(id) || !database!.getConversation(id)) unavailableConversationIds.push(id);
+        else allowed.push(id);
+      }
+      reply.header("Cache-Control", "no-store");
+      return { usages: database!.conversationUsages(allowed), unavailableConversationIds };
     });
     routes.get("/api/usage", (request) => {
       const { days } = parseBody(usageQuery, request.query);
@@ -1490,7 +1648,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const start = new Date(end.getTime() - Number(days) * 86400000);
       return { from: start.toISOString().slice(0, 10), until: end.toISOString().slice(0, 10),
         background: nativeMemory.usage(start.getTime(),end.getTime(),id=>privacy.hidden(id)),
-        usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString()) };
+        usage: database!.listDailyTokenUsage(start.toISOString(), end.toISOString(), privacy.hiddenMessageSources()) };
     });
     routes.get("/api/agents", () => ({ agents: listBots() }));
     // Older desktop bookmarks contained only a record ID. Resolve the owning agent without returning other records.
@@ -1524,7 +1682,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const agent = agents.createAgent(input);
       if (input.memoryRuntime !== undefined) database!.sqlite.prepare("INSERT INTO memory_runtime_settings(agent) VALUES(?)").run(agent.id);
       if (workspaceHosts.shared) append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.createdAt });
-      if (!greetingLanguage) return { agent };
+      if (!greetingLanguage) return { agent: decorateAgent(agent, false) };
       const conversation = conversations.createConversation(agent.id, agent.name);
       const message = database!.upsertMessage({
         id: randomUUID(), conversationId: conversation.id, role: "assistant", createdAt: conversation.createdAt,
@@ -1532,7 +1690,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       });
       append({ id: randomUUID(), conversationId: conversation.id, type: "message_added", payload: { message },
         createdAt: message.createdAt });
-      return { agent, conversation, thread: database!.getThread(conversation.id) };
+      return { agent: decorateAgent(agent, false), conversation, thread: database!.getThread(conversation.id) };
     }
 
     routes.post("/api/agents", async (request, reply) => {
@@ -1556,7 +1714,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (receipt.fingerprint !== fingerprint) throw new ServiceError(409, "This creation request belongs to a different draft");
         const conversation = receipt.conversation_id && database!.getConversation(receipt.conversation_id);
         if (!conversation) throw new ServiceError(410, "The Bot's main chat was removed");
-        return { agent: agents.getAgent(conversation.agentId), conversation, thread: database!.getThread(conversation.id) };
+        return { agent: decorateAgent(agents.getAgent(conversation.agentId), false), conversation, thread: database!.getThread(conversation.id) };
       }
       const existing = replay();
       if (existing) return existing;
@@ -1576,7 +1734,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
 
     routes.patch("/api/agents/:id", (request) => {
       const { id } = parseBody(idParams, request.params);
-      return { agent: agents.updateAgentProfile(id, parseBody(updateAgentProfileBody, request.body)) };
+      return { agent: decorateAgent(agents.updateAgentProfile(id, parseBody(updateAgentProfileBody, request.body)), false) };
     });
 
     routes.get("/api/agents/:id/instructions", (request, reply) => {
@@ -1595,18 +1753,39 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return saveAgentInstructions(agents.getWorkspacePath(agents.getAgent(id)), content, expectedVersion);
     });
 
-    routes.get("/api/memory-runtimes", async () => {
+    routes.get("/api/memory-runtimes", async (request, reply) => {
+      requireAdmin(request);
+      reply.header("Cache-Control", "no-store");
       const models = [];
+      let readyCount = 0;
+      let isolationBlocked = false;
       for (const providerId of memoryProviders) {
         if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
-        if (nativeEnabled && !await nativeMemory.available()) continue;
+        readyCount++;
+        if (nativeEnabled && !await nativeMemory.available()) {
+          isolationBlocked = true;
+          continue;
+        }
         for (const model of await agents.listProviderModels(providerId).catch(()=>[])) {
-          models.push({providerId,modelName:model.id,reasoningEfforts:model.reasoningEfforts ?? []});
+          models.push({
+            providerId,
+            modelName: model.id,
+            name: model.name,
+            reasoningEfforts: model.reasoningEfforts ?? [],
+            ...(model.defaultReasoningEffort ? { defaultReasoningEffort: model.defaultReasoningEffort } : {}),
+            ...(model.free ? { free: true } : {}),
+          });
         }
       }
-      return {models};
+      if (models.length) return { models };
+      const reason = !memoryProviders.size ? "unsupported_platform"
+        : !readyCount ? "runtime_unavailable"
+        : isolationBlocked ? "isolation_unavailable"
+        : "no_models";
+      return { models, reason };
     });
     routes.patch("/api/agents/:id/memory-runtime", async request => {
+      requireAdmin(request);
       const { id } = parseBody(idParams,request.params);
       const {runtime} = parseBody(z.object({runtime:ConversationRuntimeSchema.nullable()}).strict(),request.body);
       if (runtime) await validateMemoryRuntime(runtime);
@@ -1617,7 +1796,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         idleJobs?.resetMemoryBaseline(id);
         for (const [thread,controller] of summaries) if (database!.getConversation(thread)?.agentId === id) controller.abort();
         append({id:randomUUID(),type:"workspace_updated",payload:{},createdAt:agent.updatedAt});
-        return {agent};
+        return { agent: decorateAgent(agent, false) };
       });
     });
 
@@ -1628,7 +1807,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       return journal.commit((append) => {
         const agent = agents.setWorkspaceRuntime(id, runtime);
         append({ id: randomUUID(), type: "workspace_updated", payload: {}, createdAt: agent.updatedAt });
-        return { agent };
+        return { agent: decorateAgent(agent, false) };
       });
     });
 
@@ -1636,8 +1815,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id } = parseBody(idParams, request.params);
       const input = parseBody(createAgentBody.pick({ providerId: true, modelName: true, reasoningEffort: true }).strict(), request.body);
       await validateRuntimeModel(agents, input);
-      return { agent: execution!.switchAgentProvider(id, input.providerId,
-        input.modelName === undefined ? undefined : input) };
+      return { agent: decorateAgent(execution!.switchAgentProvider(id, input.providerId,
+        input.modelName === undefined ? undefined : input), false) };
     });
 
     routes.get("/api/tasks", (request) => {
@@ -1982,22 +2161,35 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const conversation = existing ?? conversations.createConversation(agentId, title);
       return reply.code(201).send({ conversation, thread: database!.getThread(conversation.id) });
     });
-    routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", (request, reply) => {
-      const { title, branchMessageId } = parseBody(z.object({ title: conversationName, branchMessageId: requiredText.optional() }).strict(), request.body);
+    routes.post<{ Params: { id: string } }>("/api/conversations/:id/side-threads", async (request, reply) => {
+      const { title, branchMessageId, runtime } = parseBody(z.object({
+        title: conversationName,
+        branchMessageId: requiredText.optional(),
+        runtime: ConversationRuntimeSchema.nullable().optional(),
+      }).strict(), request.body);
       const { draftId } = parseBody(z.object({ draftId: z.string().uuid().optional() }), request.query);
       // Query parameters let older hosts continue accepting the strict side-thread body.
       const id = draftId && !branchMessageId
         ? "draft-" + createHash("sha256").update(JSON.stringify([request.params.id, draftId])).digest("hex")
         : undefined;
-      const existing = id && database!.getConversation(id);
-      if (existing) {
+      const replay = () => {
+        const existing = id && database!.getConversation(id);
+        if (!existing) return;
         const thread = database!.getThread(existing.id);
-        if (thread?.parentThreadId !== request.params.id || existing.title !== title.trim()) {
+        if (thread?.parentThreadId !== request.params.id || existing.title !== title.trim() ||
+            (runtime !== undefined && !sameConversationRuntime(existing.runtimeOverride, runtime))) {
           throw new ServiceError(409, "This workspace draft was already used");
         }
-        return reply.send({ conversation: existing, thread });
-      }
-      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId, { id }));
+        return { conversation: existing, thread };
+      };
+      const existing = replay();
+      if (existing) return reply.send(existing);
+      if (runtime) await validateRuntimeModel(agents, runtime);
+      const replayed = replay();
+      if (replayed) return reply.send(replayed);
+      return reply.code(201).send(conversations.createSideThread(request.params.id, title, branchMessageId, {
+        id, ...(runtime !== undefined ? { runtimeOverride: runtime } : {}),
+      }));
     });
     routes.patch("/api/conversations/:id/runtime", async (request) => {
       const { id } = parseBody(idParams, request.params);
@@ -2055,6 +2247,11 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     routes.post<{ Params: { id: string } }>("/api/channels/:id/stop",async({params},reply)=>{
       await (peers.remote(params.id, "POST", "/stop") ?? channels.cancel(params.id));
       return reply.code(204).send();
+    });
+    routes.post<{ Params: { id: string } }>("/api/channels/:id/continue", async ({ params, body }, reply) => {
+      const input = parseBody(z.object({ root: z.string().uuid().optional() }).strict().default({}), body ?? {});
+      const remote = peers.remote(params.id, "POST", "/continue", input);
+      return reply.code(200).send(remote ? await remote : channels.continueDiscussion(params.id, input.root));
     });
     routes.post<{ Params: { id: string } }>("/api/channels/:id/messages", { bodyLimit: maxChatRequestBytes }, async (request, reply) => {
       const input = parseBody(channelMessageBody, request.body);
@@ -2128,7 +2325,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { id, messageId } = parseBody(z.object({ id: requiredText, messageId: requiredText }), request.params);
       const { version } = parseBody(z.object({ version: z.string().regex(/^[a-f0-9]{64}$/u) }), request.query);
       const row = database!.getMessage(messageId);
-      if (!row || row.conversationId !== id) throw new ServiceError(404, "Message not found");
+      if (!row || row.conversationId !== id || database!.isHiddenBackgroundWaitPrompt(row.id)) throw new ServiceError(404, "Message not found");
       const { traceSteps } = MessageSchema.parse(row);
       if (traceVersion(traceSteps) !== version) throw new ServiceError(409, "Message trace changed");
       return processView(traceSteps, parseBody(processQuery, request.query));
@@ -2330,6 +2527,16 @@ function disconnectRevokedDevice(socket: websocket.WebSocket): Promise<void> {
     });
     socket.close(deviceRevokedCloseCode, "Device revoked");
   });
+}
+
+function sameConversationRuntime(
+  left: z.infer<typeof ConversationRuntimeSchema> | null | undefined,
+  right: z.infer<typeof ConversationRuntimeSchema> | null | undefined,
+): boolean {
+  if (!left || !right) return !left && !right;
+  return left.providerId === right.providerId &&
+    left.modelName === right.modelName &&
+    (left.reasoningEffort ?? null) === (right.reasoningEffort ?? null);
 }
 
 async function validateRuntimeModel(

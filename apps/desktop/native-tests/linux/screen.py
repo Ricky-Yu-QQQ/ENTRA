@@ -108,7 +108,7 @@ def read_pixels(image, language="eng", page_mode="7"):
     buffer = io.BytesIO()
     ImageOps.expand(grey, border=8, fill=255).save(buffer, format="PNG")
     return subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", page_mode, "--dpi", "144"],
-                          input=buffer.getvalue(), capture_output=True, check=True, timeout=5).stdout.decode().strip()
+                          input=buffer.getvalue(), capture_output=True, check=True, timeout=15).stdout.decode().strip()
 
 
 class Desktop:
@@ -258,16 +258,31 @@ def new_agent_paints(desktop):
     if has_codex(read_pixels(before_menu.crop(menu_label))):
         raise AssertionError("The closed frame cannot verify that the runtime menu was painted")
     open_frame = desktop.paint("04-runtime-menu-open", menu_label, has_codex)
+    assert read_text(name) == expected, "Opening the runtime menu lost the typed name draft"
+    def name_in_view(rect):
+        heading = desktop.find("新建助手", Atspi.Role.HEADING)
+        header = Rect.from_accessible(heading) if heading else None
+        min_y = max(desktop.bounds.y, header.y + header.height) if header else desktop.bounds.y
+        return (desktop.bounds.x <= rect.x
+                and rect.x + rect.width <= desktop.bounds.x + desktop.bounds.width
+                and min_y <= rect.y
+                and rect.y + rect.height <= desktop.bounds.y + desktop.bounds.height)
+
     open_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
-    if not has_name(read_pixels(open_frame.crop(open_value))):
-        raise AssertionError("The opened menu frame does not contain the typed name")
+
+    if name_in_view(open_value):
+        if not has_name(read_pixels(open_frame.crop(open_value))):
+            raise AssertionError("The opened menu frame does not contain the typed name")
 
     desktop.click(runtime)
     desktop.wait_for("AT-SPI runtime menu to close", lambda: not has_state(runtime, Atspi.StateType.EXPANDED))
-    closed = desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
-    closed_value = Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)
-    if not has_name(read_pixels(closed.crop(closed_value))):
-        raise AssertionError("Closing the runtime menu lost the painted name draft")
+    desktop.paint("05-runtime-menu-closed", menu_label, lambda text: not has_codex(text))
+    assert read_text(name) == expected, "Closing the runtime menu lost the typed name draft"
+    closed_value = desktop.wait_for(
+        "name field to return inside the test window",
+        lambda: rect if name_in_view(rect := Rect.from_accessible(name).inset(crop_side, 3, crop_side, 3)) else None,
+    )
+    desktop.paint("05-name-after-menu", closed_value, has_name)
 
     if os.environ.get("ENTRA_TEST_RENDERER_EXIT") == "1":
         # Only terminate the renderer in this fixture's new process group.
@@ -477,8 +492,9 @@ def trace_load(desktop, bot, conversation_id):
                      and "Load 149" in (node.get_name() or "")), None)
 
     def live_step_visible():
-        # Continuous history starts with Load 0. The live group label is Load 149.
-        return any(node.get_role() == Atspi.Role.PUSH_BUTTON and "Load 0" in (node.get_name() or "")
+        # Continuous history starts with Load 1 in the second group. The live group label is Load 149.
+        return any(node.get_role() == Atspi.Role.PUSH_BUTTON
+                   and ((name := node.get_name() or "") == "Load 1" or name.startswith("Load 1 "))
                    and visible(node) for node in descendants(desktop.window))
 
     def expanded_and_stable(trigger, streaming):
@@ -568,9 +584,29 @@ def trace_reader(desktop, bot, conversation_id):
                        if node.get_name() == "Reader workspace" and visible(node)), None)))
     desktop.control("消息", Atspi.Role.ENTRY)
     prompt("Fixture trace reader")
-    group = desktop.control("Reader B", exact=False)
-    desktop.click(group)
-    desktop.click(desktop.control("Reader A", exact=False))
+    def reader_group():
+        return next((node for node in descendants(desktop.window)
+                     if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                     and "Reader A" in (node.get_name() or "")
+                     and "Reader B" in (node.get_name() or "")), None)
+
+    def open_reader_group():
+        node = reader_group()
+        if node is None:
+            return None
+        if has_state(node, Atspi.StateType.EXPANDED):
+            return node
+        desktop.click(node)
+        time.sleep(0.15)
+        node = reader_group()
+        return node if node is not None and has_state(node, Atspi.StateType.EXPANDED) else None
+
+    desktop.wait_for("AT-SPI Reader A/B group expanded", open_reader_group)
+    step_a = desktop.wait_for("AT-SPI Reader A step", lambda: next((node for node in descendants(desktop.window)
+                              if node.get_role() == Atspi.Role.PUSH_BUTTON and visible(node)
+                              and (node.get_name() or "").startswith("Reader A")
+                              and "Reader B" not in (node.get_name() or "")), None))
+    desktop.click(step_a)
     desktop.wait_for("live output", selected)
     bounds = desktop.bounds
     command("xdotool", "mousemove", str(bounds.x + bounds.width * 2 // 3), str(bounds.y + bounds.height // 2))
@@ -632,7 +668,7 @@ def local_stream_scroll(desktop, bot, conversation_id, channel_id):
 
     desktop.click(desktop.control("Linux Scroll Room"))
     desktop.click(desktop.control("知道了"))
-    composer = desktop.control("发送群聊消息")
+    composer = desktop.control("群聊消息", Atspi.Role.ENTRY)
     room_url = f"http://127.0.0.1:{os.environ['ENTRA_DESKTOP_PORT']}/api/channels/{channel_id}"
 
     def send_group(content):

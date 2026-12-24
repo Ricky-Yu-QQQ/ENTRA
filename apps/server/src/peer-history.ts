@@ -3,6 +3,9 @@ import type { PeerChatCache } from "@entra/storage";
 import { z } from "zod";
 import { traceVersion } from "./history-page.js";
 
+const latestMessageSeq = (messages: readonly { seq?: number }[]) =>
+  messages.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
+
 const pageSchema = z.object({
   messages: MessageSchema.array(), historyVersion: z.string().regex(/^\d+-[\da-f]{64}$/u),
   pageStart: z.number().int().nonnegative(), from: z.number().int().nonnegative(),
@@ -69,6 +72,7 @@ export function rememberPeerRead(cache: PeerChatCache, workspace: string, host: 
     page.replyPositions = merge(previous.replyPositions, page.replyPositions);
   }
   if (page.pageStart + page.messages.length === Number(page.historyVersion.split("-")[0])) {
+    if (previous && latestMessageSeq(page.messages) < latestMessageSeq(previous.messages)) return;
     cache.write(workspace, host, "history", match[1], page);
   }
 }

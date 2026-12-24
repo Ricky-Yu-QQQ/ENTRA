@@ -1,4 +1,5 @@
 import { UsageRing } from "./usage-ring";
+import type { UsageStore } from "./usage-store";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { Agent, Conversation } from "@entra/contracts";
 import { Archive, Check, Pin, Plus, Search, Waypoints } from "./icons";
@@ -24,6 +25,7 @@ export function ConversationTabs(p: {
   chats: readonly Conversation[];
   selected: string;
   pinned: string;
+  usage: UsageStore;
   open(id: string): void;
   activity(chat: Conversation): ChatActivity;
   archiveAction(id: string): {
@@ -52,10 +54,11 @@ export function ConversationTabs(p: {
       activity: p.activity(chat),
       pinned: p.pinned === chat.id,
       archivedAt: p.archivedAt(chat.id),
+      updatedAt: chat.updatedAt as string | undefined,
     }));
     if (!selected()) rows.unshift({
       id: "", title: p.mainId ? t("新对话", "New chat") : p.agent.name,
-      preview: undefined, activity: undefined, pinned: false, archivedAt: undefined,
+      preview: undefined, activity: undefined, pinned: false, archivedAt: undefined, updatedAt: undefined,
     });
     return rows;
   });
@@ -154,7 +157,7 @@ export function ConversationTabs(p: {
           <span class="conversation-running">{activityLabel(entry().activity)}</span>
         </Show>
       </button>
-      <Show when={id}><UsageRing id={id} running={entry().activity === "running"} /></Show>
+      <Show when={id}><UsageRing id={id} running={entry().activity === "running"} updated={entry().updatedAt} usage={p.usage} /></Show>
       <Show when={id && !entry().archivedAt}>
         <IconButton icon={Pin} class="conversation-pin" active={entry().pinned}
           label={current() ? (entry().pinned ? t("取消置顶当前对话", "Unpin chat") : t("置顶当前对话", "Pin chat"))

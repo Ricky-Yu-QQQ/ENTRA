@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { checkField, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
+import { checkField, restrictedUsageId, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Turn, Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
   ProviderProfile, ReplyPosition, Routine, Skill, Task, TaskEvent, TaskRun,
@@ -36,16 +36,41 @@ export type AssistantMessageRecord = typeof schema.assistantMessages.$inferSelec
 type AssistantChatScope = Pick<Conversation, "agentId" | "projectId" | "workspacePath">;
 export type ChannelDelivery = typeof schema.channelDeliveries.$inferSelect;
 
-export const threadHistoryRoles = `(role IN ('user', 'assistant') OR (role = 'system' AND (
-  id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
-  OR id IN (SELECT message_id FROM thread_branch_messages)
+function isBackgroundWaitTaskSql(runAlias: string, conversationExpr: string, unified: boolean): string {
+  const unifiedMatch = unified
+    ? ` OR EXISTS (SELECT 1 FROM turn_metadata bg_tm WHERE bg_tm.id = ${runAlias}.task_id AND bg_tm.origin_kind = 'resume' AND bg_tm.source = 'chat')`
+    : "";
+  return `(EXISTS (SELECT 1 FROM background_waits bg_w WHERE bg_w.id = ${runAlias}.task_id AND bg_w.conversation_id = ${conversationExpr} AND coalesce(json_extract(bg_w.spec, '$.onComplete'), 'resume') = 'resume') OR EXISTS (SELECT 1 FROM assistant_messages bg_mail WHERE bg_mail.task_id = ${runAlias}.task_id AND bg_mail.dedupe_key = 'background:' || ${runAlias}.task_id)${unifiedMatch})`;
+}
+
+function directHiddenBackgroundWaitPromptSql(alias: string, unified: boolean): string {
+  const realPromptTask = `EXISTS (SELECT 1 FROM tasks bg_q WHERE bg_q.id = ${alias}.id AND bg_q.conversation_id = ${alias}.conversation_id AND bg_q.source = 'chat' AND CASE WHEN json_valid(bg_q.checkpoint_json) THEN json_extract(bg_q.checkpoint_json, '$.type') = 'chat-prompt' ELSE 0 END)`;
+  const confirmedSteer = unified
+    ? ` OR EXISTS (SELECT 1 FROM confirmed_steers bg_cs WHERE bg_cs.message_id = ${alias}.id AND bg_cs.run_id = ${alias}.run_id)`
+    : "";
+  const waitTaskUser = isBackgroundWaitTaskSql("bg_r", `${alias}.conversation_id`, unified);
+  const waitTaskSystem = isBackgroundWaitTaskSql("bg_r", `${alias}.conversation_id`, false);
+  return `((${alias}.role = 'user' AND ${alias}.run_id IS NOT NULL AND NOT (${realPromptTask}${confirmedSteer}) AND EXISTS (SELECT 1 FROM task_runs bg_r WHERE bg_r.id = ${alias}.run_id AND bg_r.conversation_id = ${alias}.conversation_id AND ${waitTaskUser})) OR (${alias}.role = 'system' AND ${alias}.run_id IS NOT NULL AND coalesce(json_extract(${alias}.assistant_interaction, '$.backgroundNotice'), 0) = 0 AND json_extract(${alias}.assistant_interaction, '$.approvalId') IS NULL AND coalesce(json_extract(${alias}.assistant_interaction, '$.kind'), '') NOT IN ('sent', 'reply') AND EXISTS (SELECT 1 FROM task_runs bg_r WHERE bg_r.id = ${alias}.run_id AND bg_r.conversation_id = ${alias}.conversation_id AND ${waitTaskSystem})))`;
+}
+
+export function hiddenBackgroundWaitPromptSql(alias = "messages", unified = false): string {
+  return `(${directHiddenBackgroundWaitPromptSql(alias, unified)} OR (${alias}.run_id IS NULL AND EXISTS (SELECT 1 FROM thread_branch_messages bg_bm JOIN messages bg_src ON bg_src.id = bg_bm.source_message_id WHERE bg_bm.message_id = ${alias}.id AND ${directHiddenBackgroundWaitPromptSql("bg_src", unified)})))`;
+}
+
+function threadHistoryRolesSql(alias = "messages"): string {
+  return `(${alias}.role IN ('user', 'assistant') OR (${alias}.role = 'system' AND (
+  ${alias}.id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
+  OR ${alias}.id IN (SELECT message_id FROM thread_branch_messages)
   OR EXISTS (
-    SELECT 1 FROM task_runs r WHERE r.id = messages.run_id AND (
+    SELECT 1 FROM task_runs r WHERE r.id = ${alias}.run_id AND (
       EXISTS (SELECT 1 FROM assistant_messages mail WHERE mail.task_id = r.task_id)
       OR EXISTS (SELECT 1 FROM channel_deliveries room WHERE room.task_id = r.task_id)
     )
   )
 )))`;
+}
+
+export const threadHistoryRoles = `(${threadHistoryRolesSql("messages")} AND NOT ${hiddenBackgroundWaitPromptSql("messages", false)})`;
 
 type MemoryRow = typeof schema.memories.$inferSelect;
 type MemorySourceRow = typeof schema.memorySources.$inferSelect;
@@ -161,6 +186,50 @@ export class EntraDatabase {
       if (this.unified) ensureExecutionRules(this.sqlite);
       if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE name='memory_runtime'").get())
         this.sqlite.exec("ALTER TABLE agents ADD COLUMN memory_runtime TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channels') WHERE name='discussion_mode'").get())
+        this.sqlite.exec("ALTER TABLE channels ADD COLUMN discussion_mode TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channels') WHERE name='discussion_limit'").get())
+        this.sqlite.exec("ALTER TABLE channels ADD COLUMN discussion_limit INTEGER");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_notice_id'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_notice_id TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_task_id'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_task_id TEXT");
+      if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_revision'").get())
+        this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_revision INTEGER");
+      this.sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS channel_review_wakes (
+          ticket INTEGER PRIMARY KEY,
+          thread TEXT NOT NULL REFERENCES channel_progress(thread) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          root TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+          prompt TEXT NOT NULL REFERENCES channel_messages(id) ON DELETE CASCADE,
+          notice_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+          work_task_id TEXT NOT NULL,
+          revision INTEGER NOT NULL DEFAULT 0,
+          result_message_id TEXT,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          active TEXT UNIQUE,
+          state TEXT NOT NULL DEFAULT 'queued'
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS channel_review_wakes_task_rev
+          ON channel_review_wakes(work_task_id, revision) WHERE revision > 0;
+        CREATE INDEX IF NOT EXISTS channel_review_wakes_thread_state
+          ON channel_review_wakes(thread, state);
+        CREATE TABLE IF NOT EXISTS channel_rounds (
+          root TEXT PRIMARY KEY REFERENCES channel_messages(id) ON DELETE CASCADE,
+          channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          bonus_limit INTEGER NOT NULL DEFAULT 0,
+          paused_reason TEXT,
+          paused_count INTEGER,
+          paused_limit INTEGER,
+          paused_at TEXT,
+          stopped_at TEXT,
+          loop_reset_seq INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS channel_rounds_channel_idx
+          ON channel_rounds(channel_id, updated_at);
+      `);
       if (version === 41 && this.sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='peer_in'").get()) {
         this.transaction(() => {
           const legacy = ["peer_tasks","peer_in","peer_out","work_origins","internal_receipts","execution_events","result_attachments"];
@@ -280,11 +349,12 @@ export class EntraDatabase {
   deleteProvider = (id: string): boolean => this.providers.deleteById(id);
 
   upsertAgent = (value: Agent): Agent => {
-    const workspaceRuntime = value.workspaceRuntime ?? this.getAgent(value.id)?.workspaceRuntime ??
-      (value.modelName?.trim() ? { providerId: value.providerId, modelName: value.modelName,
-        reasoningEffort: value.reasoningEffort ?? null } : null);
-    const memoryRuntime = value.memoryRuntime === undefined ? this.getAgent(value.id)?.memoryRuntime ?? null : value.memoryRuntime;
-    return this.agents.upsert({ ...value, workspaceRuntime, memoryRuntime });
+    const { cloudIdentity: _cloudIdentity, connectorCapabilities: _connectorCapabilities, ...row } = value;
+    const workspaceRuntime = row.workspaceRuntime ?? this.getAgent(row.id)?.workspaceRuntime ??
+      (row.modelName?.trim() ? { providerId: row.providerId, modelName: row.modelName,
+        reasoningEffort: row.reasoningEffort ?? null } : null);
+    const memoryRuntime = row.memoryRuntime === undefined ? this.getAgent(row.id)?.memoryRuntime ?? null : row.memoryRuntime;
+    return this.agents.upsert({ ...row, workspaceRuntime, memoryRuntime });
   };
   getAgent = (id: string): Agent | undefined => this.agents.get(id);
   listAgents = (providerId?: string): Agent[] => this.agents.list(
@@ -330,18 +400,20 @@ export class EntraDatabase {
   }
 
   upsertConversation(value: Conversation, thread?: { spaceId?: string; kind: ConversationThread["kind"];
-    parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]> }): Conversation {
+    parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    explicitRuntime?: boolean }): Conversation {
     if (this.conversationThreads.get(value.id)) return this.conversations.upsert(value);
     return this.transaction(() => {
       const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
       const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
       const workspace = scope?.kind === "side" || scope?.kind === "task";
-      const conversation = this.conversations.upsert(workspace && !value.runtimeOverride
+      const conversation = this.conversations.upsert(workspace && !thread?.explicitRuntime && !value.runtimeOverride
         ? { ...value, runtimeOverride: this.getAgent(value.agentId)?.workspaceRuntime } : value);
       if (!this.conversationThreads.get(value.id)) {
         const workspaceOrigin = scope?.kind === "side" ? thread?.workspaceOrigin ?? "user" : null;
         this.conversationThreads.insert({
-          ...scope, id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
+          id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
+          parentThreadId: scope?.parentThreadId, branchMessageId: scope?.branchMessageId,
           workspaceOrigin, autoArchive: workspaceOrigin === "bot",
         });
       }
@@ -406,11 +478,40 @@ export class EntraDatabase {
     return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
   }
 
+  visibleMessagesFilter(alias = "messages"): string {
+    return `NOT ${hiddenBackgroundWaitPromptSql(alias, this.unified)}`;
+  }
+
+  threadHistoryFilter(alias = "messages"): string {
+    return `(${threadHistoryRolesSql(alias)} AND ${this.visibleMessagesFilter(alias)})`;
+  }
+
+  isBackgroundWaitResumeTask(taskId: string, conversationId?: string): boolean {
+    const scope = conversationId === undefined ? "" : " AND conversation_id = ?";
+    const args = conversationId === undefined ? [taskId] : [taskId, conversationId];
+    if (this.sqlite.prepare(
+      `SELECT 1 FROM background_waits WHERE id = ?${scope} AND coalesce(json_extract(spec, '$.onComplete'), 'resume') = 'resume' LIMIT 1`,
+    ).get(...args)) return true;
+    if (this.sqlite.prepare(
+      "SELECT 1 FROM assistant_messages WHERE task_id = ? AND dedupe_key = 'background:' || ? LIMIT 1",
+    ).get(taskId, taskId)) return true;
+    if (this.unified && this.sqlite.prepare(
+      `SELECT 1 FROM turn_metadata WHERE id = ?${scope} AND origin_kind = 'resume' AND source = 'chat' LIMIT 1`,
+    ).get(...args)) return true;
+    return false;
+  }
+
+  isHiddenBackgroundWaitPrompt(messageId: string): boolean {
+    return !!this.sqlite.prepare(
+      `SELECT 1 FROM messages WHERE id = ? AND ${hiddenBackgroundWaitPromptSql("messages", this.unified)} LIMIT 1`,
+    ).get(messageId);
+  }
+
   latestAssistantReplies(hiddenSources: readonly string[] = []): Record<string, number> {
     const rows = this.sqlite.prepare(`
       WITH excluded AS (SELECT value FROM json_each(?))
       SELECT id, (
-        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND (
+        SELECT seq FROM messages WHERE conversation_id = conversations.id AND ${visibleMessageSource} AND ${this.visibleMessagesFilter("messages")} AND (
           role = 'assistant' OR json_extract(assistant_interaction, '$.kind') IN ('received', 'reply')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
@@ -427,7 +528,7 @@ export class EntraDatabase {
       SELECT c.id, m.seq, substr(ltrim(m.content, char(9, 10, 13, 32)), 1, 240) AS content,
         json_array_length(m.artifacts) AS attachmentCount
       FROM conversations AS c JOIN messages AS m ON m.id = (
-        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND assistant_interaction IS NULL AND (
+        SELECT id FROM messages WHERE conversation_id = c.id AND ${visibleMessageSource} AND ${this.visibleMessagesFilter("messages")} AND assistant_interaction IS NULL AND (
           role IN ('user', 'assistant')
           OR id IN (SELECT reply_message_id FROM assistant_messages WHERE reply_message_id IS NOT NULL)
         )
@@ -468,15 +569,17 @@ export class EntraDatabase {
 
   getMessage = (id: string): MessageRecord | undefined => this.messages.get(id);
   listMessages = (conversationId: string): MessageRecord[] => this.messages.list(
-    eq(schema.messages.conversationId, conversationId), [asc(schema.messages.seq)],
+    and(eq(schema.messages.conversationId, conversationId), sql.raw(this.visibleMessagesFilter("messages"))),
+    [asc(schema.messages.seq)],
   );
 
   promptReceipt(conversationId: string, runId: string, requestId?: string): MessageRecord | undefined {
     const id = requestId ?? this.sqlite.prepare(
-      "SELECT id FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' ORDER BY seq LIMIT 1"
+      `SELECT id FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' AND ${this.visibleMessagesFilter("messages")} ORDER BY seq LIMIT 1`
     ).get(conversationId, runId)?.id;
     const message = typeof id === "string" ? this.getMessage(id) : undefined;
-    if (message?.conversationId === conversationId && message.runId === runId && message.role === "user") return message;
+    if (message?.conversationId === conversationId && message.runId === runId && message.role === "user"
+      && !this.isHiddenBackgroundWaitPrompt(message.id)) return message;
   }
 
   // Anchor a safe failure category to the last reply or unanswered prompt. Never expose raw provider errors.
@@ -495,6 +598,7 @@ export class EntraDatabase {
       JOIN messages m ON m.id = (
         SELECT a.id FROM messages a
         WHERE a.conversation_id = r.conversation_id AND a.run_id = r.id
+          AND ${this.visibleMessagesFilter("a")}
           AND (a.role = 'user' OR (a.role = 'assistant' AND length(trim(a.content)) > 0))
         ORDER BY a.seq DESC LIMIT 1
       )
@@ -509,16 +613,16 @@ export class EntraDatabase {
     return row.seq ?? 0;
   }
 
-  listReplyPositions(conversationId: string): Record<string, ReplyPosition> {
+  listReplyPositions(conversationId: string, runId?: string): Record<string, ReplyPosition> {
     // The completed reply keeps the anchor from its first delta in the durable journal.
     const rows = this.sqlite.prepare(`
       SELECT json_extract(payload, '$.message.id') AS id,
         json_extract(payload, '$.replyPosition') AS position
       FROM task_events
-      WHERE conversation_id = ? AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
+      WHERE conversation_id = ? AND (? IS NULL OR run_id = ?) AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
         AND json_type(payload, '$.replyPosition') = 'object'
       ORDER BY seq
-    `).all(conversationId);
+    `).all(conversationId, runId ?? null, runId ?? null);
     return Object.fromEntries(rows.flatMap(({ id, position }) => {
       if (typeof id !== "string" || typeof position !== "string") return [];
       const parsed = ReplyPositionSchema.safeParse(JSON.parse(position));
@@ -647,8 +751,9 @@ export class EntraDatabase {
   }
 
   hasUserPrompt(run: Pick<TaskRun, "id" | "conversationId">): boolean {
-    return !!this.sqlite.prepare("SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' LIMIT 1")
-      .get(run.conversationId, run.id);
+    return !!this.sqlite.prepare(
+      `SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ? AND role = 'user' AND ${this.visibleMessagesFilter("messages")} LIMIT 1`,
+    ).get(run.conversationId, run.id);
   }
 
   shouldSummarizeWorkspace(run: Pick<TaskRun, "id" | "conversationId" | "taskId">): boolean {
@@ -670,7 +775,7 @@ export class EntraDatabase {
       JOIN task_runs sender ON sender.id = mail.sender_run_id AND sender.agent_id = task.agent_id
       WHERE mail.route = 'task' AND sender.conversation_id = ? AND task.conversation_id = ?
         AND task.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
-        AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user')
+        AND EXISTS (SELECT 1 FROM messages WHERE conversation_id = sender.conversation_id AND run_id = sender.id AND role = 'user' AND ${this.visibleMessagesFilter("messages")})
       LIMIT 2
     `).all(originId, workspaceId);
     return groups.length === 1 && typeof groups[0].id === "string" ? groups[0].id : undefined;
@@ -737,10 +842,20 @@ export class EntraDatabase {
 
   runSteps(run: TaskRun): TaskRun["traceSteps"] {
     if (!run.finishedAt || run.traceSteps.length) return run.traceSteps;
-    // Completed turns store each step once, with the reply it belongs to.
+    // Completed turns store each step once, with the message boundary it precedes.
     const rows = this.sqlite.prepare(`
-      SELECT trace_steps FROM messages WHERE run_id = ? AND role = 'assistant' ORDER BY seq
-    `).all(run.id);
+      SELECT id, seq, trace_steps FROM messages
+      WHERE conversation_id = ? AND run_id = ? AND trace_steps <> '[]'
+      ORDER BY seq
+    `).all(run.conversationId, run.id) as { id: string; seq: number; trace_steps: string }[];
+    if (rows.length > 1) {
+      const positions = this.listReplyPositions(run.conversationId, run.id);
+      rows.sort((left, right) => {
+        const leftOrder = positions[left.id] ? positions[left.id].afterMessageSeq + 0.5 : left.seq;
+        const rightOrder = positions[right.id] ? positions[right.id].afterMessageSeq + 0.5 : right.seq;
+        return leftOrder - rightOrder || left.seq - right.seq;
+      });
+    }
     return rows.flatMap(row => JSON.parse(String(row.trace_steps)) as TaskRun["traceSteps"]);
   }
 
@@ -758,7 +873,7 @@ export class EntraDatabase {
   isInternalTask(id: string): boolean {
     const message = this.findAssistantMessage({ taskId: id });
     return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id) ||
-      !!this.assistantReplyForTask(id);
+      !!this.assistantReplyForTask(id) || this.isBackgroundWaitResumeTask(id);
   }
 
   pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean, channelPrompt?: string) {
@@ -802,7 +917,10 @@ export class EntraDatabase {
 
   saveChannel(value: Omit<Channel, "memberIds"> & { memberIds?: readonly string[] }): Channel {
     const { memberIds: _ignored, ...row } = value;
-    const channel = this.channels.upsert(row);
+    const existing = this.channels.get(value.id);
+    const discussionMode = value.discussionMode === undefined ? (existing?.discussionMode ?? null) : value.discussionMode;
+    const discussionLimit = value.discussionLimit === undefined ? (existing?.discussionLimit ?? null) : value.discussionLimit;
+    const channel = this.channels.upsert({ ...row, discussionMode, discussionLimit });
     return { ...channel, memberIds: this.channelMemberThreads(channel.id).map(({ agentId }) => agentId) };
   }
 
@@ -897,33 +1015,131 @@ export class EntraDatabase {
       cacheHitUnavailable: !!totals.unavailable, ...latest };
   }
 
-  listDailyTokenUsage(from: string, until: string): DailyTokenUsage[] {
+  conversationUsages(ids: readonly string[]) {
+    const unique = [...new Set(ids)];
+    const result: Record<string, ReturnType<EntraDatabase["conversationUsage"]>> = {};
+    if (!unique.length) return result;
+    const payload = JSON.stringify(unique);
+    const totals = this.sqlite.prepare(`
+      SELECT r.conversation_id AS id,
+        sum(json_extract(r.trace_metrics,'$.inputTokens')) AS inputTokens,
+        sum(json_extract(r.trace_metrics,'$.outputTokens')) AS outputTokens,
+        sum(json_extract(r.trace_metrics,'$.cachedInputTokens')) AS cachedInputTokens,
+        max(CASE WHEN json_extract(r.trace_metrics,'$.inputTokens')>0 AND (
+          json_extract(r.trace_metrics,'$.cacheHitUnavailable')
+          OR json_extract(r.trace_metrics,'$.cachedInputTokens') IS NULL
+          OR json_extract(r.trace_metrics,'$.cachedInputTokens')<0
+          OR json_extract(r.trace_metrics,'$.cachedInputTokens')>json_extract(r.trace_metrics,'$.inputTokens')
+        ) THEN 1 ELSE 0 END) AS unavailable
+      FROM task_runs AS r
+      JOIN json_each(?) AS ids ON ids.value = r.conversation_id
+      WHERE r.trace_metrics IS NOT NULL
+      GROUP BY r.conversation_id
+    `).all(payload) as { id: string; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; unavailable: number | null }[];
+    const latest = this.sqlite.prepare(`
+      SELECT id, contextUsed, contextWindow FROM (
+        SELECT r.conversation_id AS id,
+          json_extract(r.trace_metrics,'$.contextUsed') AS contextUsed,
+          json_extract(r.trace_metrics,'$.contextWindow') AS contextWindow,
+          row_number() OVER (PARTITION BY r.conversation_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
+        FROM task_runs AS r
+        JOIN json_each(?) AS ids ON ids.value = r.conversation_id
+        WHERE r.trace_metrics IS NOT NULL
+      ) WHERE rn = 1
+    `).all(payload) as { id: string; contextUsed: number | null; contextWindow: number | null }[];
+    const totalsById = new Map(totals.map((row) => [row.id, row]));
+    const latestById = new Map(latest.map(({ id, contextUsed, contextWindow }) => [id, { contextUsed, contextWindow }]));
+    for (const id of unique) {
+      const row = totalsById.get(id);
+      const context = latestById.get(id);
+      result[id] = {
+        inputTokens: row?.inputTokens ?? null,
+        outputTokens: row?.outputTokens ?? null,
+        cachedInputTokens: row?.cachedInputTokens ?? null,
+        cacheHitUnavailable: !!row?.unavailable,
+        ...context,
+      };
+    }
+    return result;
+  }
+
+  listDailyTokenUsage(from: string, until: string, hiddenSources: readonly string[] = []): DailyTokenUsage[] {
     // Check individual replies before grouping: a large valid input could mask an incompatible counter.
+    // Redact restricted rows before grouping so hidden IDs, titles, and Bots never leak.
+    type UsageQueryRow = Omit<DailyTokenUsage, "restricted" | "cacheHitUnavailable" | "conversationTitle" | "conversationKind" | "agentName"> & {
+      restricted: number;
+      unavailable: number;
+      conversationTitle: string | null;
+      conversationKind: DailyTokenUsage["conversationKind"] | null;
+      agentName: string | null;
+    };
     const rows = this.sqlite.prepare(`
-      SELECT date(m.created_at) AS day, m.conversation_id AS conversationId,
-        c.agent_id AS agentId, r.provider_id AS providerId, count(*) AS replies,
-        sum(coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0)) AS inputTokens,
-        sum(coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0)) AS outputTokens,
-        sum(coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0)) AS cachedInputTokens,
-        max(CASE
-          WHEN coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) = 0
-            AND coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) = 0
-            AND coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) = 0 THEN 0
-          WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') < 0
-          OR json_extract(m.trace_metrics, '$.inputTokens') < 0
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
-          OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
-          OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
-          THEN 1 ELSE 0 END) AS unavailable
-      FROM messages AS m JOIN conversations AS c ON c.id = m.conversation_id
-      LEFT JOIN task_runs AS r ON r.id = m.run_id
-      WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
-        AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
-      GROUP BY day, m.conversation_id, c.agent_id, r.provider_id
-      ORDER BY day, m.conversation_id, r.provider_id
-    `).all(from, until) as (DailyTokenUsage & { unavailable: number })[];
-    return rows.map(({ unavailable, ...row }) => unavailable ? { ...row, cacheHitUnavailable: true } : row);
+      WITH excluded AS (SELECT value FROM json_each(?)),
+      scoped AS (
+        SELECT date(m.created_at) AS day,
+          c.id AS rawConversationId, c.agent_id AS rawAgentId,
+          c.title AS rawConversationTitle, t.kind AS rawConversationKind,
+          a.name AS rawAgentName, r.provider_id AS providerId,
+          coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) AS inputTokens,
+          coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) AS outputTokens,
+          coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) AS cachedInputTokens,
+          CASE
+            WHEN coalesce(json_extract(m.trace_metrics, '$.inputTokens'), 0) = 0
+              AND coalesce(json_extract(m.trace_metrics, '$.outputTokens'), 0) = 0
+              AND coalesce(json_extract(m.trace_metrics, '$.cachedInputTokens'), 0) = 0 THEN 0
+            WHEN json_extract(m.trace_metrics, '$.cacheHitUnavailable')
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') < 0
+              OR json_extract(m.trace_metrics, '$.inputTokens') < 0
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') IS NULL
+              OR json_extract(m.trace_metrics, '$.inputTokens') IS NULL
+              OR json_extract(m.trace_metrics, '$.cachedInputTokens') > json_extract(m.trace_metrics, '$.inputTokens')
+            THEN 1 ELSE 0 END AS unavailable,
+          CASE
+            WHEN m.conversation_id IN (SELECT value FROM excluded)
+              OR coalesce(m.run_id, '') IN (SELECT value FROM excluded)
+            THEN 1 ELSE 0 END AS restricted
+        FROM messages AS m
+        JOIN conversations AS c ON c.id = m.conversation_id
+        LEFT JOIN conversation_threads AS t ON t.id = c.id
+        LEFT JOIN agents AS a ON a.id = c.agent_id
+        LEFT JOIN task_runs AS r ON r.id = m.run_id
+        WHERE m.created_at >= ? AND m.created_at < ? AND m.role = 'assistant'
+          AND m.trace_metrics IS NOT NULL AND json_type(m.trace_metrics) = 'object'
+      ),
+      attributed AS (
+        SELECT day, restricted,
+          CASE WHEN restricted THEN ? ELSE rawConversationId END AS conversationId,
+          CASE WHEN restricted THEN ? ELSE rawAgentId END AS agentId,
+          CASE WHEN restricted THEN NULL ELSE rawConversationTitle END AS conversationTitle,
+          CASE WHEN restricted THEN NULL ELSE rawConversationKind END AS conversationKind,
+          CASE WHEN restricted THEN NULL ELSE rawAgentName END AS agentName,
+          providerId, inputTokens, outputTokens, cachedInputTokens, unavailable
+        FROM scoped
+      )
+      SELECT day, conversationId, agentId, providerId, restricted,
+        max(conversationTitle) AS conversationTitle,
+        max(conversationKind) AS conversationKind,
+        max(agentName) AS agentName,
+        count(*) AS replies,
+        sum(inputTokens) AS inputTokens,
+        sum(outputTokens) AS outputTokens,
+        sum(cachedInputTokens) AS cachedInputTokens,
+        max(unavailable) AS unavailable
+      FROM attributed
+      GROUP BY day, restricted, conversationId, agentId, providerId
+      ORDER BY day, restricted, conversationId, providerId
+    `).all(JSON.stringify(hiddenSources), from, until, restrictedUsageId, restrictedUsageId) as UsageQueryRow[];
+    return rows.map(({ unavailable, restricted, conversationTitle, conversationKind, agentName, ...row }) => ({
+      ...row,
+      ...(unavailable ? { cacheHitUnavailable: true } : {}),
+      ...(restricted
+        ? { restricted: true }
+        : {
+          ...(conversationTitle != null ? { conversationTitle } : {}),
+          ...(conversationKind != null ? { conversationKind } : {}),
+          ...(agentName != null ? { agentName } : {}),
+        }),
+    }));
   }
 
   turnSource(id: string): Turn["source"] | undefined {

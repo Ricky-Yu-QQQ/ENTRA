@@ -737,6 +737,7 @@ it("upgrades saved hub pairings and device grants to direct peers without a new 
           ALTER TABLE conversations DROP COLUMN runtime_override;
           DROP TABLE task_plans;
           DROP TABLE channel_copy_ack; DROP TABLE channel_copy_log; DROP TABLE channel_send_routes; DROP TABLE channel_copies;
+          DROP TABLE IF EXISTS channel_review_wakes; DROP TABLE IF EXISTS channel_rounds;
           DROP TABLE channel_wakes; DROP TABLE channel_progress; ALTER TABLE channel_messages DROP COLUMN artifacts;
           ALTER TABLE assistant_messages DROP COLUMN prompt_message_id;
           PRAGMA user_version = 16;
@@ -944,5 +945,150 @@ it("bounds unacknowledged Bot delivery at five minutes",async()=>{
   } finally {
     wire.close();
     vi.useRealTimers();
+  }
+});
+
+it("relays memory runtime listing, validation, creation, updates, and admin checks across paired hosts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-remote-memory-"));
+  const baseOptions = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  const local = createEntraServer({ ...baseOptions, dataDir: join(root, "local") });
+  const peerOptions = {
+    ...baseOptions,
+    dataDir: join(root, "peer"),
+    memoryAdapters: new Map([["simulated", () => ({ proposeChanges: async () => [] })]]),
+  };
+  let peer = createEntraServer(peerOptions);
+  const models = vi.spyOn(AgentService.prototype, "listProviderModels").mockResolvedValue([
+    { id: "chat-q", name: "Chat Q", reasoningEfforts: ["medium", "high"], defaultReasoningEffort: "medium" },
+    { id: "ws-q", name: "Workspace Q", reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" },
+    { id: "mem-a", name: "Memory A", reasoningEfforts: ["low"], defaultReasoningEffort: "low" },
+    { id: "mem-b", name: "Memory B", reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" },
+  ]);
+  const call = async (app: FastifyInstance, method: "GET" | "POST" | "PATCH", path: string, status = 200, payload?: object, token = app.authToken) => {
+    const response = await app.inject({
+      method,
+      url: "/api/" + path,
+      payload,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  };
+  try {
+    const [, endpoint] = await Promise.all([
+      local.listen({ host: "127.0.0.1", port: 0 }),
+      peer.listen({ host: "127.0.0.1", port: 0 }),
+    ]);
+    const { invite } = await call(peer, "POST", "workspace/invites", 201, { endpoint });
+    await call(local, "POST", "workspace/join", 204, invite);
+    const { hostId } = await call(peer, "GET", "workspace");
+    const waitOnline = (wanted: boolean) => vi.waitFor(async () => expect((await call(local, "GET", "workspace")).hosts)
+      .toContainEqual(expect.objectContaining({ id: hostId, online: wanted })), { timeout: 7_000 });
+    await waitOnline(true);
+
+    // Local host has no memory adapters; remote host B does.
+    expect(await call(local, "GET", "memory-runtimes")).toEqual({ models: [], reason: "unsupported_platform" });
+    const relay = `workspace/hosts/${hostId}/relay`;
+    const listed = await call(local, "POST", relay, 200, { method: "GET", resource: "memory-runtimes" });
+    expect(listed.models).toContainEqual({
+      providerId: "simulated", modelName: "mem-a", name: "Memory A", reasoningEfforts: ["low"], defaultReasoningEffort: "low",
+    });
+
+    // Non-admin paired device token cannot list or mutate remote memory runtime settings or create remote agents.
+    const { pairing } = await call(local, "POST", "pairing/sessions", 201, { tailnetEndpoint: endpoint });
+    const redeemed = await local.inject({
+      method: "POST",
+      url: "/api/pairing/redeem",
+      payload: { pairCode: pairing.pairCode, name: "Phone", platform: "android" },
+    });
+    expect(redeemed.statusCode, redeemed.body).toBe(200);
+    const deviceToken = redeemed.json().deviceToken as string;
+    await call(local, "POST", relay, 403, { method: "GET", resource: "memory-runtimes" }, deviceToken);
+    await call(local, "POST", relay, 403, {
+      method: "POST",
+      resource: "agents/workspace-create",
+      body: {
+        requestId: randomUUID(), name: "Blocked", providerId: "simulated", modelName: "chat-q",
+        memoryRuntime: { providerId: "simulated", modelName: "mem-a", reasoningEffort: "low" }, greetingLanguage: "en",
+      },
+    }, deviceToken);
+
+    // Invalid memory runtime rejected on remote create.
+    const baseBody = {
+      name: "Remote Memory Bot",
+      providerId: "simulated",
+      modelName: "chat-q",
+      reasoningEffort: "medium",
+      workspaceRuntime: { providerId: "simulated", modelName: "ws-q", reasoningEffort: "high" },
+      greetingLanguage: "zh-CN",
+    };
+    await call(local, "POST", relay, 400, {
+      method: "POST",
+      resource: "agents/workspace-create",
+      body: { ...baseBody, requestId: randomUUID(), memoryRuntime: { providerId: "simulated", modelName: "mem-a", reasoningEffort: "high" } },
+    });
+    await call(local, "POST", relay, 409, {
+      method: "POST",
+      resource: "agents/workspace-create",
+      body: { ...baseBody, requestId: randomUUID(), memoryRuntime: { providerId: "codex-app-server", modelName: "mem-a" } },
+    });
+
+    // Valid remote create saves main, workspace default, and memory runtime on Host B.
+    const created = await call(local, "POST", relay, 200, {
+      method: "POST",
+      resource: "agents/workspace-create",
+      body: { ...baseBody, requestId: randomUUID(), memoryRuntime: { providerId: "simulated", modelName: "mem-a", reasoningEffort: "low" } },
+    });
+    const remoteAgentId = created.agent.id as string;
+    expect(created.agent).toMatchObject({
+      providerId: "simulated",
+      modelName: "chat-q",
+      reasoningEffort: "medium",
+      workspaceRuntime: { providerId: "simulated", modelName: "ws-q", reasoningEffort: "high" },
+      memoryRuntime: { providerId: "simulated", modelName: "mem-a", reasoningEffort: "low" },
+    });
+    await call(local, "POST", relay, 403, {
+      method: "PATCH",
+      resource: `agents/${remoteAgentId}/memory-runtime`,
+      body: { runtime: null },
+    }, deviceToken);
+
+    // Update memory runtime A -> B -> null via relay without modifying main or workspace models.
+    const updated = await call(local, "POST", relay, 200, {
+      method: "PATCH",
+      resource: `agents/${remoteAgentId}/memory-runtime`,
+      body: { runtime: { providerId: "simulated", modelName: "mem-b", reasoningEffort: "high" } },
+    });
+    expect(updated.agent.memoryRuntime).toEqual({ providerId: "simulated", modelName: "mem-b", reasoningEffort: "high" });
+    const peerAgentsAfterB = (await call(peer, "GET", "agents")).agents.find((a: { id: string }) => a.id === remoteAgentId);
+    expect(peerAgentsAfterB).toMatchObject({
+      modelName: "chat-q",
+      reasoningEffort: "medium",
+      workspaceRuntime: { providerId: "simulated", modelName: "ws-q", reasoningEffort: "high" },
+      memoryRuntime: { providerId: "simulated", modelName: "mem-b", reasoningEffort: "high" },
+    });
+
+    const cleared = await call(local, "POST", relay, 200, {
+      method: "PATCH",
+      resource: `agents/${remoteAgentId}/memory-runtime`,
+      body: { runtime: null },
+    });
+    expect(cleared.agent.memoryRuntime).toBeNull();
+    const peerAgentsAfterClear = (await call(peer, "GET", "agents")).agents.find((a: { id: string }) => a.id === remoteAgentId);
+    expect(peerAgentsAfterClear).toMatchObject({
+      modelName: "chat-q",
+      reasoningEffort: "medium",
+      workspaceRuntime: { providerId: "simulated", modelName: "ws-q", reasoningEffort: "high" },
+      memoryRuntime: null,
+    });
+
+    // Offline remote host returns 503.
+    await peer.close();
+    await waitOnline(false);
+    await call(local, "POST", relay, 503, { method: "GET", resource: "memory-runtimes" });
+  } finally {
+    models.mockRestore();
+    await Promise.allSettled([local.close(), peer.close()]);
+    await rm(root, { recursive: true, force: true });
   }
 });

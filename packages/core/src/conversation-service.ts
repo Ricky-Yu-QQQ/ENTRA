@@ -172,6 +172,10 @@ function withReplyContext(content: string, replyTo?: ReplyContext) {
 const pendingStopLifetimeMs = 60_000;
 const maxPendingStops = 1024;
 
+type RunBoundary =
+  | { kind: "reply"; itemId: string }
+  | { kind: "user"; messageId: string; stepEnd: number };
+
 interface Execution {
   run: TaskRun;
   replyTo?: ReplyContext;
@@ -189,6 +193,7 @@ interface Execution {
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
   replies: Map<string, { messageId: string; stepEnd: number; chunks: string[]; position: ReplyPosition }>;
+  boundaries: RunBoundary[];
   surfaces: Map<string, A2uiSurface>;
   worktree?: RunWorktree;
   previousSessionId?: string;
@@ -265,17 +270,30 @@ export class ConversationService {
   createConversation(agentId: string, title: string, scope?: {
     kind: ConversationThread["kind"]; id?: string; spaceId?: string; parentThreadId?: string; branchMessageId?: string;
     workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    runtimeOverride?: ConversationRuntime | null;
   }): Conversation {
     const agent = this.agents.getAgent(agentId);
     if (agent.providerId === dotProviderId && scope?.kind !== "channel" && this.database.defaultConversation(agentId))
       throw new ServiceError(409, "Dot uses one main conversation");
+    const explicitRuntime = scope?.runtimeOverride !== undefined;
+    if (explicitRuntime) {
+      if (agent.providerId === dotProviderId) throw new ServiceError(409, "External Bots cannot switch runtimes");
+      if (scope.runtimeOverride) this.agents.getProvider(scope.runtimeOverride.providerId);
+    }
+    const runtimeOverride = explicitRuntime
+      ? (scope.runtimeOverride && { ...scope.runtimeOverride, reasoningEffort: scope.runtimeOverride.reasoningEffort ?? null })
+      : undefined;
     const now = new Date().toISOString();
     return this.database.transaction(() => {
       const conversation = this.database.upsertConversation({
         id: scope?.id ?? randomUUID(), title: title.trim() || "New conversation", agentId,
         projectId: agent.projectId, workspacePath: agent.workspacePath, compactionEpoch: 0,
+        ...(explicitRuntime ? { runtimeOverride } : {}),
         createdAt: now, updatedAt: now,
-      }, scope);
+      }, scope ? {
+        kind: scope.kind, spaceId: scope.spaceId, parentThreadId: scope.parentThreadId,
+        branchMessageId: scope.branchMessageId, workspaceOrigin: scope.workspaceOrigin, explicitRuntime,
+      } : undefined);
       this.journal?.append(threadEvent(this.database.getThread(conversation.id)!));
       return conversation;
     });
@@ -283,6 +301,7 @@ export class ConversationService {
 
   createSideThread(parentId: string, title: string, branchMessageId?: string, options?: {
     id?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    runtimeOverride?: ConversationRuntime | null;
   }) {
     return this.database.transaction(() => {
       const parent = this.getConversation(parentId);
@@ -297,7 +316,7 @@ export class ConversationService {
         throw new ServiceError(409, "Open a private thread before creating a side thread.");
       }
       const boundary = branchMessageId === undefined ? undefined : this.database.getMessage(branchMessageId);
-      if (branchMessageId && (!boundary || boundary.conversationId !== parent.id)) {
+      if (branchMessageId && (!boundary || boundary.conversationId !== parent.id || this.database.isHiddenBackgroundWaitPrompt(boundary.id))) {
         throw new ServiceError(404, "The branch point was not found in this thread.");
       }
       const floor = boundary ? this.execution.branchHistoryFloor(parent) : 0;
@@ -394,7 +413,7 @@ export class ConversationService {
     }
     const conversation = this.getConversation(conversationId);
     const target = replyToMessageId ? this.database.getMessage(replyToMessageId) : undefined;
-    if (replyToMessageId && target?.conversationId !== conversation.id) {
+    if (replyToMessageId && (target?.conversationId !== conversation.id || this.database.isHiddenBackgroundWaitPrompt(target.id))) {
       throw new ServiceError(404, "The reply target was not found in this conversation.");
     }
     if (target && target.seq <= this.execution.branchHistoryFloor(conversation)) {
@@ -571,7 +590,7 @@ export class ExecutionCoordinator {
     const thread = this.database.getThread(conversationId);
     if (thread?.kind === "channel" || thread?.archivedAt) return;
     const latest = this.database.sqlite.prepare(
-      "SELECT id, run_id FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1",
+      `SELECT id, run_id FROM messages WHERE conversation_id = ? AND role = 'user' AND ${this.database.visibleMessagesFilter("messages")} ORDER BY seq DESC LIMIT 1`,
     ).get(conversationId);
     if (typeof latest?.run_id !== "string" || typeof latest.id !== "string") return;
     // Direct prompts record run_started before their initial task update. Scheduled tasks record the claim first.
@@ -580,7 +599,7 @@ export class ExecutionCoordinator {
     ).get(latest.run_id);
     if (firstEvent?.type === "run_started") {
       const first = this.database.sqlite.prepare(
-        "SELECT id FROM messages WHERE run_id = ? AND role = 'user' ORDER BY seq LIMIT 1",
+        `SELECT id FROM messages WHERE run_id = ? AND role = 'user' AND ${this.database.visibleMessagesFilter("messages")} ORDER BY seq LIMIT 1`,
       ).get(latest.run_id);
       if (first?.id === latest.id) return latest.id;
     }
@@ -636,7 +655,7 @@ export class ExecutionCoordinator {
       this.userInputs.record(current.id,runId);
       this.userInputs.bind(task.id,inputScope(this.database,current.id));
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
-      const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), surfaces: new Map(), replyTo };
+      const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(), replyTo };
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
       let message: MessageRecord;
@@ -738,7 +757,13 @@ export class ExecutionCoordinator {
         const message = this.database.upsertMessage({ id:requestId, conversationId, runId:run.id, role:"user",
           content:task.description, createdAt:task.createdAt, artifacts:pending.artifacts,
           replyToMessageId:pending.replyToMessageId, replyToPart:pending.replyToPart });
-        append(runEvent(run, "message_added", {message}, now));
+        const active = this.active.get(run.id);
+        const stepEnd = active ? active.run.traceSteps.length : undefined;
+        append(runEvent(run, "message_added", { message, ...(stepEnd !== undefined && { stepEnd }) }, now));
+        if (active && stepEnd !== undefined) {
+          active.boundaries.push({ kind: "user", messageId: message.id, stepEnd });
+          if (this.database.getThread(conversationId)?.kind !== "main") active.replyBoundary = requestId;
+        }
       }
       const saved = this.database.upsertTask({ ...task, status:received ? "COMPLETED" : "QUEUED",
         errorMessage:null, updatedAt:now, checkpointJson:JSON.stringify({...pending,pendingSteer:undefined}) });
@@ -896,6 +921,8 @@ export class ExecutionCoordinator {
         }
         if (accepted) {
           const now = new Date().toISOString();
+          const stepEnd = active.run.traceSteps.length;
+          let steeredMessage!: MessageRecord;
           this.journal.commit((append) => {
             if (promotion) {
               const record = this.database.findAssistantMessage({ taskId: requestId });
@@ -904,12 +931,13 @@ export class ExecutionCoordinator {
             const saved = this.database.upsertTask({ ...reservation, status:"COMPLETED", updatedAt:now,
               errorMessage:null, checkpointJson:JSON.stringify(checkpoint) });
             append(taskUpdatedEvent(saved, active.run.id));
-            const message = this.database.upsertMessage({
+            steeredMessage = this.database.upsertMessage({
               id: requestId, conversationId, runId: active.run.id, role: "user", content, createdAt: now,
               artifacts: files, replyToMessageId: replyTo?.message.id, replyToPart: replyTo?.part,
             });
-            append(runEvent(active.run, "message_added", { message }, now));
+            append(runEvent(active.run, "message_added", { message: steeredMessage, stepEnd }, now));
           });
+          active.boundaries.push({ kind: "user", messageId: steeredMessage.id, stepEnd });
           if (mainCanSteer) {
             active.acceptedMainInput = true;
             active.pendingDispatchInput = requestId;
@@ -970,16 +998,17 @@ export class ExecutionCoordinator {
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
-        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), surfaces: new Map(),
+        run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: channelDelivery ? this.database.getChannelMessage(channelDelivery.promptMessageId)?.artifacts : queued?.artifacts,
       };
+      const backgroundWaitResume = this.database.isBackgroundWaitResumeTask(run.taskId, conversation.id);
       if (queued) {
         const message = this.database.upsertMessage({
           id: task.id, conversationId: conversation.id, runId: run.id, role: "user", content: current.description,
           createdAt: run.startedAt, artifacts: queued.artifacts, replyToMessageId: replyTo?.message.id, replyToPart: queued.replyToPart,
         });
         this.journal.append(runEvent(run, "message_added", { message }, run.startedAt));
-      } else if (!this.database.assistantReplyForTask(run.taskId)) {
+      } else if (!this.database.assistantReplyForTask(run.taskId) && !backgroundWaitResume) {
         this.savePrompt(run, content, { assistantRequest, channel: !!channelDelivery });
       }
       this.database.afterCommit(() => {
@@ -1391,13 +1420,14 @@ export class ExecutionCoordinator {
       const localNative = profile?.isolationMode !== "l3-docker" &&
         (profile?.kind === "codex-app-server" || profile?.kind === "grok-acp");
       const bindLocalTools = (localNative || (profile?.kind === "antigravity-acp" && profile.isolationMode !== "l3-docker")) && profile.capabilities.supportsMcp ? this.options.mountMcp : undefined;
+      const backgroundWaitResume = this.database.isBackgroundWaitResumeTask(run.taskId, conversation.id);
       const mountMcp = () => {
         execution.mcp?.revoke();
         execution.mcp = bindLocalTools?.({
           run, userId: this.userId, historyAfterSeq,
           publishUser: (content,kind,to,reviews,intent)=>this.publishUser(execution,content,kind,to,reviews,intent),
           publishChannel: (id,content)=>this.options.channels!.postTo(run,id,content),
-          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request,
+          fromAssistant: !!execution.assistantRequest || !!execution.channelDelivery || !!workspaceInbox?.request || backgroundWaitResume,
           ...(!workspaceInbox?.request && (!execution.assistantRequest ||
               this.database.getTaskRun(execution.assistantRequest.senderRunId)?.agentId === agent.id) &&
             !(execution.channelDelivery && this.database.sqlite.prepare("SELECT 1 FROM channel_mirrors WHERE channel=?")
@@ -1509,6 +1539,7 @@ export class ExecutionCoordinator {
       });
       execution.backgroundInput = (thread?.kind === "main" && !!(
           this.database.assistantReplyForTask(run.taskId) ||
+          backgroundWaitResume ||
           (execution.assistantRequest && this.options.assistantMessaging?.canTakePrivateInput(execution.assistantRequest)) ||
           workspaceInbox?.request?.manual
         ));
@@ -1756,6 +1787,7 @@ export class ExecutionCoordinator {
     let steps: StepUpdate[] | undefined;
     let replyPosition: ReplyPosition | undefined;
     let messageId: string | undefined;
+    let stepEnd: number | undefined;
     let traceMetrics = run.traceMetrics;
 
     if (execution.privateReview && ["message_delta","a2ui_surface","a2ui_surface_deleted","tool_call","tool_update","plan_updated"].includes(event.type)) return;
@@ -1824,7 +1856,9 @@ export class ExecutionCoordinator {
         else {
           replyPosition = { afterMessageSeq: this.database.latestMessageSeq(run.conversationId), createdAt: now };
           messageId = randomUUID();
-          execution.replies.set(itemId, { messageId, stepEnd: run.traceSteps.length, chunks: [event.delta], position: replyPosition });
+          stepEnd = run.traceSteps.length;
+          execution.replies.set(itemId, { messageId, stepEnd, chunks: [event.delta], position: replyPosition });
+          execution.boundaries.push({ kind: "reply", itemId });
         }
         break;
       }
@@ -1914,7 +1948,7 @@ export class ExecutionCoordinator {
         }
       }
       const { type: _type, ...detail } = payload;
-      append(runEvent(run, type, { ...detail, ...trace, ...(replyPosition && { replyPosition, messageId }) }, now));
+      append(runEvent(run, type, { ...detail, ...trace, ...(replyPosition && { replyPosition, messageId, stepEnd }) }, now));
     });
   }
 
@@ -2020,14 +2054,16 @@ export class ExecutionCoordinator {
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
-    const replies = [...execution.replies.values()].map(({ chunks, ...reply }) =>
-      ({ ...reply, content: chunks.join("") }));
-    const content = replies.map((reply) => reply.content).join("\n\n");
-    const certified = execution.formal?.final && replies.some(r => r.messageId === execution.formal?.id);
-    const last = execution.formal?.final && !certified ? undefined : replies.pop();
-    const delivered = execution.formal && !last ? this.database.getMessage(execution.formal.id) : undefined;
-    const finalContent = delivered?.content ?? last?.content ?? "";
-    const replyPosition = last?.position;
+    const content = [...execution.replies.values()].map(({ chunks }) => chunks.join("")).join("\n\n");
+    const certified = execution.formal?.final && [...execution.replies.values()].some(r => r.messageId === execution.formal?.id);
+    const boundaries = execution.boundaries.slice();
+    const tailBoundary = boundaries.at(-1);
+    const lastReply = (!execution.formal?.final || certified) && tailBoundary?.kind === "reply"
+      ? execution.replies.get(tailBoundary.itemId) : undefined;
+    if (lastReply) boundaries.pop();
+    const delivered = execution.formal && !lastReply ? this.database.getMessage(execution.formal.id) : undefined;
+    const finalContent = delivered?.content ?? lastReply?.chunks.join("") ?? "";
+    const replyPosition = lastReply?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
 
     this.journal.commit((append) => {
@@ -2040,20 +2076,36 @@ export class ExecutionCoordinator {
           status: status === "COMPLETED" && step.status === "running" ? "completed" : "failed",
         };
       });
-      // replaceSteps preserves insertion order. Snapshot the boundary at the first
-      // delta, then take final step states even for tools that completed later.
+      // replaceSteps preserves insertion order. Snapshot boundaries at each reply
+      // start or accepted steer, then take final step states even for tools that
+      // completed later.
       let stepStart = 0;
-      for (const reply of replies) {
-        const message = this.database.upsertMessage({
-          id: reply.messageId, conversationId: run.conversationId, runId: run.id, role: "assistant",
-          traceSteps: traceSteps.slice(stepStart, reply.stepEnd),
-          content: reply.content, createdAt: reply.position.createdAt, replyToMessageId: workspaceNotice?.id,
-        });
-        stepStart = reply.stepEnd;
-        append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
+      for (const boundary of boundaries) {
+        if (boundary.kind === "reply") {
+          const reply = execution.replies.get(boundary.itemId)!;
+          const end = Math.max(stepStart, reply.stepEnd);
+          const message = this.database.upsertMessage({
+            id: reply.messageId, conversationId: run.conversationId, runId: run.id, role: "assistant",
+            traceSteps: traceSteps.slice(stepStart, end),
+            content: reply.chunks.join(""), createdAt: reply.position.createdAt, replyToMessageId: workspaceNotice?.id,
+          });
+          stepStart = end;
+          append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
+        } else {
+          const end = Math.max(stepStart, boundary.stepEnd);
+          const steps = traceSteps.slice(stepStart, end);
+          stepStart = end;
+          if (steps.length) {
+            const existing = this.database.getMessage(boundary.messageId);
+            if (existing && existing.conversationId === run.conversationId && existing.runId === run.id) {
+              const { seq: _seq, ...rest } = existing;
+              this.database.upsertMessage({ ...rest, traceSteps: steps });
+            }
+          }
+        }
       }
       const message = this.database.upsertMessage({
-        id: delivered?.id ?? last?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
+        id: delivered?.id ?? lastReply?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
         replyToMessageId: workspaceNotice?.id,
         // Usage accounting reads one metrics sample per turn, on its final reply.
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
@@ -2098,7 +2150,7 @@ export class ExecutionCoordinator {
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume &&
-        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !replies.length && !finalContent));
+        (status === "COMPLETED" || (agyModelFailure(run.providerId, error) && !execution.replies.size && !finalContent));
       const retainCopy = status==="CANCELLED" && !!session && !!session.worktreePath &&
         execution.submitted === true && !execution.recallChanged;
       if (session) {
