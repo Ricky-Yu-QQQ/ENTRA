@@ -1148,7 +1148,7 @@ export function Chat(p: {
               </Show>
             </button>
           </Show>
-          <Show when={w.id() && !dot() && !offlineHost()}><UsageRing id={w.id()} running={w.running()} updated={w.chat()?.updatedAt} /></Show>
+          <Show when={w.id() && !dot()}><UsageRing id={w.id()} running={w.running()} updated={w.chat()?.updatedAt} usage={w.usage} /></Show>
         </div>
       </form>
       </Show>

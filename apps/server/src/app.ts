@@ -22,7 +22,7 @@ import { PeerMail } from "./peer-mail.js";
 import { mailReader } from "./mail-reader.js";
 import { WorkspaceChannels } from "./workspace-channels.js";
 import { historyPage, traceVersion } from "./history-page.js";
-import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema } from "@entra/contracts";
+import { MessageSchema, QuotaProviderSchema, RunnerQuotaSchema, WorkspaceItemIdSchema } from "@entra/contracts";
 import { maxChatAttachmentBytes, maxChatAttachmentTotalBytes, maxChatAttachments, maxChatRequestBytes,
   A2uiActionSchema, AgentAvatarDesignSchema, AgentAvatarSchema, AgentSchema, ConversationApprovalSchema, ConversationRuntimeSchema, DeviceSchema, DreamRunSchema, ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode, MemoryItemSchema, MemorySourceSchema, ModelNameSchema, OutcomeSchema, ReasoningEffortSchema, RoutineSchema, SkillSchema,
   TaskSchema, canAccessSkill, isGrayAvatarTint, type Agent, type Skill, type TaskEvent,
@@ -1331,6 +1331,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       devices: [...pairing.listDevices().filter(({ id }) => !workspaceHosts.controlsDevice(id)), ...workspaceHosts.mobileDevices()],
     }));
     async function revokeDevice(id: string) {
+      workspaceHosts.clearDeviceUsageCache(id);
       const meshDevice = await workspaceHosts.revokeMobileDevice(id);
       const device = !meshDevice || database?.getDevice(id) ? pairing.revokeDevice(id) : meshDevice;
       await deviceChanged(id);
@@ -1478,10 +1479,23 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         return item;
       });
     });
-    routes.get("/api/conversations/:id/usage", request => {
+    routes.get("/api/conversations/:id/usage", (request, reply) => {
       const { id } = parseBody(idParams, request.params);
       if (!database!.getConversation(id)) throw new ServiceError(404, "Conversation unavailable.");
+      reply.header("Cache-Control", "no-store");
       return database!.conversationUsage(id);
+    });
+    routes.post("/api/conversations/usage", (request, reply) => {
+      const { ids } = parseBody(z.object({ ids: z.array(WorkspaceItemIdSchema).min(1).max(100) }).strict(), request.body);
+      const unique = [...new Set(ids)];
+      const allowed: string[] = [];
+      const unavailableConversationIds: string[] = [];
+      for (const id of unique) {
+        if (privacy.hidden(id) || !database!.getConversation(id)) unavailableConversationIds.push(id);
+        else allowed.push(id);
+      }
+      reply.header("Cache-Control", "no-store");
+      return { usages: database!.conversationUsages(allowed), unavailableConversationIds };
     });
     routes.get("/api/usage", (request) => {
       const { days } = parseBody(usageQuery, request.query);
