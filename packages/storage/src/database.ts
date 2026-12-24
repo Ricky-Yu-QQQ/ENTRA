@@ -355,18 +355,20 @@ export class EntraDatabase {
   }
 
   upsertConversation(value: Conversation, thread?: { spaceId?: string; kind: ConversationThread["kind"];
-    parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]> }): Conversation {
+    parentThreadId?: string; branchMessageId?: string; workspaceOrigin?: NonNullable<ConversationThread["workspaceOrigin"]>;
+    explicitRuntime?: boolean }): Conversation {
     if (this.conversationThreads.get(value.id)) return this.conversations.upsert(value);
     return this.transaction(() => {
       const main = !thread || thread.kind === "main" ? this.mainThreadForAgent(value.agentId) : undefined;
       const scope = main ? { kind: "side" as const, spaceId: main.spaceId, parentThreadId: main.id } : thread;
       const workspace = scope?.kind === "side" || scope?.kind === "task";
-      const conversation = this.conversations.upsert(workspace && !value.runtimeOverride
+      const conversation = this.conversations.upsert(workspace && !thread?.explicitRuntime && !value.runtimeOverride
         ? { ...value, runtimeOverride: this.getAgent(value.agentId)?.workspaceRuntime } : value);
       if (!this.conversationThreads.get(value.id)) {
         const workspaceOrigin = scope?.kind === "side" ? thread?.workspaceOrigin ?? "user" : null;
         this.conversationThreads.insert({
-          ...scope, id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
+          id: value.id, kind: scope?.kind ?? "main", spaceId: scope?.spaceId ?? this.createConversationSpace(),
+          parentThreadId: scope?.parentThreadId, branchMessageId: scope?.branchMessageId,
           workspaceOrigin, autoArchive: workspaceOrigin === "bot",
         });
       }

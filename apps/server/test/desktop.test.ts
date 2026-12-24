@@ -392,6 +392,112 @@ it("uses persisted workspace models for concurrent prompts and scheduled turns",
   }
 }, 20_000);
 
+it("applies explicit and inherited reasoning effort on first turn of draft workspaces", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-draft-effort-"));
+  const fixture = await nativeRunnerFixture(root);
+  const providerId = "codex-app-server";
+  const deep = { providerId, modelName: "codex-deep" };
+  const fast = { providerId, modelName: "codex-fast" };
+  const wire = vi.spyOn(StdioRpc.prototype, "request");
+  const app = createEntraServer(fixture.options);
+  async function api(method: "GET" | "POST" | "PATCH", path: string, status = 200, payload?: object) {
+    const result = await app.inject({ method, url: `/api/${path}`, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(result.statusCode, result.body).toBe(status);
+    return result.json();
+  }
+  const start = async (id: string, content: string) => (await api("POST", `conversations/${id}/prompt`, 202, { content })).runId;
+  const finish = (id: string) => vi.waitFor(async () => {
+    const { run } = await api("GET", `runs/${id}/trace`);
+    expect(run.status, JSON.stringify(run)).toBe("COMPLETED");
+    return run;
+  }, { timeout: 4000 });
+  const lastTurnEffort = () => {
+    const call = wire.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1] as Record<string, unknown> | undefined;
+    return call && "effort" in call ? call.effort : undefined;
+  };
+  try {
+    await fixture.install("codex");
+    const profile = join(fixture.dataDir, "homes", providerId, ".profile");
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, "auth.json"), '{"fixture":true}', { mode: 0o600 });
+    await app.ready();
+
+    // 1. Bot=high, workspaceRuntime=medium -> implicit side-thread sends effort=medium; explicit runtime:null sends effort=high.
+    const { conversation: splitMain } = await api("POST", "agents", 201, {
+      name: "Split effort", ...deep, reasoningEffort: "high",
+      workspaceRuntime: { ...deep, reasoningEffort: "medium" }, greetingLanguage: "en",
+    });
+    const inheritedDraft = (await api("POST", `conversations/${splitMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Inherited medium",
+    })).conversation;
+    expect(inheritedDraft.runtimeOverride).toEqual({ ...deep, reasoningEffort: "medium" });
+    await finish(await start(inheritedDraft.id, "Check inherited medium."));
+    expect(lastTurnEffort()).toBe("medium");
+
+    const botDefaultDraft = (await api("POST", `conversations/${splitMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Explicit Bot default", runtime: null,
+    })).conversation;
+    expect(botDefaultDraft.runtimeOverride).toBeNull();
+    await finish(await start(botDefaultDraft.id, "Check Bot default high."));
+    expect(lastTurnEffort()).toBe("high");
+
+    // 2. Bot=null, workspaceRuntime=null -> draft explicit high overrides only this workspace and sends effort=high.
+    const { agent: unsetBot, conversation: unsetMain } = await api("POST", "agents", 201, {
+      name: "Unset effort", ...deep, reasoningEffort: null, greetingLanguage: "en",
+    });
+    expect(unsetBot.reasoningEffort).toBeNull();
+    expect(unsetBot.workspaceRuntime).toEqual({ ...deep, reasoningEffort: null });
+
+    const draftId = randomUUID();
+    const override = { ...deep, reasoningEffort: "high" };
+    const overridden = (await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 201, {
+      title: "Draft high", runtime: override,
+    })).conversation;
+    expect(overridden.runtimeOverride).toEqual(override);
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 200, {
+      title: "Draft high", runtime: override,
+    });
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 409, {
+      title: "Draft high", runtime: { ...deep, reasoningEffort: "medium" },
+    });
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${draftId}`, 409, {
+      title: "Draft high", runtime: null,
+    });
+    const { agents } = await api("GET", "agents");
+    expect(agents.find(({ id }: { id: string }) => id === unsetBot.id)).toMatchObject({
+      reasoningEffort: null,
+      workspaceRuntime: { ...deep, reasoningEffort: null },
+    });
+    await finish(await start(overridden.id, "Check explicit high."));
+    expect(lastTurnEffort()).toBe("high");
+
+    // Unmodified draft with unset Bot & workspaceRuntime omits effort on turn/start.
+    const plainDraft = (await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${randomUUID()}`, 201, {
+      title: "Draft unset",
+    })).conversation;
+    expect(plainDraft.runtimeOverride).toEqual({ ...deep, reasoningEffort: null });
+    await finish(await start(plainDraft.id, "Check unset effort."));
+    expect(lastTurnEffort()).toBeUndefined();
+
+    // 3. Invalid runtime returns 400 without creating a conversation; updating workspaceRuntime leaves existing workspaces intact.
+    const beforeCount = (await api("GET", "conversations")).conversations.length;
+    await api("POST", `conversations/${unsetMain.id}/side-threads?draftId=${randomUUID()}`, 400, {
+      title: "Invalid effort", runtime: { ...fast, reasoningEffort: "high" },
+    });
+    expect((await api("GET", "conversations")).conversations).toHaveLength(beforeCount);
+
+    await api("PATCH", `agents/${unsetBot.id}/workspace-runtime`, 200, { ...deep, reasoningEffort: "medium" });
+    const { conversations } = await api("GET", "conversations");
+    expect(conversations.find(({ id }: { id: string }) => id === overridden.id)?.runtimeOverride).toEqual(override);
+    expect(conversations.find(({ id }: { id: string }) => id === plainDraft.id)?.runtimeOverride).toEqual({ ...deep, reasoningEffort: null });
+  } finally {
+    await app.close();
+    wire.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
 it.each(["codex-app-server", "grok-acp"] as const)(
   "keeps the main %s chat available while the same Bot works in a private workspace",
   async (providerId) => {

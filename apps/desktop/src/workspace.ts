@@ -321,7 +321,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const report = (e: unknown) => {
     if (!disposed && !(e instanceof RemoteHostConnectionError)) setError(e instanceof Error ? e.message : String(e));
   };
-  type SideDraft = { parentId: string; title: string; key: string };
+  type SideDraft = { parentId: string; title: string; key: string; runtime?: ConversationRuntime | null };
   const [sideDraft, setSideDraft] = createSignal<SideDraft>();
   const draftKey = () => {
     const workspace = sideDraft();
@@ -622,6 +622,9 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   }
   function startSideDraft(parentId: string, title: string) {
     select("", agent()?.id, false, { parentId, title, key: requestId() });
+  }
+  function setSideDraftRuntime(key: string, runtime: ConversationRuntime | null) {
+    setSideDraft((current) => current?.key === key ? { ...current, runtime } : current);
   }
   function select(value: string, forAgent?: string, remember = true, workspace?: SideDraft) {
     if (value !== id()) stopRepair();
@@ -1172,12 +1175,19 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     addConversation(conversation, thread);
     return conversation.id;
   }
-  async function createSideThread(parentId: string, title: string, branchMessageId?: string, draftId?: string) {
-    const { conversation, thread } = await api<{ conversation: Conversation; thread: ConversationThread }>(
-      `conversations/${encodeURIComponent(parentId)}/side-threads${draftId ? "?draftId=" + draftId : ""}`, "POST", { title, branchMessageId },
-    );
-    addConversation(conversation, thread);
-    return conversation.id;
+  async function createSideThread(parentId: string, title: string, branchMessageId?: string, draftId?: string, runtime?: ConversationRuntime | null) {
+    const resource = `conversations/${encodeURIComponent(parentId)}/side-threads${draftId ? "?draftId=" + draftId : ""}`;
+    let result: { conversation: Conversation; thread: ConversationThread };
+    try {
+      result = await api(resource, "POST", { title, branchMessageId, ...(runtime !== undefined ? { runtime } : {}) });
+    } catch (error) {
+      if (runtime === undefined || !(error instanceof ApiError && error.status === 400 && /Unrecognized key\(s\) in object: 'runtime'/u.test(error.message))) throw error;
+      const created = await api<{ conversation: Conversation; thread: ConversationThread }>(resource, "POST", { title, branchMessageId });
+      const { conversation } = await api<{ conversation: Conversation }>(`conversations/${encodeURIComponent(created.conversation.id)}/runtime`, "PATCH", { runtime });
+      result = { conversation, thread: created.thread };
+    }
+    addConversation(result.conversation, result.thread);
+    return result.conversation.id;
   }
   async function updateWorkspaceArchive(id: string, changes: { archived?: boolean; autoArchive?: boolean }) {
     const { thread } = await api<{ thread: ConversationThread }>(
@@ -1251,7 +1261,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       const encoded = await Promise.all(files.map(encodeAttachment));
       if (pending()?.stopped) return;
       if (!target) {
-        target = workspace ? await createSideThread(workspace.parentId, workspace.title, undefined, workspace.key)
+        target = workspace ? await createSideThread(workspace.parentId, workspace.title, undefined, workspace.key, workspace.runtime)
           : await createConversation(author.id, author.name);
         const currentDraft = draftKey() === originalKey ? draft() : read(originalKey) ?? originalDraft;
         const targetKey = `${scope}.draft.${target}`;
@@ -1457,6 +1467,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     createSideThread,
     sideDraft,
     startSideDraft,
+    setSideDraftRuntime,
     workspaceTitle: () => sideDraft()?.title ?? (threadFor(id())?.kind === "side" ? chat()?.title : undefined),
     updateWorkspaceArchive,
     lastChatFor,
