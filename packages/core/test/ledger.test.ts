@@ -142,3 +142,66 @@ it("only returns diagnostic fields even for a full stored run", () => {
   };
   expect(JSON.stringify(executionLedger([raw]))).not.toContain("sensitive");
 });
+
+it.each(["COMPLETED", "FAILED", "CANCELLED"])(
+  "keeps complete %s telemetry through permutations and replays",
+  (status) => {
+    const full = {
+      id: "run",
+      providerId: "fixture",
+      agentId: "bot",
+      attempt: 1,
+      startedAt: "2026",
+      status,
+      traceMetrics: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 4 },
+    };
+    const partial = {
+      ...full,
+      traceMetrics: { ...full.traceMetrics, usagePartial: true },
+    };
+    const missing = { ...full, traceMetrics: null };
+    const expected = executionLedger([full]);
+    for (const order of [
+      [full, partial, missing],
+      [full, missing, partial],
+      [partial, full, missing],
+      [partial, missing, full],
+      [missing, full, partial],
+      [missing, partial, full],
+    ]) {
+      expect(executionLedger([...order, ...order])).toEqual(expected);
+    }
+    expect(executionLedger([partial, missing, partial])).toEqual(
+      executionLedger([partial]),
+    );
+
+    // Never copy completeness or cached tokens to a larger counter snapshot.
+    const larger = {
+      ...partial,
+      traceMetrics: {
+        ...partial.traceMetrics,
+        inputTokens: 120,
+        outputTokens: 6,
+        cacheHitUnavailable: true,
+      },
+    };
+    for (const order of [
+      [full, larger],
+      [larger, full],
+    ]) {
+      expect(executionLedger([...order, ...order])).toEqual(
+        executionLedger([larger]),
+      );
+    }
+    const unknown = {
+      ...full,
+      traceMetrics: { ...full.traceMetrics, cacheHitUnavailable: true },
+    };
+    for (const order of [
+      [unknown, partial],
+      [partial, unknown],
+    ]) {
+      expect(executionLedger(order)).toEqual(executionLedger([partial]));
+    }
+  },
+);

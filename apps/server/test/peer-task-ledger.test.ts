@@ -80,6 +80,22 @@ it("reconciles one peer review with two local chains, replay and gaps", () => {
       { ...review, status: "RUNNING", traceMetrics: null },
     ]);
     expect(read()).toMatchObject({ partial: false, inputTokens: 100 });
+    const partial = {
+      ...review,
+      traceMetrics: { ...review.traceMetrics, usagePartial: true },
+    };
+    for (const sample of [partial, review, partial, partial]) {
+      savePeerUsage(db, "old", "task", "host", [sample]);
+    }
+    const stored = db
+      .prepare("SELECT samples FROM peer_usage WHERE request='old'")
+      .get();
+    const samples = JSON.parse(String(stored?.samples));
+    expect(samples).toMatchObject([
+      { id: review.id, traceMetrics: review.traceMetrics },
+    ]);
+    expect(samples[0].traceMetrics.usagePartial).not.toBe(true);
+    expect(read()).toMatchObject({ partial: false, inputTokens: 100 });
     const page = Array.from({ length: 128 }, (_, i) => ({
       ...review,
       id: "run-" + i,

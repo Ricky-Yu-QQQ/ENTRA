@@ -43,10 +43,20 @@ export function mergeRunSnapshots<T extends Sample>(
   const stale = terminal(previous) && !terminal(incoming);
   const a = previous.traceMetrics,
     b = incoming.traceMetrics;
+  // Completeness only breaks ties. Never transfer it to different counters
+  // or treat an unavailable cache count as a reported zero.
+  const sameUsage =
+    a &&
+    b &&
+    a.inputTokens === b.inputTokens &&
+    a.outputTokens === b.outputTokens &&
+    a.cachedInputTokens === b.cachedInputTokens &&
+    !!a.cacheHitUnavailable === !!b.cacheHitUnavailable;
   const keepMetrics =
     a &&
     (!b ||
       stale ||
+      (sameUsage && !a.usagePartial && b.usagePartial) ||
       a.inputTokens > b.inputTokens ||
       a.outputTokens > b.outputTokens ||
       (a.inputTokens === b.inputTokens &&
