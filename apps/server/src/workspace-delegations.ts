@@ -1668,7 +1668,48 @@ export class WorkspaceDelegations {
   }
 
   private syncing?:Promise<void>;
-  private readonly journalPeers=new Map<string,boolean>();
+  private reconcileRound = 0;
+  private readonly journalPeers = new Map<string, {journal:boolean; until:number; round:number; checkedGap:boolean}>();
+  private readonly rejectedBots = new Map<string,number>();
+  private readonly journalProbes = new Map<string, Promise<boolean | undefined>>();
+
+  private async journalSupport(peer:string, agent:string, round:number, gap=false): Promise<boolean | undefined> {
+    const bot = workspaceItemId(peer,agent);
+    const rejectedUntil = this.rejectedBots.get(bot);
+    if (rejectedUntil && rejectedUntil > Date.now()) return undefined;
+    const cached = this.journalPeers.get(peer);
+    if (cached && !rejectedUntil) {
+      const renew = !cached.journal && (round - cached.round >= 4 || (gap && !cached.checkedGap));
+      if (round === cached.round || (!renew && Date.now() < cached.until)) return cached.journal;
+    }
+    const pending = this.journalProbes.get(peer);
+    if (pending) return pending;
+    const probe = this.hosts.call(peer, "bot_presence", {id:agent, limits:true}).then(raw => {
+      // A missing Bot says nothing about the host protocol. Leave negotiation
+      // open for another delegation on this host in the same pass.
+      if (this.stopped || this.journalProbes.get(peer) !== probe) return undefined;
+      this.requirePeer(peer);
+      if (raw === "rejected" || z.object({status:z.literal("rejected")}).safeParse(raw).success) {
+        this.rejectedBots.set(bot,Date.now()+30000);
+        return undefined;
+      }
+      const caps = z.object({
+        status:z.enum(["online","offline"]).optional(),
+        wakeSync:z.literal(true).optional(), wakePolicy:z.literal(1).optional(),
+        wakeJournal:z.literal(1).optional(),
+      }).safeParse(raw);
+      if (!caps.success || !(caps.data.wakeSync || caps.data.wakePolicy || caps.data.wakeJournal)) return undefined;
+      this.rejectedBots.delete(bot);
+      const journal = caps.data.wakeJournal === 1;
+      // Upgrades may not produce an observed disconnect. Bound negative
+      // answers by both elapsed time and passes, independent of mail volume.
+      this.journalPeers.set(peer,{journal,round,checkedGap:gap,until:Date.now()+(journal ? 60000 : 5000)});
+      return journal;
+    }).catch(()=>undefined);
+    this.journalProbes.set(peer,probe);
+    try { return await probe; }
+    finally { if (this.journalProbes.get(peer) === probe) this.journalProbes.delete(peer); }
+  }
   private readonly synced=new Map<string,{digest:string;until:number}>();
 
   private canSyncWake(entry: Outgoing) {
@@ -1681,32 +1722,44 @@ export class WorkspaceDelegations {
 
   // Reconcile even terminal deliveries after reconnect. Never send message bodies or task IDs.
   private async reconcile(records:Outgoing[]){
+    const round = ++this.reconcileRound;
     const online=new Set(this.hosts.connectorDirectory().peers.filter(p=>p.online).map(p=>p.id));
     for(const entry of records){
       if(this.stopped)return;
       const peer=entry.targetHostId;
       if(!entry.dispatch?.wakes || !entry.originRunId || !entry.targetTaskId || entry.cancellationPending)continue;
-      if(!online.has(peer)){this.synced.delete(entry.id);this.journalPeers.delete(peer);continue}
+      if(!online.has(peer)){
+        this.synced.delete(entry.id);
+        this.journalPeers.delete(peer);
+        this.journalProbes.delete(peer);
+        this.rejectedBots.delete(workspaceItemId(peer,entry.targetAgentId));
+        continue;
+      }
       const source=this.database.getTaskRun(entry.originRunId);
       if(!source || source.agentId!==entry.agentId || source.conversationId!==entry.conversationId || !this.canSyncWake(entry))continue;
       const chain=this.chain.lineage(this.chain.requestParent(entry.conversationId,entry.id) ?? source.taskId);
       // Negotiate separately from the persisted mail. Delegations created
       // before either host upgraded must also recover after a reconnect.
-      if(!this.journalPeers.has(peer)){
-        const caps=await this.hosts.call(peer,"bot_presence",{id:entry.targetAgentId,limits:true}).catch(()=>null);
-        if(!caps || this.stopped)continue;
-        this.requirePeer(peer);
-        this.journalPeers.set(peer,z.object({wakeJournal:z.literal(1)}).safeParse(caps).success);
-      }
-      const journal=this.journalPeers.get(peer);
+      let journal=await this.journalSupport(peer,entry.targetAgentId,round);
+      if(journal===undefined || this.stopped)continue;
       const scope=entry.dispatch.causalChainId;
       const wakes=this.chain.snapshot(chain,this.hosts.id,!!entry.dispatch.wakes.policy || !!journal,journal ? scope : false);
       const digest=createHash("sha256").update(JSON.stringify(wakes)).digest("hex");
       const cached=this.synced.get(entry.id);
       if(cached?.digest===digest && cached.until>Date.now())continue;
       try{
-        const reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes}));
+        let reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes}));
         if(this.stopped)return;
+        // A newer cycle without receipts may be a missed upgrade. Ask once
+        // for evidence now, before treating the reply as a legacy transition.
+        if(!journal && reply.cycle>wakes.cycle && await this.journalSupport(peer,entry.targetAgentId,round,true)){
+          if(this.stopped || !this.canSyncWake(entry))continue;
+          this.requirePeer(peer);
+          journal=true;
+          const refreshed=this.chain.snapshot(chain,this.hosts.id,true,scope);
+          reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes:refreshed}));
+          if(this.stopped)return;
+        }
         this.requirePeer(peer);
         const current=this.get(entry.id);
         if(!current || current.cancellationPending || current.targetHostId!==peer ||
