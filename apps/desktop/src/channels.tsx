@@ -5,7 +5,7 @@ import { parseWorkspaceItemId, workspaceItemId, channelAudience, filterOpenRecip
 import { connectorPreview } from "./approval-preview";
 import { ApprovalCard } from "./approval-card";
 import { ChannelCostHint, costAcknowledged } from "./channel-editor";
-import { continueOrderedList } from "./chat-editor";
+import { continueOrderedList, trackDraftDeletions } from "./chat-editor";
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
@@ -13,7 +13,7 @@ import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } fro
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { encodeAttachment } from "./workspace";
 import type { ArtifactRef, Channel, ChannelDiscussionState, ChannelMessage } from "@entra/contracts";
-import { api, ApiError } from "./api";
+import { api, ApiError, linuxNative } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
 import { ChannelAvatar } from "./channel-editor";
@@ -747,7 +747,11 @@ export function ChannelsPage(p: {
                       <button type="button" class="channel-attach" aria-label={t("添加群聊附件", "Attach channel files")}
                         onClick={() => picker.click()}><Plus size={17} /></button>
                       <textarea rows={1} aria-label={t("群聊消息", "Channel message")} value={drafts()[id()] ?? ""}
-                        ref={(element) => {editor=element;fitChatEditor(element, () => drafts()[id()] ?? "");}}
+                        ref={(element) => {
+                          editor = element;
+                          fitChatEditor(element, current);
+                          if (linuxNative) trackDraftDeletions(element, id, current);
+                        }}
                         placeholder={t("输入消息，可用 @ 点名", "Message or @mention a member")}
                         onPaste={paste} onInput={updateDraft} onBlur={()=>setSearch(undefined)} onKeyDown={keydown} />
                       <div class="inline-draft" contenteditable="plaintext-only" role="textbox" aria-multiline="true"

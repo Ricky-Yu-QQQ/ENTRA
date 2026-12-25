@@ -363,3 +363,45 @@ test("uses Linux titlebar controls and requests a guarded close", async ({ page 
   await expect(page.locator("body")).toHaveAttribute("data-window-command", "plugin:window|close");
   await page.screenshot({ path: info.outputPath("linux-window.png"), animations: "disabled" });
 });
+
+for (const group of [false, true]) {
+  test(`Linux WebKit restores deleted plain text in ${group ? "channel" : "private"} drafts`, async ({ page, request }) => {
+    await page.exposeFunction("tryNativeConnect", () => undefined);
+    await mockNativeBridge(page);
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+    const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+    const { agent, conversation } = await post("agents", { name: group ? "撤销群" : "撤销私聊", greetingLanguage: "zh-CN", providerId: "codex-app-server" });
+    const route = group ? "channels/" + (await post("channels", { title: "草稿", memberIds: [agent.id] })).channel.id
+      : "chat/" + conversation.id;
+    await page.goto("/#" + route);
+    const field = page.locator(group ? ".channel-compose textarea" : ".composer textarea");
+    await field.click();
+    const sends: string[] = [];
+    page.on("request", r => {
+      if (r.method() === "POST" && /\/(messages|prompt)$/u.test(r.url())) sends.push(r.url());
+    });
+    for (const text of ["abcd", "中文测试"]) {
+      for (const [keys, after] of [
+        [["Backspace"], text.slice(0, 3)],
+        [[process.platform === "darwin" ? "Meta+ArrowLeft" : "Home", "Delete"], text.slice(1)],
+        [["Shift+ArrowLeft", "Shift+ArrowLeft", "Backspace"], text.slice(0, 2)],
+        [["Backspace", "Backspace", "Backspace"], text.slice(0, 1)],
+        [["ControlOrMeta+a", "Delete"], ""],
+      ] as const) {
+        await field.fill("");
+        if (text === "abcd") await field.pressSequentially(text);
+        else await page.keyboard.insertText(text);
+        for (const key of keys) await page.keyboard.press(key);
+        expect(await field.inputValue()).toBe(after);
+        for (let i = 0; i < (after.length === 1 ? 3 : 1) && await field.inputValue() !== text; i++) {
+          await page.keyboard.press("Control+z");
+        }
+        expect(await field.inputValue()).toBe(text);
+        await expect(field).toBeFocused();
+      }
+    }
+    await page.reload();
+    await expect(field).toHaveValue("中文测试");
+    expect(sends).toEqual([]);
+  });
+}

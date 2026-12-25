@@ -25,7 +25,7 @@ import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type
 import { api, linuxNative, native, readClipboardImage } from "./api";
 import { ApprovalCard } from "./approval-card";
 import { BotMentionText, createBotMentions, inlineDraft } from "./bot-mentions";
-import { continueOrderedList } from "./chat-editor";
+import { continueOrderedList, trackDraftDeletions } from "./chat-editor";
 import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
@@ -1147,6 +1147,7 @@ export function Chat(p: {
               if (element.value !== value) element.value = value;
             });
             fitChatEditor(element, w.draft);
+            if (linuxNative) trackDraftDeletions(element, w.draftKey, w.draft);
           }}
           rows={1}
           aria-label={t("消息", "Message")}
