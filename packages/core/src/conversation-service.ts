@@ -24,7 +24,7 @@ import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunHistory } from "./run-history.js";
 import { loadProjectPromptRules, prepareRunPromptSkills, promptAgentProfile, sessionPromptBudget, sessionPromptSections,
-  withSideConversationContext, type RunPromptSkills } from "./run-prompt.js";
+  withDelegationReminder, withSideConversationContext, type RunPromptSkills } from "./run-prompt.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 import { ThreadCompactions, type ThreadSummarizer, type ThreadSummary } from "./thread-compactions.js";
@@ -177,6 +177,7 @@ type RunBoundary =
   | { kind: "user"; messageId: string; stepEnd: number };
 
 interface Execution {
+  newUserRequest?: boolean;
   run: TaskRun;
   replyTo?: ReplyContext;
   attachments?: ArtifactRef[];
@@ -656,6 +657,7 @@ export class ExecutionCoordinator {
       this.userInputs.bind(task.id,inputScope(this.database,current.id));
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
       const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(), replyTo };
+      execution.newUserRequest = !replacement || replacement.content !== content;
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
       let message: MessageRecord;
@@ -998,6 +1000,7 @@ export class ExecutionCoordinator {
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
+        newUserRequest: !!queued && current.attemptCount === 1 && !this.database.getMessage(task.id),
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: channelDelivery ? this.database.getChannelMessage(channelDelivery.promptMessageId)?.artifacts : queued?.artifacts,
       };
@@ -1649,8 +1652,13 @@ export class ExecutionCoordinator {
       const delivered = resumed && this.database.sqlite.prepare(
         "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
       const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
+      // Decorate only the initial provider input, never stored history, tool
+      // results, workspace forks or automatic continuations.
+      const requestText = withSideConversationContext(thread, inbox?.text ?? userInput);
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, preferenceDelta, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
+        ...composeInput, preferenceDelta, compactionEpoch: epoch, memories,
+        userInput: execution.newUserRequest && thread?.kind === "main" && bindLocalTools
+          ? withDelegationReminder(requestText, provider.id) : requestText,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });

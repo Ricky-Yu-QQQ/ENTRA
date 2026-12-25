@@ -1,4 +1,5 @@
 export * from "./agent-service.js";
+export { mainDelegationRule } from "./run-prompt.js";
 export { loadAgentInstructions, maxAgentInstructionsBytes, saveAgentInstructions } from "./agent-instructions.js";
 export {
   botDeliveryTimeoutMs,

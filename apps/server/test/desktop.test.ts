@@ -1267,6 +1267,7 @@ it.each([
   let app = createEntraServer(fixture.options);
   const originalMount = LocalRunMcp.prototype.mount;
   const mounts = vi.spyOn(LocalRunMcp.prototype, "mount");
+  const wire = vi.spyOn(StdioRpc.prototype, "request");
   const inputs = new Map<string, string>();
   const hold = new Map(["Hold recipient", "Ask for signature verification", "Signature work", "Queue restart request",
     "Route explicit collaboration", '"body":"What model is in use?"', "Scoped delegation work", "Verification workspace output", "Hold a private check in the room",
@@ -1523,7 +1524,22 @@ it.each([
       row.content.startsWith("← 验收助手\n") && row.content.includes("fixture reply."))).toHaveLength(2);
     await waitForIdle(origin.id);
 
+    vi.stubEnv("ENTRA_DELEGATION_REMINDER_PROVIDERS", "antigravity-acp,codex-app-server");
     const routingRun = await start(origin.id, "Route explicit collaboration");
+    expect(inputs.get(routingRun)?.match(/<delegation_reminder>/g)?.length ?? 0)
+      .toBe(senderProvider === "grok-acp" ? 0 : 1);
+    if (senderProvider === "antigravity-acp") {
+      expect(wire.mock.calls).toContainEqual(expect.arrayContaining([
+        "session/new", expect.objectContaining({ _meta: { antigravity: { systemPrompt: {
+          append: expect.stringMatching(/two business tool rounds[\s\S]*sourceTaskId[\s\S]*terminal result/u),
+        } } } }),
+      ]));
+    }
+    const catalog = (await (await mcp(routingRun, "tools/list")).json()).result.tools;
+    expect(catalog.map((item: { name: string }) => item.name)).toEqual(expect.arrayContaining([
+      "list_tasks", "list_workspaces", "start_task", "update_task", "task_result",
+    ]));
+    expect(catalog.find((item: { name: string }) => item.name === "start_task").description).toContain("before a third");
     expect(await tool(routingRun, "send_to_user", { kind: "ack", content: "I will ask for a second review." })).toHaveProperty("messageId");
     expect(await tool(routingRun, "task_status", { taskId: queued.taskId })).toMatchObject({
       task: { id: queued.taskId, status: "COMPLETED", attemptCount: 1 },
@@ -1542,6 +1558,7 @@ it.each([
       expect(turn).toBeDefined();
       return turn![0];
     });
+    expect(inputs.get(receiving)).not.toContain("<delegation_reminder>");
     const receipt = { deliveryId: normal.requestId };
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "pending" });
     expect(await tool(receiving, "get_delivery", receipt)).toMatchObject({ isError: true });
@@ -1722,6 +1739,7 @@ it.each([
     for (const gate of hold.values()) gate.resolve();
     await app.close();
     mounts.mockRestore();
+    wire.mockRestore();
     for (const spy of spies) spy.mockRestore();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
@@ -2252,6 +2270,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         await vi.waitFor(async () => expect((await api("GET", `${path}/messages`)).messages).toHaveLength(count), { timeout: 6_000 });
       };
 
+      vi.stubEnv("ENTRA_DELEGATION_REMINDER_PROVIDERS", "");
       const first = await begin("History fixture alder");
       const firstPrefix = open.mock.lastCall?.[0].systemPrompt;
       for (const text of ["## Conversation history", "history_search", "history_read", "history_threads",
@@ -2259,6 +2278,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
         "send_to_agent", "## Tasks and results", "send_to_user", "start_task", "update_task", "list_tasks", "task_status",
         "before business tools", "without repeating your acknowledgement", "One input can combine",
+        "two business tool rounds", "parallel batch", "before a third", "automatic wakes", "do not count",
         "even when it takes seconds", "filing or updating issues", "check for duplicates before writing",
         "read back the saved issue", "explicitly asks to do the work in this chat", "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {
         expect(firstPrefix).toContain(text);
@@ -2269,10 +2289,14 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         : ["session/new", expect.objectContaining({ _meta: expect.objectContaining({ rules: firstPrefix,
           agentProfile: expect.objectContaining({ agentsMd: false }) }) })]));
       const firstPrompt = prompt.mock.lastCall![1].text;
+      expect(firstPrompt).not.toContain("<delegation_reminder>");
       expect(firstPrompt).toContain(`"skillId":"${skill.id}"`);
       expect(firstPrompt).not.toContain("SKILL.md");
       expect(firstPrompt).not.toContain("Verify the fixture response.");
       const inventory = await (await mcp(first, "tools/list")).json();
+      const startTool = inventory.result.tools.find((item: { name: string }) => item.name === "start_task");
+      expect(startTool.description).toContain("two business tool rounds");
+      expect(startTool.description).toContain("before a third");
       expect(firstPrefix).toContain("integer limit 1–12 (default 5)");
       for (const name of ["history_threads", "list_tasks", "history_search"]) {
         const spec = inventory.result.tools.find((item: { name: string }) => item.name === name);
@@ -2309,8 +2333,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       }, 201);
       expect(revised).toMatchObject({ id: skill.id, currentVersion: skill.currentVersion + 1 });
       expect(await api("POST", `/api/skills/${skill.id}/validate`, {})).toMatchObject({ passed: true });
+      vi.stubEnv("ENTRA_DELEGATION_REMINDER_PROVIDERS", providerId);
       const second = await begin("Search prior work and verify the fixture");
       const secondPrompt = prompt.mock.lastCall![1].text;
+      expect(secondPrompt.match(/<delegation_reminder>/g)).toHaveLength(1);
       expect(secondPrompt).toContain(`"version":${revised.currentVersion},"skillId":"${skill.id}"`);
       expect(secondPrompt).not.toContain("SKILL.md");
       expect(second.headers).not.toEqual(first.headers);
@@ -2378,6 +2404,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
 
       await api("DELETE", `/api/skills/${skill.id}/installations/${agent.id}`);
       const third = await begin("Verify the fixture again");
+      expect(prompt.mock.lastCall![1].text.match(/<delegation_reminder>/g)).toHaveLength(1);
       expect(prompt.mock.lastCall![1].text).not.toContain(skill.id);
       expect(await tool(third, "skill_read", { skillId: skill.id, version: revised.currentVersion })).toMatchObject({ isError: true });
       await end(8);

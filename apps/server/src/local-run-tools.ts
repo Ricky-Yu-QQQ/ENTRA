@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
 import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
-import { ServiceError, type SendAssistantMessage } from "@entra/core";
+import { mainDelegationRule, ServiceError, type SendAssistantMessage } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -472,7 +472,9 @@ export function createRunToolServer(
     const mutation = { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true };
 
     if (startTask) mcp.registerTool("start_task", {
-      description: taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      description: (kind === "main" ? mainDelegationRule +
+        " Check list_tasks and list_workspaces first. Prefer update_task for rework. Group by independent deliverable as requested. Include the request, authorization, constraints, prior actions and results, findings and remaining work. " : "") +
+        taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
       inputSchema: runSchemas.start_task,
       annotations: mutation,
     }, input => {
