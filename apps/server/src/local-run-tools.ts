@@ -42,7 +42,7 @@ export const runSchemas = {
 // Bump the revision for incompatible descriptions or tools registered outside
 // these schemas. Runtime credentials and transient connection state stay out.
 export const localCatalogVersion = createHash("sha256").update(JSON.stringify({
-  revision: 3,
+  revision: 4,
   inputs: Object.entries({...runSchemas,...executionInputs}).map(([name,schema])=>
     [name,zodToJsonSchema(schema)]),
 })).digest("hex");
@@ -474,7 +474,7 @@ export function createRunToolServer(
     if (startTask) mcp.registerTool("start_task", {
       description: (kind === "main" ? mainDelegationRule +
         " Check list_tasks and list_workspaces first. Prefer update_task for rework. Group by independent deliverable as requested. Include the request, authorization, constraints, prior actions and results, findings and remaining work. " : "") +
-        taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+        taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically only with its threadId. newWorkspace always starts fresh, even with sourceTaskId. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
       inputSchema: runSchemas.start_task,
       annotations: mutation,
     }, input => {
@@ -502,8 +502,8 @@ export function createRunToolServer(
     }));
 
     if (createWorkspace) mcp.registerTool("create_workspace", {
-      description: "Create an empty workspace. Set autoArchive for temporary work. Keep it open for ongoing work or when requested.",
-      inputSchema: z.object({ title, autoArchive: z.boolean().default(false) }).strict(), annotations: mutation,
+      description: "Create a temporary workspace. Only the user can retain it. Legacy autoArchive is ignored.",
+      inputSchema: z.object({ title, autoArchive: z.boolean().optional() }).strict(), annotations: mutation,
     }, ({ title, autoArchive }) => action(() => createWorkspace(title, autoArchive)));
 
     const messageWorkspace = assistantTools.messageWorkspace;
@@ -585,10 +585,20 @@ export function createRunToolServer(
     }));
 
     mcp.registerTool("task_status", {
-      description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, send_to_agent, or list_tasks.",
+      description: worker ? "Check this workspace assignment by task ID." : "Read status and attempts. For private tasks, git reports the managed base, current source HEAD and tracked/untracked counts relative to base. Null means unknown. Use a task ID from start_task, send_to_agent, or list_tasks.",
       inputSchema: z.object({ taskId: id }).strict(),
       annotations: readOnly,
-    }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskStatus(taskId)));
+    }, ({ taskId }) => reply(async () => {
+      const remote = context.workspace?.taskStatus(run, taskId, historyAfterSeq);
+      if (remote) return remote;
+      const status = assistantTools.taskStatus(taskId);
+      const evidence = status.task.executionContext;
+      if (!evidence || kind !== "main") return status;
+      const repository = database.getConversation(run.conversationId)?.workspacePath;
+      const git = repository && artifacts ? await artifacts.workspaceChanges(repository, evidence.workspacePath) : null;
+      if (!context.authorize(true)) throw new ServiceError(403, "Tool access changed");
+      return { task: { ...status.task, executionContext: { ...evidence, git } } };
+    }));
   }
 
   const channelTools = context.channelTools;

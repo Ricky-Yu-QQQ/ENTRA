@@ -10,6 +10,7 @@ import {
   Cpu,
   Messages,
   PanelLeft,
+  Pin,
   Plus,
   Search,
   Settings as SettingsIcon,
@@ -177,7 +178,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     dismissUpdates((dismissed) => ({ ...dismissed, [update.id]: update.latestVersion }));
     save(updateDismissalKey(update.id), update.latestVersion);
   }
-  const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
+  const agentRunning = (id?: string) => !!id && w.chatsFor(id, true).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
   const defaultRuntimeBusy = createMemo(() => w.runtimeSaving(w.agent()?.id) || w.chats().some((chat) =>
     chat.agentId === w.agent()?.id && !chat.runtimeOverride && w.isRunning(chat)));
@@ -224,13 +225,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   function countChats(agentId: string) {
     const counts = { active: 0, running: 0, waiting: 0, unread: 0 };
-    for (const chat of w.chatsFor(agentId)) {
+    // Hidden tasks still need attention in the main chat, including after reload.
+    for (const chat of w.chatsFor(agentId, true)) {
       if (w.threadFor(chat.id)?.archivedAt) continue;
-      counts.active++;
+      const listed = !w.temporaryWorkspace(chat.id);
+      if (listed) counts.active++;
       const activity = chatActivity(chat);
       if (activity === "waiting" || activity === "running") counts[activity]++;
       // A chat can receive an unread reply while another turn is still running.
-      if (w.unread(chat.id)) counts.unread++;
+      if (listed && w.unread(chat.id)) counts.unread++;
     }
     return counts;
   }
@@ -597,6 +600,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={w.workspaceTitle()}>{(title) =>
           <span class="chat-workspace-title" data-hint={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
         }</Show>
+        <Show when={w.temporaryWorkspace(w.id())}>
+          <IconButton icon={Pin} label={t("保留工作区", "Keep workspace open")}
+            onClick={() => void w.keepWorkspace(w.id()).catch(w.report)} />
+        </Show>
         <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
           <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
             disabled={action().disabled} onClick={() => action().run()} />

@@ -603,7 +603,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(empty).toMatchObject({ threadId: expect.any(String), title: "Future work" });
       expect(await callTool(origin, "create_workspace", { title: "Future work" })).toEqual(empty);
       expect(await history(empty.threadId)).toEqual([]);
-      expect(await thread(empty.threadId)).toMatchObject({ workspaceOrigin: "user", autoArchive: false });
+      expect(await thread(empty.threadId)).toMatchObject({ workspaceOrigin: "bot", autoArchive: true });
+      const policy = await callTool(origin, "create_workspace", { title: "Explicit policy", autoArchive: false });
+      expect(await thread(policy.threadId)).toMatchObject({ workspaceOrigin: "bot", autoArchive: true });
       const brief = { title: "Release verification", description: "Verify the release artifacts" };
       const draft = await callTool(origin, "start_task", brief);
       expect(draft).toEqual({ taskId: expect.any(String) });
@@ -643,7 +645,9 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       for (const name of ["start_task", "update_task", "create_workspace", "message_workspace", "send_to_user", "create_automation"]) {
         expect(names).not.toContain(name);
       }
-      expect(await callTool(worker[0], "list_tasks", {})).toMatchObject({ tasks: [{ id: work.taskId }] });
+      const assignment = await callTool(worker[0], "list_tasks", {});
+      expect(assignment).toMatchObject({ tasks: [{ id: work.taskId }] });
+      expect(assignment.tasks[0]).not.toHaveProperty("executionContext");
       expect(await callTool(worker[0], "task_status", { taskId: work.taskId })).toMatchObject({ task: { id: work.taskId } });
       const recalled = await callTool(worker[0], "history_search", { query: "Start the release", scope: "main" });
       expect(recalled.messages[0]).toMatchObject({ threadId: main.id, kind: "main" });
@@ -952,7 +956,31 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(await thread(complete.threadId)).toMatchObject({ archivedAt: null });
 
       await vi.waitFor(async () => expect(await thread(investigation.threadId)).toMatchObject({ archivedAt: expect.any(String) }));
-      const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", newWorkspace: "Issue" };
+      const recent = (await callTool(maintenance, "list_tasks", { limit: 12 })).tasks;
+      expect(recent).toContainEqual(expect.objectContaining({
+        id: investigation.taskId, executionContext: expect.objectContaining({
+          workspacePath: main.workspacePath, lastActivity: expect.any(String), contextUsed: null,
+          conclusion: expect.any(String),
+        }),
+      }));
+      expect(await callTool(maintenance, "task_status", { taskId: investigation.taskId })).toMatchObject({
+        task: { executionContext: { git: null } },
+      });
+      const separate = await callTool(maintenance, "start_task", {
+        sourceTaskId: investigation.taskId, title: "Independent review", description: "Verify isolated snapshot", newWorkspace: "Review",
+      });
+      expect(separate).toMatchObject({ threadId: expect.any(String), taskId: expect.any(String) });
+      expect(separate.threadId).not.toBe(investigation.threadId);
+      expect(separate.taskId).not.toBe(investigation.taskId);
+      await waitForIdle(separate.threadId);
+      expect(await api("GET", "/api/tasks/" + separate.taskId)).toMatchObject({ sourceTaskId: investigation.taskId });
+      const sessionFor = (body: string) => [...inputs.values()].find(input => input.text.includes('"body":"' + body + '"'))?.session;
+      const priorSession = sessionFor("Find signature evidence");
+      expect(priorSession).toBeTruthy();
+      expect(sessionFor("Verify isolated snapshot")).toEqual(expect.any(String));
+      expect(sessionFor("Verify isolated snapshot")).not.toBe(priorSession);
+      expect((await thread(investigation.threadId)).archivedAt).toBeTruthy();
+      const followBrief = { sourceTaskId: investigation.taskId, title: "File issue", description: "Include signature evidence", threadId: investigation.threadId };
       const follow = await callTool(maintenance, "start_task", followBrief);
       expect(follow).toMatchObject({ threadId: investigation.threadId, taskId: expect.any(String) });
       expect(await callTool(maintenance, "start_task", followBrief)).toMatchObject(follow);
@@ -2277,7 +2305,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         "## Private and shared memory", "agent.private", "project.shared", "user.public", "remember", "forget_memory",
         "## Skills", "skill_search", "skill_read", "## Bot discovery and private messages", "assistant_search",
         "send_to_agent", "## Tasks and results", "send_to_user", "start_task", "update_task", "list_tasks", "task_status",
-        "before business tools", "without repeating your acknowledgement", "One input can combine",
+        "task_status git", "Module names alone", "same commit or snapshot", "before business tools", "without repeating your acknowledgement", "One input can combine",
         "two business tool rounds", "parallel batch", "before a third", "automatic wakes", "do not count",
         "even when it takes seconds", "filing or updating issues", "check for duplicates before writing",
         "read back the saved issue", "explicitly asks to do the work in this chat", "Three Linux acceptance checks", "Ask the user to choose", "reopen_workspace"]) {

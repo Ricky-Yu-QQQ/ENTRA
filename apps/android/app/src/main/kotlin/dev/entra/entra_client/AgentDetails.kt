@@ -100,7 +100,7 @@ internal fun ProfilePage(
                             DropdownMenuItem(text = { Text(if (enabled) "保留工作台" else "启用自动归档") },
                                 enabled = model.connected, onClick = {
                                     menu = false
-                                    model.setWorkspaceArchive(chat, autoArchive = !enabled)
+                                    model.setWorkspaceArchive(chat, archived = if (enabled) false else null, autoArchive = !enabled)
                                 })
                         }
                     }
@@ -183,7 +183,7 @@ private fun AssistantInfo(
 ) {
     val sides = model.workspaces(bot.id).filterNot(Thread::archived)
     val running = if (model.connected) sides.count { model.isRunning(ChatKey(it.id)) } else 0
-    val current = sides.find { it.id == chat.id }
+    val current = model.threads.find { it.id == chat.id && it.kind == "side" && it.botId == bot.id }
     val directory = bot.workspace.replace('\\', '/').trimEnd('/').substringAfterLast('/')
     PhoneSection("当前工作台") {
         PhoneRow(current?.title ?: directory.takeUnless { it.isBlank() || it == bot.id } ?: "主聊天",

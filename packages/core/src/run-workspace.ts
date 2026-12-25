@@ -94,6 +94,25 @@ export async function openWorktree(
 export class RunArtifacts {
   constructor(private readonly files: LocalFileStore) {}
 
+  // Only inspect retained copies proven by daemon-owned metadata. Never run
+  // status against a provider-controlled .git or return file names or contents.
+  async workspaceChanges(repository: string, path: string) {
+    if (!path || path === repository) return null;
+    try {
+      const copy = await openWorktree(this.files, repository, candidate => {
+        if (candidate !== repository) throw new ServiceError(403, "Repository outside workspace");
+        return candidate;
+      }, path);
+      if (!copy) return null;
+      const current = (await git(repository, ["rev-parse", "--verify", "HEAD"])).toString().trim();
+      const { tracked, untracked } = await copy.manager.collectChanges(path, copy.base, maxArtifactBytes);
+      const count = (names?: Buffer) => names ? names.toString().split("\0").filter(Boolean).length : null;
+      return { base: copy.base, current, tracked: count(tracked), untracked: count(untracked) };
+    } catch {
+      return null;
+    }
+  }
+
   read(id: string): { artifact: ArtifactRef; content: Buffer } {
     try {
       if (artifactId.test(id)) {

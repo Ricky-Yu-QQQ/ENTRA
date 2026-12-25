@@ -187,6 +187,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     ? { ...row, runtimeOverride: pendingModels().get(row.id) } : row));
   const [threads, setThreads] = createSignal<Record<string, ConversationThread>>({});
   const threadFor = (id: string) => threads()[id];
+  const temporaryWorkspace = (id: string) => {
+    const thread = threadFor(id);
+    return thread?.kind === "side" && thread.workspaceOrigin === "bot" && thread.autoArchive !== false;
+  };
   const chatsByAgent = createMemo(() => {
     const groups = new Map<string, Conversation[]>();
     for (const chat of chats()) {
@@ -204,9 +208,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       ? agents().find(({ id }) => id === chat.agentId)?.name ?? chat.title
       : chat.title;
   }
-  function chatsFor(agentId: string) {
+  function chatsFor(agentId: string, includeTemporary = false) {
     return (chatsByAgent().get(agentId) ?? noChats).filter((chat) => {
       const thread = threadFor(chat.id);
+      if (!includeTemporary && temporaryWorkspace(chat.id)) return false;
       if (chat.id === id() || !thread) return true;
       return !thread.archivedAt && (thread.kind === "main" || thread.kind === "side");
     });
@@ -220,7 +225,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const selected = read(lastChatKey(agentId));
     const available = (chatsByAgent().get(agentId) ?? noChats).filter(({ id }) => {
       const entry = threadFor(id);
-      return !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
+      return !temporaryWorkspace(id) && !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
     });
     return selected === "" && !parseWorkspaceItemId(agentId) ? undefined : available.find(({ id }) => id === selected)
       ?? available.find(({ id }) => threadFor(id)?.kind === "main") ?? available[0];
@@ -306,7 +311,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   });
   const archivedChats = createMemo(() => (chatsByAgent().get(agent()?.id ?? "") ?? noChats).filter((chat) => {
     const thread = threadFor(chat.id);
-    return thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
+    return !temporaryWorkspace(chat.id) && thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
   }));
   const run = createMemo(() => live()[id()]);
   // Keep the conversation picker independent of tool details and text deltas.
@@ -1623,6 +1628,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     retryHistory: () => history().catch(report),
     chatTitle,
     threadFor,
+    temporaryWorkspace,
+    keepWorkspace: (id: string) => updateWorkspaceArchive(id, { archived: false, autoArchive: false }),
     archivedChats,
     createSideThread,
     sideDraft,

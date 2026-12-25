@@ -88,6 +88,11 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
         val data = detail.data
         val target = task.string("conversationId") ?: data?.optJSONObject("task")?.string("conversationId")
         task.string("errorMessage")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (target != null && model.connected && model.threads.any { it.id == target && it.temporary }) {
+            SheetLink("保留工作台", data?.string("workspaceTitle")) {
+                model.setWorkspaceArchive(ChatKey(target), archived = false, autoArchive = false)
+            }
+        }
         if (target != null && status == "WAITING_APPROVAL") {
             SheetLink("处理审批", data?.string("workspaceTitle")) { open(target, null) }
         }

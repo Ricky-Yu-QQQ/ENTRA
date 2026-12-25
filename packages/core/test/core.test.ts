@@ -792,6 +792,7 @@ describe("ConversationService", () => {
     await mkdir(join(repository, "docs"));
     await writeFile(join(repository, "docs", "ARCHITECTURE.md"), uncommittedRule);
     const { agents, files, driver, journal, conversations } = await setupWithAgents();
+    expect(await new RunArtifacts(files).workspaceChanges(repository, repository)).toBeNull();
     const agent = agents.createAgent({ name: "Git agent", providerId: "simulated", workspacePath: repository });
     const conversation = conversations.createConversation(agent.id, "Git");
     const create = vi.spyOn(driver, "createSession");
@@ -816,6 +817,14 @@ describe("ConversationService", () => {
       ["Workspace changes.diff", "diff"], ["tracked.txt", "file"], ["new.txt", "file"],
     ]);
     const artifacts = new RunArtifacts(files);
+    const path = create.mock.lastCall![0].worktreePath!;
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    expect(await artifacts.workspaceChanges(repository, path)).toEqual({
+      base, current: base, tracked: 1, untracked: 3,
+    });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "Next"], { cwd: repository });
+    expect((await artifacts.workspaceChanges(repository, path))?.current).not.toEqual(base);
+    expect(await readFile(join(repository, "docs", "ARCHITECTURE.md"), "utf8")).toBe(uncommittedRule);
     expect(artifacts.read(refs[0].id).content.toString()).toContain("+changed");
     expect(artifacts.read(refs[2].id).content.toString()).toBe("new file\n");
     const next = conversations.startPromptRun(conversation.id, "Review again");

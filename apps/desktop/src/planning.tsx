@@ -316,6 +316,11 @@ export function AgentTasks(p: AgentSectionProps) {
                     <p class="error">{task().errorMessage}</p>
                   </Show>
                   <div class="detail-actions">
+                    <Show when={task().conversationId && p.w.temporaryWorkspace(task().conversationId!)}>
+                      <button disabled={disabled()} onClick={() => p.act(() => p.w.keepWorkspace(task().conversationId!))}>
+                        {t("保留工作区", "Keep workspace open")}
+                      </button>
+                    </Show>
                     <Show when={task().status === "WAITING_APPROVAL" && task().conversationId}>
                       {(id) => <button onClick={() => p.openChat(id())}>{t("处理审批", "Review approval")}</button>}
                     </Show>

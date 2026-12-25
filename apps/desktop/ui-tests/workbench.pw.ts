@@ -724,18 +724,13 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await editor.fill("Fixture start a workspace");
   await editor.press("Enter");
   await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
-  const runningMenu = await openChatPicker(page);
-  await expect(workspace).toHaveAttribute("aria-description", "Bot 发起 · 等待操作");
+  await expect(feed.getByRole("button", { name: "派发任务 安装包验收", exact: true })).toBeVisible();
+  await expect(feed.locator(".task-approval-notice")).toBeVisible();
+  await expect(composer(page).getByRole("button", { name: "停止生成" })).toHaveCount(0);
+  await openChatPicker(page);
   await expect(main).toHaveAttribute("aria-selected", "true");
+  await expect(workspace).toHaveCount(0);
   await expect(main).toHaveAttribute("data-hint", agentName);
-  const options = runningMenu.getByRole("button", { name: "安装包验收的操作" });
-  const archive = runningMenu.getByRole("menuitem", { name: "归档工作区" });
-  await options.click();
-  await expect(archive).toBeDisabled();
-  await runningMenu.getByRole("menuitem", { name: "保留工作区", exact: true }).click();
-  await options.click();
-  await runningMenu.getByRole("menuitem", { name: "启用自动归档", exact: true }).click();
-  await expect(archive).toBeHidden();
   await page.keyboard.press("Escape");
 
   await editor.fill("Fixture reply: 这是主聊天的新回复。");
@@ -750,8 +745,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const progress = feed.getByRole("button", { name: /收到任务进度.*安装包验收/ }).first();
   const task = page.locator(".context .context-record");
   const openWorkspace = async () => {
-    await openChatPicker(page);
-    await workspace.click();
+    await started.click();
   };
   await expectCentered(started);
   await expect(progress).toHaveCount(0);
@@ -866,6 +860,11 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const restore = page.getByRole("button", { name: "恢复工作区", exact: true });
   await expect(restore).toBeVisible();
   await screenshot(page, info, "auto-archived-bot-workspace");
+  const automatic = await openChatPicker(page);
+  await expect(main).toBeVisible();
+  await expect(workspace).toHaveCount(0);
+  await expect(automatic.getByRole("button", { name: /^已归档 [1-9]/u })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await restore.click();
   await expect(editor).toBeVisible();
   await openChatPicker(page);
@@ -903,7 +902,11 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
   await expect(feed.getByRole("button", { name: /已回复主聊天|完成任务/ })).toHaveCount(0);
-  await restore.click();
+  await openAssignment();
+  await task.getByRole("button", { name: "保留工作区", exact: true }).click();
+  await expect(restore).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.reload();
   await editor.fill("Fixture reply: 这是工作区的后续回复。");
   await editor.press("Enter");
   await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
@@ -928,6 +931,16 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await archived.getByRole("tab", { name: "安装包验收" }).click();
   await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
   await expect(editor).toBeHidden();
+  await restore.click();
+  await expect(editor).toBeVisible();
+  await openChatPicker(page);
+  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  await workspace.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "启用自动归档", exact: true }).click();
+  await expect(workspace).toHaveCount(0);
+  await expect(main).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("保留工作区", { exact: true })).toBeVisible();
 });
 
 test("preserves live workspace message order after saving and quotes the task bodies", async ({ page, request }, info) => {
@@ -975,13 +988,18 @@ test("preserves live workspace message order after saving and quotes the task bo
   await screenshot(page, info, "streamed-reply-actions");
   await page.keyboard.press("Escape");
   await openChatPicker(page);
-  await workbench().click();
+  await expect(main).toBeVisible();
+  await expect(workbench()).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await feed.getByRole("button", { name: "派发任务 交错验收", exact: true }).click();
   await expect(approveWork).toBeVisible();
   await inOrder(task, early);
   const workspaceHash = new URL(page.url()).hash;
-  await expect(await request.patch(`/api/conversations/${workspaceHash.split("/").at(-1)}/archive`, {
-    data: { autoArchive: false },
-  })).toBeOK();
+  const keep = page.getByRole("button", { name: "保留工作区", exact: true });
+  await keep.click();
+  await expect(keep).toBeHidden();
+  await page.reload();
+  await expect(approveWork).toBeVisible();
 
   await openChatPicker(page);
   await main.click();
@@ -1101,6 +1119,10 @@ test("asks for missing task information through the main Bot and continues the e
   await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
   await page.reload();
   await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
+  await openChatPicker(page);
+  await expect(conversationTab(page, conversation.id)).toBeVisible();
+  for (const task of await tasks()) await expect(conversationTab(page, task.conversationId)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await screenshot(page, info, "main-bot-asks-for-task-input");
   await editor.fill("用发行签名证书。");
   await editor.press("Enter");

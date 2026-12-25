@@ -128,7 +128,7 @@ export interface AssistantMessageTools {
     tasks: ReturnType<typeof taskProgress>[]; nextOffset: number | null;
   };
   taskResult?(taskId: string): unknown;
-  taskStatus(taskId: string): { task: ReturnType<typeof taskProgress> };
+  taskStatus(taskId: string): { task: ReturnType<typeof taskProgress> & { executionContext?: { workspacePath: string } } };
 }
 
 const terminalReplies = {
@@ -547,6 +547,7 @@ export class AssistantMessaging {
     tasks: Pick<TaskEngine, "createTask" | "dispatchTask" | "drainQueued" | "taskSummary" | "taskActionTarget">, steer?: SteerTask,
     beforeDispatch?: () => void,
     endHandoff?: () => void,
+    canReadWorkspace?: (id: string) => boolean,
   ): AssistantMessageTools | undefined {
     const incoming = this.database.findAssistantMessage({ taskId: run.taskId });
     if (incoming?.route === "legacy" || (incoming?.route === "message" && !this.manual(incoming.id))) return;
@@ -563,6 +564,32 @@ export class AssistantMessaging {
       const task = background && this.database.getTask(background.targetTaskId ?? background.taskId ?? run.taskId);
       return task?.conversationId === run.conversationId && task.agentId === run.agentId
         ? this.requestProgress(tasks.taskSummary(task.id)) : undefined;
+    };
+    // Enrich only the authorized page. Peer deliveries and channels must never
+    // receive private workspace paths, provider metrics or execution text.
+    const withContext = (entry: ReturnType<AssistantMessaging["requestProgress"]>) => {
+      if (!canManageWorkspaces || !canReadWorkspace || entry.agentId !== run.agentId || !entry.threadId) return entry;
+      const { sender, origin } = this.requireOrigin(run);
+      if (sender.workspacePath !== origin.workspacePath || (sender.projectId ?? null) !== (origin.projectId ?? null)) return entry;
+      let workspace;
+      try {
+        workspace = this.requireWorkspace(origin, entry.threadId, true);
+        if (!canReadWorkspace(workspace.id)) return entry;
+      } catch (error) {
+        if (error instanceof ServiceError) return entry;
+        throw error;
+      }
+      const focus = tasks.taskActionTarget(entry.id);
+      if (focus.conversationId !== workspace.id || focus.agentId !== sender.id) return entry;
+      const latest = this.database.listTaskRuns(focus.id).at(-1);
+      const reply = latest?.finishedAt ? this.database.listRunReplies(latest.id).at(-1) : undefined;
+      return { ...entry, executionContext: {
+        workspacePath: latest?.worktreePath ?? workspace.workspacePath,
+        lastActivity: workspace.updatedAt,
+        contextUsed: latest?.traceMetrics?.contextUsed ?? null,
+        contextWindow: latest?.traceMetrics?.contextWindow ?? null,
+        conclusion: (focus.errorMessage || reply?.content)?.trim().split("\n", 1)[0].slice(0, 320) || null,
+      } };
     };
     const selectFiles = (ids:string[]=[]) => {
       const unique=[...new Set(ids)].sort();
@@ -614,7 +641,7 @@ export class AssistantMessaging {
           const source = canManageWorkspaces && sourceId ? requested(sourceId) : undefined;
           // A distinct assignment may cite pending work without accepting its result.
           const reuse = !source?.reviewPending && source?.status === "COMPLETED" && source.conversationId &&
-            (!input.threadId || input.threadId === source.conversationId)
+            !newWorkspace && input.threadId === source.conversationId
             ? this.requireWorkspace(origin, source.conversationId, true) : undefined;
           // Retries of the same follow-up can arrive in different main-chat runs.
           const taskId = input.taskId ?? (reuse
@@ -709,12 +736,12 @@ export class AssistantMessaging {
             }
           });
         },
-        createWorkspace: (title: string, autoArchive = false) => this.database.transaction(() => {
+        createWorkspace: (title: string) => this.database.transaction(() => {
           const { origin } = this.requireOrigin(run);
-          const threadId = "workspace-" + keyFor("workspace", title, autoArchive);
+          const threadId = "workspace-" + keyFor("workspace", title, true);
           const target = this.database.getConversation(threadId)
             ? this.requireWorkspace(origin, threadId, true)
-            : conversations.createSideThread(origin.id, title, undefined, { id: threadId, workspaceOrigin: autoArchive ? "bot" : "user" }).conversation;
+            : conversations.createSideThread(origin.id, title, undefined, { id: threadId, workspaceOrigin: "bot" }).conversation;
           return { threadId, title: target.title };
         }),
         messageWorkspace: (threadId: string, message: string, ids?:string[], urgency?:"normal"|"immediate",requestId?:string) => this.journal.commit((append) => {
@@ -784,7 +811,7 @@ export class AssistantMessaging {
           ? { historyAfterSeq, limit: -1 } : { historyAfterSeq, limit: limit + 1, offset });
         const entries = requested.map(({ id }) => this.requestProgress(tasks.taskSummary(id)));
         const page = status ? entries.filter((task) => task.status === status).slice(offset, offset + limit + 1) : entries;
-        return { tasks: page.slice(0, limit), nextOffset: page.length > limit ? offset + limit : null };
+        return { tasks: page.slice(0, limit).map(withContext), nextOffset: page.length > limit ? offset + limit : null };
       },
       ...((canManageWorkspaces || channelRequest) && { taskResult: (taskId: string) => {
         const task = requested(taskId);
@@ -801,7 +828,7 @@ export class AssistantMessaging {
         }
         const [task] = this.database.listRequestedTasks(run, { historyAfterSeq, taskId, limit: 1 });
         if (!task) throw new ServiceError(404, "Task not found among the tasks started from this thread.");
-        return { task: this.requestProgress(tasks.taskSummary(task.id)) };
+        return { task: withContext(this.requestProgress(tasks.taskSummary(task.id))) };
       },
     };
   }

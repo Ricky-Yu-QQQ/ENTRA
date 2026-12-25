@@ -210,6 +210,8 @@ internal data class Thread(
     val autoArchive: Boolean? = null,
     val runtimeOverride: RuntimeOverride? = null,
 ) {
+    val temporary: Boolean get() = kind == "side" && workspaceOrigin == "bot" && autoArchive != false
+
     constructor(row: JSONObject, meta: JSONObject?, cached: Boolean = false) : this(
         row.getString("id"), row.getString("agentId"), row.getString("title"),
         row.text("updatedAt"), meta?.string("kind") ?: "main",
@@ -218,6 +220,9 @@ internal data class Thread(
         RuntimeOverride.from(row.optJSONObject("runtimeOverride")),
     )
 }
+
+internal fun List<Thread>.listedWorkspaces(botId: String) =
+    filter { it.botId == botId && it.kind == "side" && !it.temporary }.sortedByDescending(Thread::updated)
 
 internal data class Group(
     val id: String, val name: String, val updated: String, val members: List<String>, val spaceId: String,

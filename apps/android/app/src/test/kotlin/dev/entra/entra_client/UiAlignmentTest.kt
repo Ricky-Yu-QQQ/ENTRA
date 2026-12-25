@@ -145,6 +145,27 @@ class UiAlignmentTest {
         assertEquals("派发任务", taskActivityLabel("started", delivery = "queued"))
     }
 
+    @Test fun workspaceListsKeepUserChoicesAcrossIndexReloads() {
+        fun side(id: String, origin: String?, auto: Boolean?, archived: Boolean = false) = Thread(
+            JSONObject().put("id", id).put("agentId", "bot").put("title", id),
+            JSONObject().put("kind", "side").put("workspaceOrigin", origin).put("autoArchive", auto)
+                .put("archivedAt", if (archived) "2026-12-21" else null),
+            cached = true,
+        )
+        val kept = side("keep", "bot", false)
+        val manual = side("manual", "user", false)
+        val old = side("old", null, null)
+        val temporary = side("scratch", "bot", true)
+        val archived = kept.copy(archived = true)
+        val others = listOf(temporary, side("done", "bot", true, true), side("unknown", "bot", null),
+            kept.copy(botId = "other"), manual.copy(kind = "main"))
+        val choices = (others + listOf(manual, old, archived)).listedWorkspaces("bot")
+        assertEquals(listOf(manual, old), choices.filterNot(Thread::archived))
+        assertEquals(listOf(archived), choices.filter(Thread::archived))
+        assertEquals(listOf(kept), (others + kept).listedWorkspaces("bot"))
+        assertTrue(temporary.temporary)
+    }
+
     @Test fun threadParsesRuntimeOverrideAndTranscriptParsesRoundTwoFields() {
         val row = JSONObject("""{"id":"t1","agentId":"a1","title":"Side","updatedAt":"2026-12-21T00:00:00Z","workspacePath":"/w","runtimeOverride":{"providerId":"grok-acp","modelName":"grok-3","reasoningEffort":"high"}}""")
         val thread = Thread(row, JSONObject("""{"kind":"side","workspaceOrigin":"bot","autoArchive":false}"""))

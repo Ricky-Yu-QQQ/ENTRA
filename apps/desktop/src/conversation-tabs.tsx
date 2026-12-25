@@ -56,7 +56,7 @@ export function ConversationTabs(p: {
       archivedAt: p.archivedAt(chat.id),
       updatedAt: chat.updatedAt as string | undefined,
     }));
-    if (!selected()) rows.unshift({
+    if (!p.selected) rows.unshift({
       id: "", title: p.mainId ? t("新对话", "New chat") : p.agent.name,
       preview: undefined, activity: undefined, pinned: false, archivedAt: undefined, updatedAt: undefined,
     });
