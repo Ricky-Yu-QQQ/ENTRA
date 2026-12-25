@@ -1,7 +1,7 @@
 import { legacyFixture } from "./legacy-database.js";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DreamAgent, type DreamChange, type DreamModelContext } from "@entra/cognition";
@@ -1603,6 +1603,42 @@ describe("Entra server", () => {
     expect(joined).toEqual(all.events);
     expect(joined.map((event) => event.seq)).toEqual(joined.map((_, index) => index + 1));
     expect(new Set(joined.map(({ id }) => id)).size).toBe(joined.length);
+  });
+
+  it("releases rejected WebSocket upgrades before desktop shutdown and restart", async () => {
+    const dataDir = await mkdtemp(join(import.meta.dirname, ".entra-restart-"));
+    cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+    const app = await setup(false, { dataDir });
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    for (const [path, host, status] of [
+      ["/api/workspace/socket", "invalid.example", 403],
+      ["/ws", "127.0.0.1", 401],
+    ] as const) {
+      const accepted = new Promise<import("node:net").Socket>((resolve) => app.server.once("connection", resolve));
+      const response = new Promise<number | undefined>((resolve, reject) => {
+        get(origin + path, {
+          agent: false,
+          headers: {
+            Host: host, Connection: "Upgrade", Upgrade: "websocket",
+            "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+          },
+        }, (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode));
+        }).once("error", reject);
+      });
+      const socket = await accepted;
+      try {
+        expect(await response).toBe(status);
+        await vi.waitFor(() => expect(socket.destroyed).toBe(true));
+      } finally {
+        socket.destroy();
+      }
+    }
+    expect(app.beginDesktopShutdown()).toBe(true);
+    await app.close();
+    const restarted = await setup(false, { dataDir });
+    expect((await restarted.inject("/health")).statusCode).toBe(200);
   });
 
   it("closes the desktop daemon with a paused event client", async () => {

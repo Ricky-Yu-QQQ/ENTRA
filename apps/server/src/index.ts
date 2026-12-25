@@ -1,5 +1,6 @@
 import { submitExecution } from "./execution-cli.js";
 import { existsSync } from "node:fs";
+import type { Duplex } from "node:stream";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { dotConfig } from "./dot-mcp/service.js";
@@ -23,6 +24,13 @@ async function main(): Promise<void> {
   if (process.env.ENTRA_EXECUTION_SANDBOX === "1") throw Error("The isolated sandbox is no longer a daemon mode. Select the original ENTRA data directory.");
   const startup = new AbortController();
   const app = createEntraServer({ startupSignal: startup.signal, dotMcp: dotConfig(process.env), logger: true, port, localDebug, edgeRelay, edgeRelayTaskMap, webDir });
+  // Node excludes upgraded sockets from closeAllConnections(), including
+  // handshakes that never became WebSocket clients.
+  const upgrades = new Set<Duplex>();
+  app.server.on("upgrade", (_request, socket) => {
+    upgrades.add(socket);
+    socket.once("close", () => upgrades.delete(socket));
+  });
   let control: Socket | undefined;
   app.addHook("onClose", async () => { control?.destroy(); });
   let stopping = false;
@@ -35,6 +43,7 @@ async function main(): Promise<void> {
       app.log.warn({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown is still in progress");
       // Once the grace period expires, a client that keeps its request open must not hold the workspace lock.
       app.server.closeAllConnections();
+      for (const socket of upgrades) socket.destroy();
     }, 15_000).unref();
     void app.close().then(() => {
       app.log.info({ resources: process.getActiveResourcesInfo() }, "Daemon shutdown completed");
