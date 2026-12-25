@@ -698,7 +698,7 @@ test("keeps Bot planning records usable after missing or failed detail requests"
     ],peerUsage:{partial:false,inputTokens:25,outputTokens:6,coveredInput:25,cacheRate:0.8,
       runs:[{id:"other",host:"remote",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,input:25,output:6,cachedInput:20}]},
       usage:{partial:true,inputTokens:100,outputTokens:42,cacheRate:0.5,coveredInput:80,
-      runs:[{id:"run",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,role:"execute",input:100,output:42,cachedInput:40}]}}});
+      runs:[{id:"run",providerId:"fixture",startedAt:new Date().toISOString(),attempt:1,role:"execute",sources:[{taskId:"alpha"},{taskId:"beta"}],wakeInputs:2,catalogBytes:120,input:100,output:42,cachedInput:40}]}}});
   },{times:1});
   await action("重试").click();
   await expect(panel.locator(".context-record")).toContainText("核实发布进度");
@@ -708,6 +708,11 @@ test("keeps Bot planning records usable after missing or failed detail requests"
   await panel.locator("summary").filter({hasText:"本机用量"}).click();
   await expect(panel).toContainText("缓存命中率 50.0%");
   await expect(panel).toContainText("100 / 40 / 42");
+  await expect(panel).toContainText("alpha");
+  await expect(panel).toContainText("beta");
+  await expect(panel).toContainText("工具目录 120 B");
+  await expect(panel).toContainText("唤醒输入 2");
+  await page.screenshot({path:"build/task-ledger.png"});
   await panel.locator("summary").filter({hasText:"远端用量"}).click();
   await expect(panel).toContainText("25 / 20 / 6");
   const checks: unknown[]=[];

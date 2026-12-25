@@ -1849,7 +1849,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const messages = assistantMessaging.taskMessages(task);
       const externalActions = work.filter(item=>!privacy.hidden(item.id)).flatMap(item=>
         database!.listExternalActions(item.id).filter(row=>row.idempotencyKey.startsWith("connector:")).map(actionSummary));
-      return { task, externalActions, peerUsage: workspaceDelegations.usageFor(id), usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
+      return { task, externalActions, peerUsage: workspaceDelegations.usageFor(id, key=>privacy.hidden(key)), usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),

@@ -5,6 +5,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ChatUsageTest {
+    @Test fun reviewUsageKeepsBothSourcesAndMissingCounts() {
+        val review = JSONObject("""{"id":"r","wakeInputs":2,"sources":[{"taskId":"a"},{"dispatchId":"b"}],"input":0}""")
+        val text = taskRunUsage(review)
+        assertEquals(true, text.contains("来源 a、b"))
+        assertEquals(true, text.contains("0 / — / —"))
+        assertEquals(true, text.contains("唤醒输入 2"))
+    }
+
     @Test fun contextChangesIndependentlyOfTotals() {
         val data = JSONObject("""{"contextUsed":8700,"contextWindow":10000,"inputTokens":12000,"outputTokens":400,"cachedInputTokens":9000}""")
         val rows = chatUsageRows(data).toMap()

@@ -77,6 +77,23 @@ private fun TaskMessageRow(
     }
 }
 
+internal fun taskRunUsage(run: JSONObject): String = buildList {
+    add(listOf("startedAt", "host", "agentId", "turnId", "id", "role", "status").mapNotNull { run.string(it) }.joinToString(" · "))
+    if (!run.isNull("attempt")) add("第 ${run.optInt("attempt")} 次尝试")
+    val sources = run.objects("sources").map { source ->
+        listOf("taskId", "causalChainId", "parentEventId", "dispatchId").mapNotNull { source.string(it) }.joinToString(" → ")
+    }
+    if (sources.isNotEmpty()) add("来源 " + sources.joinToString("、"))
+    for (wait in run.objects("waits")) add("等待 ${wait.text("id")} · ${wait.text("state")}")
+    if (run.optInt("wakeInputs") > 0) add("唤醒输入 ${run.optInt("wakeInputs")}")
+    run.string("preemption")?.let { add("抢占 $it") }
+    if (!run.isNull("catalogBytes")) add("工具目录 ${run.optLong("catalogBytes")} B")
+    if (!run.isNull("toolCalls")) add("工具调用 ${run.optLong("toolCalls")}")
+    add("输入 / 缓存 / 输出 " + listOf("input", "cachedInput", "output").joinToString(" / ") {
+        if (run.isNull(it)) "—" else run.optLong(it).toString()
+    })
+}.joinToString("\n")
+
 @Composable
 internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, String?) -> Unit) {
     val id = task.getString("id")
@@ -108,12 +125,22 @@ internal fun TaskContent(model: Workbench, task: JSONObject, open: (String, Stri
                 }) { Text("只读核实") }
             }
         }
-        for (source in listOf("usage", "peerUsage")) data?.optJSONObject(source)?.takeIf { it.objects("runs").isNotEmpty() }?.let { usage ->
+        for (source in listOf("usage", "peerUsage")) data?.optJSONObject(source)?.takeIf { it.objects("runs").isNotEmpty() || it.optBoolean("partial") }?.let { usage ->
             val rate = if (usage.isNull("cacheRate")) "—" else "%.1f%%".format(usage.optDouble("cacheRate") * 100)
             val coverage = if (usage.optBoolean("partial")) "（部分数据）" else ""
             val label = if (source == "usage") "本机用量" else "远端用量"
-            Text("$label$coverage · 输入 ${usage.optLong("inputTokens")} · 输出 ${usage.optLong("outputTokens")} · 缓存命中率 $rate",
+            var expanded by remember(id, source) { mutableStateOf(false) }
+            val runs = usage.objects("runs")
+            fun total(key: String) = if (usage.optInt("reportedRuns", -1) == 0 || usage.isNull(key)) "—" else usage.optLong(key).toString()
+            Text("$label$coverage · 输入 ${total("inputTokens")} · 输出 ${total("outputTokens")} · 缓存命中率 $rate",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (runs.isNotEmpty()) TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "收起$label" else "展开$label")
+            }
+            if (expanded) {
+                if (usage.has("coveredRuns")) Text("覆盖运行 ${usage.optInt("coveredRuns")}/${runs.size} · 非缓存输入 ${total("uncachedInput")}")
+                for (run in runs) SelectionContainer { Text(taskRunUsage(run), style = MaterialTheme.typography.bodySmall) }
+            }
         }
         val dispatch = data?.optJSONObject("dispatch")
         TaskMessageRow("任务创建", dispatch ?: data?.optJSONObject("input"), open,

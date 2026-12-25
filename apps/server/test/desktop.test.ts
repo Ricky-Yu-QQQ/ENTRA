@@ -2882,6 +2882,8 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     expect(incomingChat.focusMessageId).toBe(received.id);
     const remote = (await api(mac,"tasks/"+sourcePlan.taskId)).peerUsage;
     expect(remote.runs.map((r:{id:string})=>r.id)).toContain(intake);
+    expect(remote.runs.find((r:{id:string})=>r.id===intake).sources).toContainEqual(
+      expect.objectContaining({dispatchId:expect.any(String),parentEventId:original.run.id}));
     expect(remote.runs.length).toBe(new Set(remote.runs.map((r:{id:string})=>r.id)).size);
     expect(JSON.stringify(remote)).not.toContain("Linux packages");
     // Only the requesting host may receive the automatic workspace result.

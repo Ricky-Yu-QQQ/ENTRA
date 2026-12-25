@@ -1,11 +1,24 @@
 import type { TaskRun, TraceMetrics } from "@entra/contracts";
 import type { EntraDatabase } from "@entra/storage";
 
+type Source = {
+  taskId?: string;
+  dispatchId?: string;
+  parentEventId?: string;
+  causalChainId?: string;
+};
+
 type Sample = Pick<
   TaskRun,
   "id" | "providerId" | "agentId" | "attempt" | "startedAt"
 > & {
   host?: string;
+  sources?: Source[];
+  catalogBytes?: number | null;
+  wakeInputs?: number;
+  waits?: { id: string; state: string }[];
+  preemption?: string | null;
+  toolCalls?: number | null;
   status: string;
   role?: string;
   turnId?: string;
@@ -19,48 +32,141 @@ type Sample = Pick<
   > | null;
 };
 
+// A host owns its run IDs. A causal chain can span many runs and a single
+// review can serve many chains. Never use the chain as the sample key.
+export function mergeRunSnapshots<T extends Sample>(
+  previous: T,
+  incoming: T,
+): T {
+  const terminal = (s: T) =>
+    ["COMPLETED", "CANCELLED", "FAILED"].includes(s.status);
+  const stale = terminal(previous) && !terminal(incoming);
+  const a = previous.traceMetrics,
+    b = incoming.traceMetrics;
+  const keepMetrics =
+    a &&
+    (!b ||
+      stale ||
+      a.inputTokens > b.inputTokens ||
+      a.outputTokens > b.outputTokens ||
+      (a.inputTokens === b.inputTokens &&
+        a.outputTokens === b.outputTokens &&
+        !a.cacheHitUnavailable &&
+        b.cacheHitUnavailable));
+  return {
+    ...(stale ? previous : incoming),
+    traceMetrics: keepMetrics ? a : b,
+  };
+}
+
+function uniqueRuns(samples: readonly Sample[]) {
+  const runs = new Map<string, Sample>();
+  for (const sample of samples) {
+    const key = JSON.stringify([sample.host ?? null, sample.id]);
+    const previous = runs.get(key);
+    const sources = new Map(
+      [...(previous?.sources ?? []), ...(sample.sources ?? [])].map((s) => [
+        JSON.stringify([
+          s.taskId,
+          s.dispatchId,
+          s.parentEventId,
+          s.causalChainId,
+        ]),
+        s,
+      ]),
+    );
+    runs.set(key, {
+      ...(previous ? mergeRunSnapshots(previous, sample) : sample),
+      sources: [...sources.values()],
+    });
+  }
+  return runs.values();
+}
+
 // Use durable run snapshots, including cancelled runs without an assistant message.
 // Never sum cumulative trace events or count a shared review once per role.
 export function executionLedger(samples: readonly Sample[]) {
   let inputTokens = 0,
     outputTokens = 0,
+    reportedRuns = 0,
+    coveredRuns = 0,
     coveredInput = 0,
     cached = 0,
     partial = false;
-  const runs = Array.from(
-    new Map(samples.map((s) => [JSON.stringify([s.host ?? null,s.id]), s])).values(),
-    (sample) => {
-      const { traceMetrics: m, ...run } = sample;
-      const known =
-        m &&
-        !m.cacheHitUnavailable &&
-        m.cachedInputTokens >= 0 &&
-        m.cachedInputTokens <= m.inputTokens;
-      const cachedInput = known ? m.cachedInputTokens : null;
-      if (!m || m.usagePartial || (!known && m.inputTokens)) partial = true;
-      inputTokens += m?.inputTokens ?? 0;
-      outputTokens += m?.outputTokens ?? 0;
-      if (known) {
-        coveredInput += m.inputTokens;
-        cached += m.cachedInputTokens;
-      }
-      return {
-        ...run,
-        input: m?.inputTokens ?? null,
-        output: m?.outputTokens ?? null,
-        cachedInput,
-        partial: !m || !!m.usagePartial,
-      };
-    },
-  );
+  const runs = Array.from(uniqueRuns(samples), (sample) => {
+    const {
+      traceMetrics: m,
+      id,
+      providerId,
+      agentId,
+      attempt,
+      startedAt,
+      host,
+      status,
+      role,
+      turnId,
+      catalogBytes,
+      wakeInputs,
+      preemption,
+      toolCalls,
+    } = sample;
+    const known =
+      m &&
+      !m.cacheHitUnavailable &&
+      m.cachedInputTokens >= 0 &&
+      m.cachedInputTokens <= m.inputTokens;
+    const cachedInput = known ? m.cachedInputTokens : null;
+    if (!m || m.usagePartial || (!known && m.inputTokens)) partial = true;
+    inputTokens += m?.inputTokens ?? 0;
+    outputTokens += m?.outputTokens ?? 0;
+    if (m) reportedRuns++;
+    if (known) {
+      coveredRuns++;
+      coveredInput += m.inputTokens;
+      cached += m.cachedInputTokens;
+    }
+    return {
+      // A full TaskRun may be passed structurally. Never forward trace steps,
+      // session handles, artifact paths or unrecognized peer fields.
+      id,
+      providerId,
+      agentId,
+      attempt,
+      startedAt,
+      host,
+      status,
+      role,
+      turnId,
+      catalogBytes,
+      wakeInputs,
+      preemption,
+      toolCalls,
+      waits: sample.waits?.map(({ id, state }) => ({ id, state })),
+      sources: sample.sources?.map(
+        ({ taskId, causalChainId, parentEventId, dispatchId }) => ({
+          taskId,
+          causalChainId,
+          parentEventId,
+          dispatchId,
+        }),
+      ),
+      input: m?.inputTokens ?? null,
+      output: m?.outputTokens ?? null,
+      uncachedInput: known ? m.inputTokens - m.cachedInputTokens : null,
+      cachedInput,
+      partial: !m || !!m.usagePartial,
+    };
+  });
   return {
     runs,
     inputTokens,
     outputTokens,
     partial,
+    reportedRuns,
+    coveredRuns,
     coveredInput,
-    cachedInput: coveredInput ? cached : null,
-    uncachedInput: coveredInput ? coveredInput - cached : null,
+    cachedInput: coveredRuns ? cached : null,
+    uncachedInput: coveredRuns ? coveredInput - cached : null,
     cacheRate: coveredInput ? cached / coveredInput : null,
   };
 }
@@ -70,11 +176,33 @@ export function taskLedger(
   id: string,
   hidden: (id: string) => boolean,
 ) {
+  const exists = db.sqlite.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+  );
+  const catalog =
+    exists.get("tool_catalogs") &&
+    db.sqlite.prepare("SELECT bytes FROM tool_catalogs WHERE run_id=?");
+  const chain =
+    exists.get("automatic_dispatches") &&
+    db.sqlite.prepare(
+      "SELECT dispatch_id dispatchId, parent_event_id parentEventId, causal_chain_id causalChainId FROM automatic_dispatches WHERE dispatch_id=?",
+    );
+  const shared = db.sqlite.prepare(`SELECT DISTINCT task_id FROM task_turns
+    WHERE turn_id=? AND role='review' ORDER BY task_id`);
+  const waits = db.sqlite.prepare(
+    "SELECT id,state FROM background_waits WHERE run_id=? ORDER BY id",
+  );
   const rows = db.sqlite
     .prepare(
       `
  SELECT r.id,r.provider_id providerId,r.agent_id agentId,r.attempt,r.started_at startedAt,r.status,
- actual.turn_id turnId,r.trace_metrics metrics,coalesce(group_concat(distinct t.role), 'execute') role
+ actual.turn_id turnId,
+ (SELECT count(*) FROM workspace_inbox i WHERE i.wake_id=r.task_id) wakeInputs,
+ (SELECT nullif(count(distinct json_extract(e.payload,'$.step.id')),0) FROM task_events e
+    WHERE e.run_id=r.id AND e.type='tool_call') toolCalls,
+ (SELECT json_extract(e.payload,'$.stopReason') FROM task_events e
+    WHERE e.run_id=r.id AND e.type='run_cancelled' ORDER BY seq DESC LIMIT 1) preemption,
+ r.trace_metrics metrics,coalesce(group_concat(distinct t.role), 'execute') role
  FROM task_runs r JOIN runs actual ON actual.id=r.id
  LEFT JOIN task_turns t ON t.turn_id=actual.turn_id AND t.task_id=?
  WHERE t.task_id IS NOT NULL OR r.task_id=?
@@ -84,10 +212,40 @@ export function taskLedger(
     .all(id, id) as unknown as (Sample & { metrics: string | null })[];
   const visible = rows.filter((row) => !hidden(row.id));
   const report = executionLedger(
-    visible.map(({ metrics, ...row }) => ({
-      ...row,
-      traceMetrics: metrics ? JSON.parse(metrics) : null,
-    })),
+    visible.map(({ metrics, ...row }) => {
+      const tasks = row.role?.split(",").includes("review")
+        ? shared
+            .all(row.turnId!)
+            .map((r) => String(r.task_id))
+            .filter((task) => !hidden(task))
+        : [id];
+      const sources = tasks.map((taskId) => {
+        const origin = chain?.get(taskId);
+        return {
+          taskId,
+          ...(origin &&
+          !hidden(String(origin.parentEventId)) &&
+          !hidden(String(origin.causalChainId))
+            ? origin
+            : {}),
+        };
+      });
+      return {
+        ...row,
+        sources,
+        preemption: ["preempted_by_user", "preempted_by_immediate"].includes(
+          row.preemption ?? "",
+        )
+          ? row.preemption
+          : null,
+        waits: waits
+          .all(row.id)
+          .filter((w) => !hidden(String(w.id)))
+          .map((w) => ({ id: String(w.id), state: String(w.state) })),
+        catalogBytes: catalog?.get(row.id)?.bytes as number | undefined,
+        traceMetrics: metrics ? JSON.parse(metrics) : null,
+      };
+    }),
   );
   return {
     ...report,

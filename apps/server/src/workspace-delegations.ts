@@ -1,3 +1,4 @@
+import { peerSample, peerTaskLedger, savePeerUsage } from "./peer-task-ledger.js";
 import {workspacePayloadLimit} from "./workspace-wire.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import {
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
-  DispatchChain, executionLedger, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, replyRejected, interactionMessageId, ServiceError,
+  DispatchChain, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, replyRejected, interactionMessageId, ServiceError,
   type DeliveryStatus, type ExistingReplyStatus, type ReplyReceipt, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
   type RunArtifacts, type SendAssistantMessage, type TaskEngine,
 } from "@entra/core";
@@ -43,15 +44,6 @@ const dispatchBody = z.object({
 const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message: fieldSchema("update") }).strict();
 const taskRead = z.object({ id }).strict();
 const retryBody = taskRead.extend({ attemptCount: z.number().int().nonnegative() }).strict();
-const tokens = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const peerSample = z.object({
-  id:WorkspaceItemIdSchema, providerId:z.string().max(160), agentId:WorkspaceItemIdSchema, attempt:tokens,
-  status:z.string().max(48), startedAt:z.string().max(48),
-  traceMetrics:z.object({
-    inputTokens:tokens,cachedInputTokens:tokens,outputTokens:tokens,
-    cacheHitUnavailable:z.boolean().optional(),usagePartial:z.boolean().optional(),
-  }).nullable(),
-});
 const maxAnswerBytes = 4 * 1024 * 1024;
 function answerPreview(content:string, oversized:boolean) {
   const suffix=oversized ? "\n[Answer truncated above 4 MiB. Open the original on the source host.]" : "";
@@ -1541,12 +1533,8 @@ export class WorkspaceDelegations {
     return this.state(this.tasks.getTask(task.id));
   }
 
-  usageFor(source: string) {
-    const rows=this.database.sqlite.prepare("SELECT host,samples FROM peer_usage WHERE source=?").all(source);
-    const samples=rows.flatMap(row=>z.array(peerSample).parse(JSON.parse(String(row.samples)))
-      .map(run=>({...run,host:String(row.host)})));
-    const report=executionLedger(samples);
-    return {...report,partial: report.partial || rows.some(row=>JSON.parse(String(row.samples)).length>=128)};
+  usageFor(source: string, hidden: (id:string)=>boolean) {
+    return peerTaskLedger(this.database.sqlite,source,this.hosts.connectorDirectory().peers,hidden);
   }
 
   private usageSamples(task:Task) {
@@ -1779,9 +1767,7 @@ export class WorkspaceDelegations {
       if (snapshot.attemptCount < current.attemptCount || (current.targetTaskId && current.targetTaskId!==snapshot.taskId)) return;
       const source=current.sourceTaskId ?? (current.originRunId && this.database.getTaskRun(current.originRunId)?.taskId);
       if(source && snapshot.usage && !current.manual) {
-        this.database.sqlite.prepare(`INSERT INTO peer_usage(request,source,host,samples) VALUES(?,?,?,?)
-          ON CONFLICT(request) DO UPDATE SET samples=excluded.samples`)
-          .run(current.id,source,current.targetHostId,JSON.stringify(snapshot.usage));
+        savePeerUsage(this.database.sqlite,current.id,source,current.targetHostId,snapshot.usage);
       }
       const status = snapshot.status;
       const entry: Outgoing = {

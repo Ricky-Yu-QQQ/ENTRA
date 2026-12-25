@@ -241,6 +241,20 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(item.messageId).toBeTruthy();
       }
       expect(combined).not.toContain("internal process only");
+      const inventory = (await api("GET","/api/tasks/"+taskId)).usage;
+      const worker = inventory.runs.find((run:{id:string})=>run.id===sideRun());
+      expect(worker.waits).toContainEqual({id:stage.waitId,state:"finished"});
+      if(mode==="automatic") expect(worker.catalogBytes).toBeGreaterThan(0);
+      const reviews = await Promise.all(parallel.map(async ({taskId}) => {
+        const {usage} = await api("GET","/api/tasks/"+taskId);
+        expect(JSON.stringify(usage)).not.toContain("Parallel check");
+        const review = usage.runs.filter((run:{role:string}) => run.role.includes("review"));
+        expect(review).toHaveLength(1);
+        expect(review[0].sources.map((s:{taskId:string})=>s.taskId).sort()).toEqual(results.map((p:{taskId:string})=>p.taskId).sort());
+        expect(review[0].wakeInputs).toBeGreaterThanOrEqual(2);
+        return review[0].id;
+      }));
+      expect(new Set(reviews).size).toBe(1);
       await app.close();
       const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
