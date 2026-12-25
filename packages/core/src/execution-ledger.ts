@@ -187,8 +187,14 @@ export function taskLedger(
     db.sqlite.prepare(
       "SELECT dispatch_id dispatchId, parent_event_id parentEventId, causal_chain_id causalChainId FROM automatic_dispatches WHERE dispatch_id=?",
     );
-  const shared = db.sqlite.prepare(`SELECT DISTINCT task_id FROM task_turns
-    WHERE turn_id=? AND role='review' ORDER BY task_id`);
+  // A merged wake dispatch is keyed by the notice, not by the business
+  // task. Match both the accepted revision and the wake that consumed it.
+  const shared = db.sqlite.prepare(`
+    SELECT DISTINCT t.task_id, w.message_id
+    FROM task_turns t
+    LEFT JOIN (workspace_inbox w JOIN review_notices n ON n.notice_id=w.message_id)
+      ON w.wake_id=? AND n.task_id=t.task_id AND n.revision=t.revision
+    WHERE t.turn_id=? AND t.role='review' ORDER BY t.task_id,w.message_id`);
   const waits = db.sqlite.prepare(
     "SELECT id,state FROM background_waits WHERE run_id=? ORDER BY id",
   );
@@ -196,7 +202,7 @@ export function taskLedger(
     .prepare(
       `
  SELECT r.id,r.provider_id providerId,r.agent_id agentId,r.attempt,r.started_at startedAt,r.status,
- actual.turn_id turnId,
+ actual.turn_id turnId,r.task_id wakeId,
  (SELECT count(*) FROM workspace_inbox i WHERE i.wake_id=r.task_id) wakeInputs,
  (SELECT nullif(count(distinct json_extract(e.payload,'$.step.id')),0) FROM task_events e
     WHERE e.run_id=r.id AND e.type='tool_call') toolCalls,
@@ -209,27 +215,35 @@ export function taskLedger(
  GROUP BY r.id ORDER BY r.started_at,r.id
  `,
     )
-    .all(id, id) as unknown as (Sample & { metrics: string | null })[];
+    .all(id, id) as unknown as (Sample & {
+    metrics: string | null;
+    wakeId: string;
+  })[];
   const visible = rows.filter((row) => !hidden(row.id));
   const report = executionLedger(
-    visible.map(({ metrics, ...row }) => {
+    visible.map(({ metrics, wakeId, ...row }) => {
       const tasks = row.role?.split(",").includes("review")
-        ? shared
-            .all(row.turnId!)
-            .map((r) => String(r.task_id))
-            .filter((task) => !hidden(task))
-        : [id];
-      const sources = tasks.map((taskId) => {
-        const origin = chain?.get(taskId);
-        return {
-          taskId,
-          ...(origin &&
-          !hidden(String(origin.parentEventId)) &&
-          !hidden(String(origin.causalChainId))
-            ? origin
-            : {}),
-        };
-      });
+        ? shared.all(wakeId, row.turnId!).map((item) => ({
+            taskId: String(item.task_id),
+            notice:
+              typeof item.message_id === "string" ? item.message_id : undefined,
+          }))
+        : [{ taskId: id, notice: undefined }];
+      const sources = tasks
+        .filter(({ taskId }) => !hidden(taskId))
+        .map(({ taskId, notice }) => {
+          const origin =
+            (notice && !hidden(notice) && chain?.get(notice)) ||
+            chain?.get(taskId);
+          return {
+            taskId,
+            ...(origin &&
+            !hidden(String(origin.parentEventId)) &&
+            !hidden(String(origin.causalChainId))
+              ? origin
+              : {}),
+          };
+        });
       return {
         ...row,
         sources,
