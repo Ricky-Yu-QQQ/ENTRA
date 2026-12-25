@@ -42,6 +42,7 @@ private val events = mapOf(
 )
 
 internal fun connectorPermissionSummary(kind: String, access: String, autoApprove: Boolean): String = when {
+    kind == "outlook" -> "已停用"
     access != "write" -> "只读"
     kind == "gmail" -> if (autoApprove) "发送邮件 · 免审批" else "发送邮件 · 每次审批"
     else -> if (autoApprove) "读写 · 免审批" else "读写 · 每次审批"
@@ -79,6 +80,20 @@ internal fun ConnectorsScreen(model: Workbench) {
             val nativeAsk = if (data.has("nativeAsk")) data.strings("nativeAsk") else null
             val deliveries = data.optJSONObject("github")?.objects("deliveries").orEmpty()
             val rulesCount = data.optJSONObject("github")?.optInt("rulesCount") ?: 0
+
+            // Older daemons may still advertise a writable grant for this account.
+            val retired = accounts.filter { it.text("kind") == "outlook" }
+            if (retired.isNotEmpty()) {
+                PhoneSection("Outlook · 已停用") {
+                    retired.forEachIndexed { index, account ->
+                        if (index > 0) PanelDivider()
+                        PhoneRow(
+                            account.string("nickname") ?: account.text("label"),
+                            detail = "请在桌面端「连接器」中前往 Microsoft 撤权，并在各主机断开旧账号。",
+                        )
+                    }
+                }
+            }
 
             for ((kind, title, subtitle) in connectorApps) {
                 val appAccounts = accounts.filter { it.text("kind") == kind }

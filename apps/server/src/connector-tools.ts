@@ -211,8 +211,8 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       }));
     }
   }
-  for (const kind of ["gmail"] as const) {
-    if (!has(kind)) continue;
+  if (has("gmail")) {
+    const kind = "gmail";
     const label = "Gmail";
     const searchTool = kind + "_search";
     const readTool = kind + "_read";
@@ -224,10 +224,8 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
     }, ({ connectionId: id, query, limit }, { signal }) => {
       const call: Call = { id, kind, tool: searchTool, signal };
       return reply(() => track(call, async () => {
-        {
-          const items = gmailSearch.parse(await read(call, "/users/me/messages?" + new URLSearchParams({ q: query, maxResults: String(limit) })));
-          return { messages: items.messages.slice(0, limit) };
-        }
+        const items = gmailSearch.parse(await read(call, "/users/me/messages?" + new URLSearchParams({ q: query, maxResults: String(limit) })));
+        return { messages: items.messages.slice(0, limit) };
       }));
     });
     mcp.registerTool(readTool, {
@@ -238,21 +236,19 @@ export function registerConnectorTools(mcp: McpServer, context: LocalRunMcpConte
       const call: Call = { id, kind, tool: readTool, signal };
       return reply(() => track(call, async () => readGmail(await read(call, "/users/me/messages/" + encode(messageId) + "?format=full"))));
     });
-    if (!has(kind, true)) continue;
+    if (!has(kind, true)) return;
     mcp.registerTool(sendTool, {
       description: "Send a plain-text " + label + " email from the assigned account." + writeRequestHint,
       inputSchema: z.object({ connectionId, requestId:z.string().uuid().optional(), to: z.array(z.string().trim().email().max(320)).min(1).max(10), subject: line, body: description }).strict(),
       annotations: { openWorldHint: true, destructiveHint: true },
     }, ({ connectionId: id, requestId,to, subject, body }, { signal }) => reply(() => {
       const exact = to.join(", ") + "\n" + subject + "\n\n" + body;
-      const call: Call = { id, kind, requestId,tool: sendTool, signal };
-      {
-        const subjectHeader = mimeSubject(subject);
-        const text = Buffer.from(body).toString("base64").match(/.{1,76}/gu)?.join("\r\n");
-        const raw = Buffer.from(["To: " + to.join(",\r\n "), "Subject: " + subjectHeader, "MIME-Version: 1.0",
-          'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", text].join("\r\n")).toString("base64url");
-        return write(call, { summary: "Send Gmail message", exact, path: "/users/me/messages/send", body: { raw } });
-      }
+      const call: Call = { id, kind, requestId, tool: sendTool, signal };
+      const subjectHeader = mimeSubject(subject);
+      const text = Buffer.from(body).toString("base64").match(/.{1,76}/gu)?.join("\r\n");
+      const raw = Buffer.from(["To: " + to.join(",\r\n "), "Subject: " + subjectHeader, "MIME-Version: 1.0",
+        'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", text].join("\r\n")).toString("base64url");
+      return write(call, { summary: "Send Gmail message", exact, path: "/users/me/messages/send", body: { raw } });
     }));
   }
 }

@@ -93,7 +93,7 @@ Antigravity 使用 Google 官方独立 CLI 的 `agy acp`，沿用守护进程账
 
 - GitHub 可使用仅选中所需仓库的细粒度访问令牌。使用 GitHub App 登录时，在 App 中开启 Device Flow，将客户端 ID 设为守护进程的 ENTRA_GITHUB_CLIENT_ID。启用短期令牌刷新时另设 ENTRA_GITHUB_CLIENT_SECRET。[GitHub App Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
 - Gmail 需要在 Google Cloud 启用 Gmail API 并注册桌面 OAuth 客户端。将 ID 和密钥设为 ENTRA_GMAIL_CLIENT_ID、ENTRA_GMAIL_CLIENT_SECRET。在运行 ENTRA 守护进程的电脑上打开 Google 登录页，以便回到本机回环地址。发布使用受限 Gmail 权限的应用时，按 Google 的授权要求完成验证。[Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限](https://developers.google.com/workspace/gmail/api/auth/scopes)
-- 桌面端已关闭 Outlook 新连接。旧账号仍可断开。
+- Outlook 已停用。旧账号可在连接器目录中前往 Microsoft 撤权。个人账号在应用权限页移除访问权限，工作或学校账号在「我的应用」中管理权限，管理员授予的权限请联系管理员。断开旧账号只清理当前主机的凭据，其他主机需分别清理。
 
 每项服务首次启用浏览器登录前，在工作区任意一台电脑通过首次连接提示或「连接设置 → 配置 OAuth」保存应用参数。界面保存的配置会加密同步到工作区的其他电脑。守护进程环境变量只提供主机默认值，不会单独发布到工作区。GitHub 还可以从「连接设置 → 使用令牌」连接。页面保存的参数优先，修改它们后用新客户端重新登录。凭据和 Bot 授权保存在守护进程数据目录下的 connectors 加密文件中。操作记录可通过 /api/connectors/activity 查看。
 

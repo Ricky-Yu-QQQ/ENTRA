@@ -111,6 +111,7 @@ export function supportsConnectorCapability(
   bot: { providerId?: string; connectorCapabilities?: readonly ConnectorKind[] },
   kind: ConnectorKind,
 ): boolean {
+  if (kind === "outlook") return false;
   if (bot.connectorCapabilities !== undefined) {
     return bot.connectorCapabilities.includes(kind);
   }

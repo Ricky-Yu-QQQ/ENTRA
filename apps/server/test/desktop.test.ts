@@ -1977,9 +1977,8 @@ it("scopes GitHub and mailbox connectors to Bot grants and rechecks them after a
     callback.searchParams.set("state", authorization.searchParams.get("state")!);
     expect((await fetch(callback)).status).toBe(200);
     await api("POST", "connectors/logins", { kind: "outlook", write: true }, 410);
-    for (const id of [gmailLogin.id]) {
-      await vi.waitFor(async () => expect((await api("GET", "connectors/logins/" + id)).status).toBe("connected"), { timeout: 5000 });
-    }
+    await api("PATCH", "connectors/oauth/outlook", { clientId: "legacy" }, 410);
+    await vi.waitFor(async () => expect((await api("GET", "connectors/logins/" + gmailLogin.id)).status).toBe("connected"), { timeout: 5000 });
     const settings = await api("GET", "connectors");
     const gmail = settings.accounts.find(({ kind }: { kind: string }) => kind === "gmail");
     expect(gmail).toMatchObject({ nickname: "Work", label: "gmail@example.test" });

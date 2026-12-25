@@ -127,10 +127,10 @@ it("joins GitHub App and Gmail independently and renews through the personal Wor
   const initial = new ConnectorService(new LocalFileStore(origin), new ConnectorOAuth(options.connectors));
   initial.setApplication("github", { clientId: "sample", githubSlug: "demo", githubRelayUrl: relay });
   initial.setApplication("gmail", { clientId: "sample", secret: "sensitive-fixture" });
-  expect(()=>validateApplication("gmail",{clientId:"demo",secret:"fixture",tenant:"common"})).toThrow(/different service/);
+  expect(() => validateApplication("gmail", { clientId: "demo", secret: "fixture", tenant: "common" })).toThrow(/different service/);
   // @ts-expect-error Retired kinds are only valid when decoding historical settings.
-  expect(()=>validateApplication("outlook",{clientId:"demo",tenant:"common"})).toThrow(/different service/);
-  expect(()=>initial.setApplication("outlook", { clientId: "sample", tenant: "common" })).toThrow(/retired/);
+  expect(() => validateApplication("outlook", { clientId: "demo", tenant: "common" })).toThrow(/different service/);
+  expect(() => initial.setApplication("outlook", { clientId: "sample", tenant: "common" })).toThrow(/retired/);
   const accounts = [];
   for (const kind of ["github", "gmail"] as const) {
     accounts.push(await initial.connect(kind, { access: "token-fixture", refresh: "refresh-fixture", expiresAt: 1 },
@@ -235,25 +235,27 @@ it("replicates login settings before account creation and relays changes and del
 
 it("retains retired mailbox labels without active grants and removes credentials across restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-retired-"));
-  const transport = vi.fn(async () => {throw Error("retired provider contacted");});
-  const open = () => new ConnectorService(new LocalFileStore(root), new ConnectorOAuth({fetch:transport}));
+  const transport = vi.fn(async () => { throw Error("retired provider contacted"); });
+  const open = () => new ConnectorService(new LocalFileStore(root), new ConnectorOAuth({ fetch: transport }));
   try {
     const service = open();
     const id = crypto.randomUUID();
     service["save"]({
       ...service["state"],
-      accounts:[{id,kind:"outlook",label:"old",subject:"legacy",canWrite:true,needsSignIn:false,
-        token:{access:"fixture",refresh:"old-token",expiresAt:1},oauth:true}],
-      grants:[{connectionId:id,agentId:"bot",access:"write",repositories:[]}],
+      accounts: [{ id, kind: "outlook", label: "old", subject: "legacy", canWrite: true, needsSignIn: false,
+        token: { access: "fixture", refresh: "old-token", expiresAt: 1 }, oauth: true }],
+      grants: [{ connectionId: id, agentId: "bot", access: "write", repositories: [] }],
     });
     const upgraded = open();
     expect(upgraded.forBot("bot")).toEqual([]);
     expect(upgraded.settings().grants).toEqual([]);
-    expect(upgraded.settings().accounts).toMatchObject([{id,kind:"outlook",canWrite:false}]);
+    expect(upgraded.settings().accounts).toMatchObject([{ id, kind: "outlook", canWrite: false }]);
     await upgraded.disconnect(id);
     expect(open().settings().accounts).toEqual([]);
     expect(transport).not.toHaveBeenCalled();
-  } finally {await rm(root,{recursive:true,force:true});}
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it("quarantines legacy peer catalogs, schedules and credentials while allowing cleanup retries", async () => {
@@ -278,10 +280,10 @@ it("quarantines legacy peer catalogs, schedules and credentials while allowing c
       deliveries: [delivery], audit: [{ at: delivery.receivedAt, agentId: "bot", runId: "old", connectionId: id,
         tool: "outlook_read", status: "completed" }] });
     const upgraded = open();
-    expect.soft(upgraded.recentActivity()).toContainEqual(expect.objectContaining({
+    expect(upgraded.recentActivity()).toContainEqual(expect.objectContaining({
       taskId: delivery.taskId, status: "denied", reason: "connector_retired",
     }));
-    expect.soft(upgraded["state"].replica?.tickets).toEqual([]);
+    expect(upgraded["state"].replica?.tickets).toEqual([]);
     const other = { ...account, id: crypto.randomUUID() };
     const connectorCall = vi.fn(async (_peer: string, _data: unknown) => ({
       workspace, accounts: [account, other], member: { id: peer.id, accounts: [id, other.id], bots: [] },
@@ -294,27 +296,31 @@ it("quarantines legacy peer catalogs, schedules and credentials while allowing c
     const replica = upgraded.peers!;
     replica.tick();
     await vi.waitFor(() => expect(replica["busy"].size).toBe(0));
-    expect.soft(connectorCall.mock.calls[0]?.[1]).toMatchObject({ wanted: {} });
-    expect.soft(JSON.stringify(connectorCall.mock.calls)).not.toContain(id);
-    expect.soft(replica.exchange(peer.id, { workspace, wanted: { [id]: "" } }).accounts).toEqual([]);
-    expect.soft(upgraded.settings().availableAccounts).toEqual([]);
-    expect.soft(upgraded.settings().accounts[0]).toMatchObject({ retired: true, canWrite: false });
-    expect.soft(() => upgraded.rename(id, "changed")).toThrow(/retired/);
+    expect(connectorCall.mock.calls[0]?.[1]).toEqual({ workspace, wanted: {} });
+    expect(replica.exchange(peer.id, { workspace, wanted: { [id]: "" } }).accounts).toEqual([]);
+    expect(upgraded.settings().availableAccounts).toEqual([]);
+    expect(upgraded.settings().accounts[0]).toMatchObject({ retired: true, canWrite: false });
+    expect(() => upgraded.rename(id, "changed")).toThrow(/retired/);
     await expect(upgraded.connect("outlook", token, true, AbortSignal.timeout(1000))).rejects.toMatchObject({ statusCode: 410 });
     for (const kind of ["outlook", "gmail"] as const) {
       await expect(upgraded.request("bot", id, kind, true, undefined, "/send", {}, AbortSignal.timeout(1000), () => true))
         .rejects.toMatchObject({ statusCode: kind === "outlook" ? 410 : 403 });
     }
-    expect.soft(upgraded.recentActivity()).toContainEqual(expect.objectContaining({ status: "denied", reason: "connector_retired" }));
+    expect(() => upgraded.setGrant({ connectionId: id, agentId: "bot", access: "write", repositories: [] })).toThrow(/retired/);
+    await expect(replica.join(id)).rejects.toMatchObject({ statusCode: 410 });
+    await expect(replica.join(other.id)).rejects.toMatchObject({ statusCode: 503 });
+    expect(JSON.stringify(upgraded.settings())).not.toContain(token.access);
+    expect(JSON.stringify(upgraded.recentActivity())).not.toContain(token.refresh);
     vi.spyOn(files, "write").mockImplementationOnce(() => { throw Error("disk full"); });
     await expect(upgraded.disconnect(id)).rejects.toThrow("disk full");
     expect(open().settings().accounts).toHaveLength(1);
     await upgraded.disconnect(id);
     const restarted = open();
     expect(restarted.settings().accounts).toEqual([]);
-    expect.soft(restarted["state"].applications.outlook).toBeUndefined();
-    expect.soft(restarted.settings().github?.deliveries).toEqual([delivery]);
+    expect(restarted["state"].applications.outlook).toBeUndefined();
+    expect(restarted.settings().github?.deliveries).toEqual([delivery]);
     expect(restarted.recentActivity()).toContainEqual(expect.objectContaining({ tool: "outlook_read" }));
+    expect(restarted.recentActivity()).toContainEqual(expect.objectContaining({ taskId: delivery.taskId, reason: "connector_retired" }));
     expect(JSON.stringify(restarted["state"])).not.toContain(token.refresh);
     expect(fetch).not.toHaveBeenCalled();
   } finally {

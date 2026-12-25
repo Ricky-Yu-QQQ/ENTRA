@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ConnectorKind } from "@entra/contracts";
+import type { ActiveConnectorKind, ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
 
@@ -69,7 +69,7 @@ export function configuredConnectorOAuth(): ConnectorOAuthOptions {
   };
 }
 
-export function validateApplication(kind: "github" | "gmail", application: OAuthApplication) {
+export function validateApplication(kind: ActiveConnectorKind, application: OAuthApplication) {
   if (kind === "gmail" && !application.secret) throw new ServiceError(400, "Gmail requires a desktop OAuth client secret.");
   if (application.tenant || (kind !== "github" && kind !== "gmail")) {
     throw new ServiceError(400, "The OAuth client has fields for a different service.");
@@ -94,7 +94,7 @@ export class ConnectorOAuth {
     this.fetch = options.fetch ?? globalThis.fetch;
   }
 
-  setApplications(applications: OAuthApplications): void { this.applications = applications; }
+  setApplications(applications: OAuthApplications): void { this.applications = { github: applications.github, gmail: applications.gmail }; }
 
   private app(kind: ConnectorKind) {
     return this.applications[kind] ?? (kind === "github"
@@ -140,8 +140,7 @@ export class ConnectorOAuth {
     if (!requested) return false;
     if (kind === "github") return true;
     if (kind !== "gmail") return false;
-    const send = gmailSend;
-    return scope?.toLowerCase().split(/\s+/u).includes(send) === true;
+    return scope?.toLowerCase().split(/\s+/u).includes(gmailSend) === true;
   }
 
   async refresh(kind: ConnectorKind, token: ConnectorToken, signal: AbortSignal): Promise<TokenResponse> {
@@ -167,7 +166,7 @@ export class ConnectorOAuth {
   private async startDevice(signal: AbortSignal): Promise<OAuthFlow> {
     const client_id = this.app("github").clientId!;
     const tokenEndpoint = githubToken;
-    const device = deviceResponse.parse(await this.form("https://github.com/login/device/code", {client_id}, signal));
+    const device = deviceResponse.parse(await this.form("https://github.com/login/device/code", { client_id }, signal));
     const url = new URL(device.verification_uri);
     const sites = ["github.com"];
     if (url.protocol !== "https:" || url.username || url.password || !sites.includes(url.hostname)) {
