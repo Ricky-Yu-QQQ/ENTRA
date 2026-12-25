@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, resolveBotIdentity, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
@@ -99,6 +99,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const view = () => panelOpen() ? underlay() : current();
   const page = () => view().page;
+  createEffect(() => {
+    // Only new errors restart the timer, even when the message text repeats.
+    if (!w.error() || !untrack(() => w.loaded() && ["chat", "channels"].includes(current().page))) return;
+    const timer = setTimeout(() => w.setError(""), 5000);
+    onCleanup(() => clearTimeout(timer));
+  });
   function resizeWorkspace() {
     setMobile(narrow.matches);
     if (!narrow.matches) setMobileNavigation(false);

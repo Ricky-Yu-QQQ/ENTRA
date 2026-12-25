@@ -922,6 +922,7 @@ it("writes chat attachments on the owning host and keeps them through a remote e
     const read = {method:"POST",resource:"message-files",body};
     vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS","");
     await api(first,relay,"POST",read,403);
+    await api(first,relay,"POST",{...read,resource:"message-files?open=local",body:{...body,inline:false}},403);
     vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",root);
     expect(await api(first,relay,"POST",read)).toEqual({src:"data:image/png;base64,"+bytes.toString("base64")});
     await api(first,"message-files","POST",body,403);

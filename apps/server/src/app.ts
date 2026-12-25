@@ -2431,7 +2431,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!run) throw new ServiceError(404, "Run not found");
       return { run: { id: run.id, taskId: run.taskId } };
     });
-    routes.post("/api/message-files", async (request,reply) => {
+    routes.post<{ Querystring: { open?: string } }>("/api/message-files", async (request,reply) => {
       requireAdmin(request);
       const {messageId,url,inline} = parseBody(z.object({
         messageId:z.string().uuid(), url:z.string().max(4096), inline:z.boolean(),
@@ -2447,9 +2447,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const roots = (process.env.ENTRA_MESSAGE_FILE_ROOTS ?? "").split(delimiter);
       const workspace = run.worktreePath || database!.getConversation(run.conversationId)?.workspacePath;
       if (workspace && !request.headers["x-entra-receipt"]) roots.push(workspace);
-      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline);
+      const localOpen = !inline && request.query.open === "local" && !request.headers["x-entra-receipt"]
+        && isLocalDebugRequest(request, app.server.address()) && (localDebug || await canDebugLocally(getPort()));
+      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline,localOpen);
       reply.header("Cache-Control","no-store");
       if (inline) return {src:"data:"+file.mime+";base64,"+file.buffer.toString("base64")};
+      // A local selection is private to this response, never a shareable artifact.
+      if (file.privatePreview) return {name:file.name,mimeType:file.mime,content:file.buffer.toString("base64")};
       return artifacts.importArtifact(file.name,"file",file.buffer,file.mime,maxChatAttachmentBytes);
     });
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {

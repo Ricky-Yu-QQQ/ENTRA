@@ -276,7 +276,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [approvalDecisions, setApprovalDecisions] = createSignal<Record<string, Exclude<Approval["status"], "pending"> | undefined>>({});
   const storedApprovals = createMemo(() => new Map(historyState.approvals?.map((item) => [item.id, item])));
   const approvalFor = (id: string) => storedApprovals().get(id) ?? approvals()[id];
-  const [error, setError] = createSignal("");
+  const [error, setError] = createSignal("", { equals: false });
   const [online, setOnline] = createSignal(false);
   const dotActivity = createDotActivity(() => online()
     ? agents().find(a => a.providerId === "external-dot-mcp" && !parseWorkspaceItemId(a.id))?.id : undefined);

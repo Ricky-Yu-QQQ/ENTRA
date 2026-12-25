@@ -1,4 +1,5 @@
 import { createEffect, createSignal, Show, onCleanup } from "solid-js";
+import { parseWorkspaceItemId } from "@entra/contracts";
 import { copyText } from "./ui";
 import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
@@ -38,10 +39,10 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   return renderer.renderToken(tokens, i, opts);
 };
 // Consume only balanced file destinations. Keep the original spelling for server-side message checks.
-md.inline.ruler.before("image","message_file",(state,silent)=>{
+md.inline.ruler.before("link","message_file",(state,silent)=>{
   const start = state.pos;
   if (state.src[start] !== "[" && state.src[start] !== "!") return false;
-  const match = /^(!?)\[([^\]\n]{0,512})\]\((file:\/\/\/)/iu.exec(state.src.slice(start,start+530));
+  const match = /^(!?)\[([^\]\n]{0,512})\]\((<?(?:file:\/\/\/(?!\/)|\/(?!\/)|[a-z]:\/))/iu.exec(state.src.slice(start,start+530));
   if (!match) return false;
   const first = start+match[0].length-match[3].length;
   let end=first, depth=1;
@@ -53,10 +54,14 @@ md.inline.ruler.before("image","message_file",(state,silent)=>{
     end++;
   }
   if (depth) return false;
+  const angle = state.src[first] === "<";
+  if (angle && state.src[end-1] !== ">") return false;
+  const url = state.src.slice(first + Number(angle),end - Number(angle));
+  if (url.startsWith("/") && (!state.env.messageId || !fileReference(url) || match[1])) return false;
   if (!silent) {
     const token=state.push("message_file","button",0);
     token.content=match[2];
-    token.attrSet("url",state.src.slice(first,end));
+    token.attrSet("url",url);
     if (match[1]) token.attrSet("inline","1");
   }
   state.pos=end+1;
@@ -66,7 +71,8 @@ md.renderer.rules.message_file=(tokens,i)=>{
   const token=tokens[i];
   const url=md.utils.escapeHtml(token.attrGet("url")!);
   const label=md.utils.escapeHtml(token.content || token.attrGet("url")!);
-  return `<button type="button" class="message-file-link" data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${label}</button>`;
+  const hint = url.startsWith("/") ? ` data-hint="${md.utils.escapeHtml(md.normalizeLinkText(token.attrGet("url")!))}"` : "";
+  return `<button type="button" class="message-file-link${hint ? " markdown-file-reference" : ""}"${hint} data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${label}</button>`;
 };
 // Later input can reinterpret earlier Markdown (references, tables, fences).
 // Parse the whole source off-screen, but never empty the visible stream: WebKit
@@ -107,9 +113,9 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
     if (p.literal) root.textContent = p.text;
     else if (p.streaming) {
       const template = document.createElement("template");
-      template.innerHTML = md.render(p.text);
+      template.innerHTML = md.render(p.text,{messageId:p.messageId});
       reconcileStream(root, template.content);
-    } else root.innerHTML = md.render(p.text);
+    } else root.innerHTML = md.render(p.text,{messageId:p.messageId});
     if (p.decorate) onCleanup(p.decorate(root));
     const messageId=p.messageId;
     const controller=new AbortController();
@@ -117,9 +123,11 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
     for (const button of root.querySelectorAll<HTMLButtonElement>(".message-file-link")) {
       const url=button.dataset.url;
       if (!messageId) { button.disabled=true; continue; }
-      const load = <T,>(inline:boolean) => api<T>("message-files","POST",{messageId,url,inline},false,controller.signal);
+      const load = <T,>(inline:boolean) => api<T>(
+        !inline && !parseWorkspaceItemId(messageId) ? "message-files?open=local" : "message-files","POST",{messageId,url,inline},false,controller.signal);
       button.title=url ?? "";
-      button.onclick=async ()=>{
+      button.onclick=async event=>{
+        if (!event.isTrusted) return;
         button.disabled=true;
         try {
           const item=await load<PreviewArtifact>(false);
@@ -144,13 +152,13 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
       ref={root}
 
       onKeyDown={e => {
-        if (e.target instanceof HTMLElement && e.target.matches(".markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
+        if (e.target instanceof HTMLElement && e.target.matches("span.markdown-file-reference") && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           e.target.click();
         }
       }}
       onClick={(e) => {
-        const file = e.target instanceof Element && e.target.closest<HTMLElement>(".markdown-file-reference");
+        const file = e.target instanceof Element && e.target.closest<HTMLElement>("span.markdown-file-reference");
         if (file && file.dataset.hint) {
           const path = file.dataset.hint;
           void copyText(path).then(() => {
