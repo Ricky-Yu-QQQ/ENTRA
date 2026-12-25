@@ -212,9 +212,10 @@ export class DispatchChain {
             scope: digest(scope),
             records: this.db
               .prepare(
-                "SELECT cycle,action,result,request FROM wake_controls WHERE chain=? ORDER BY cycle",
+                `SELECT cycle,action,result,request FROM wake_controls WHERE chain=?
+                 AND (action='continue' OR cycle=?) ORDER BY cycle`,
               )
-              .all(chain)
+              .all(chain, cycle)
               .map((r) => ({
                 cycle: Number(r.cycle),
                 action: r.action as "continue" | "stop",
@@ -297,8 +298,39 @@ export class DispatchChain {
             (!records.length || records[0].cycle > cycle))
         )
           throw new ServiceError(409, "Incomplete wake control history");
+        // The first legacy stop fenced the local cycle without trusting a
+        // future ordinal. Complete only its verified terminal history. Never
+        // reopen the chain, migrate pending work or schedule a drain here.
+        if (current.state === "stopped" && stopped && snapshot.cycle > cycle) {
+          const save = this.db.prepare(
+            "INSERT INTO wake_controls VALUES(?,?,?,?,?)",
+          );
+          for (const record of records) {
+            if (record.cycle < cycle) continue;
+            save.run(
+              "verified:" +
+                chain +
+                ":" +
+                record.cycle +
+                ":" +
+                record.action +
+                ":" +
+                record.receipt,
+              chain,
+              record.cycle,
+              record.action,
+              record.result,
+            );
+          }
+          this.db
+            .prepare(
+              "UPDATE wake_cycles SET cycle=? WHERE chain=? AND state='stopped'",
+            )
+            .run(snapshot.cycle, chain);
+        }
       } else if (
         direction === "receiver" &&
+        snapshot.state !== "stopped" &&
         snapshot.cycle > cycle &&
         (snapshot.cycle !== cycle + 1 ||
           current.state !== "paused" ||
@@ -347,7 +379,7 @@ export class DispatchChain {
           const next =
             snapshot.cycle === cycle + 1 &&
             (!snapshot.policy || snapshot.policy.continuedFrom === cycle);
-          if (snapshot.state === "stopped" && (snapshot.cycle <= cycle || next))
+          if (snapshot.state === "stopped")
             apply(cycle, "stop", "stop:" + chain + ":" + cycle);
           else if (
             next &&

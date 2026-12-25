@@ -661,3 +661,47 @@ it("blocks a retry of an earlier claim after a verified stop survives database r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("extends only the verified terminal history after a legacy stop, even with competing proofs", () => {
+  const a = new DispatchChain(new DatabaseSync(":memory:"));
+  a.link("waiting", "root", "normal");
+  const stale = a.snapshot("root", "B");
+  const history = (end: number) => {
+    const peer = new DispatchChain(new DatabaseSync(":memory:"), 1);
+    peer.link("1", "root", "normal");
+    for (let n = 1; n < end; n++) {
+      peer.claim(String(n));
+      peer.link(String(n + 1), String(n), "normal");
+      expect(peer.claim(String(n + 1))).toBe(false);
+      peer.control("root", n, "continue", "continue" + n);
+    }
+    peer.control("root", end, "stop", "end");
+    return peer;
+  };
+  const two = history(2),
+    three = history(3);
+  a.merge("root", "A", two.snapshot("root", "B", true, false), "B", "receiver");
+  expect(a.snapshot("root", "A")).toMatchObject({ state: "stopped", cycle: 1 });
+  for (const [peer, id] of [
+    [two, "B"],
+    [three, "C"],
+    [two, "B"],
+  ] as const) {
+    a.merge("root", "A", peer.snapshot("root", id), id, "receiver");
+    a.merge("root", "A", stale, "B", "receiver");
+    expect(a.claim("waiting")).toBe(false);
+  }
+  const result = a.snapshot("root", "A");
+  expect(result).toMatchObject({ state: "stopped", cycle: 3 });
+  expect(result.controls?.records.map((r) => r.action)).toEqual([
+    "continue",
+    "continue",
+    "stop",
+  ]);
+  const downstream = new DispatchChain(new DatabaseSync(":memory:"));
+  downstream.merge("root", "D", result, "A", "origin");
+  expect(downstream.snapshot("root", "D")).toMatchObject({
+    state: "stopped",
+    cycle: 3,
+  });
+});

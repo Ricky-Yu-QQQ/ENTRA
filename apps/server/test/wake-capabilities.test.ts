@@ -9,6 +9,11 @@ import { WorkspaceDelegations } from "../src/workspace-delegations.js";
 
 it.each([
   "upgrade",
+  "awaiting",
+  "timeout",
+  "legacy-stop",
+  "wrong-origin",
+  "active-gap",
   "rejected",
   "terminal",
   "legacy",
@@ -30,6 +35,8 @@ it.each([
   const now = new Date().toISOString();
   let upgraded = mode.startsWith("rejected"),
     online = true;
+  const probing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   let rejectedSyncs = 0;
   const probes: string[] = [],
     requests: boolean[] = [];
@@ -46,6 +53,12 @@ it.each([
     ) {
       if (action === "bot_presence") {
         probes.push(data.id);
+        if (probes.length === 2 && mode === "awaiting") {
+          probing.resolve();
+          await release.promise;
+        }
+        if (probes.length === 2 && mode === "timeout")
+          throw new Error("probe timeout");
         if (data.id === "gone")
           return mode === "rejected-object"
             ? { status: "rejected", wakeSync: true }
@@ -64,7 +77,14 @@ it.each([
       requests.push(!!data.wakes.controls);
       if (!upgraded && data.wakes.controls)
         throw new Error("unknown extension");
-      return remote.syncWakeOrigin(scope, peer, self, data.wakes);
+      const response = remote.syncWakeOrigin(scope, peer, self, data.wakes);
+      if (mode === "wrong-origin" && response.state === "stopped")
+        db.sqlite
+          .prepare(
+            "UPDATE workspace_outgoing SET state=json_set(state,'$.targetHostId','other') WHERE id=?",
+          )
+          .run(data.id);
+      return response;
     },
   };
   const service = new WorkspaceDelegations(
@@ -188,13 +208,58 @@ it.each([
       await sync();
       online = true;
     }
-    upgraded = true;
+    upgraded = mode !== "legacy-stop";
     b.setLimit(1);
     b.link("over", scope, "normal");
     expect(b.claim("over")).toBe(false);
     b.control(scope, 1, "continue", "next");
-    b.control(scope, 2, "stop", "stop");
-    await sync();
+    if (mode !== "active-gap") {
+      b.link("last", "over", "normal");
+      expect(b.claim("over")).toBe(true);
+      expect(b.claim("last")).toBe(false);
+      b.control(scope, 2, "stop", "stop");
+    }
+    const reconciling = sync();
+    if (mode === "awaiting") {
+      await probing.promise;
+      try {
+        engine.drainQueued();
+        expect(db.listTaskRuns("pending")).toHaveLength(0);
+        expect(a.claim("retry")).toBe(false);
+      } finally {
+        release.resolve();
+        await reconciling;
+      }
+    }
+    await reconciling;
+    if (mode === "wrong-origin" || mode === "active-gap") {
+      expect(a.snapshot("root", self)).toMatchObject({
+        cycle: mode === "active-gap" ? 2 : 1,
+        state: "active",
+      });
+      engine.drainQueued();
+      await vi.waitFor(() =>
+        expect(db.listTaskRuns("pending")).toHaveLength(1),
+      );
+      return;
+    }
+    if (mode === "timeout" || mode === "legacy-stop") {
+      if (mode === "legacy-stop") for (let n = 1; n < 10; n++) await sync();
+      engine.drainQueued();
+      expect(db.listTaskRuns("pending")).toHaveLength(0);
+      const reopened = new EntraDatabase(join(dir, "sender.sqlite"));
+      try {
+        const restarted = new DispatchChain(reopened.sqlite);
+        expect(restarted.claim("retry")).toBe(false);
+        restarted.link("fresh", "root", "normal");
+        expect(restarted.claim("fresh")).toBe(false);
+        expect(restarted.snapshot("root", self).state).toBe("stopped");
+      } finally {
+        reopened.close();
+      }
+      expect(db.getTask("pending")?.status).toBe("CANCELLED");
+      if (mode === "legacy-stop") return;
+    }
     if (mode === "upgrade")
       expect(a.snapshot("root", self).state).toBe("stopped");
     for (let i = 1; i < 10; i++) await sync();
@@ -209,7 +274,9 @@ it.each([
     expect(runner).not.toHaveBeenCalled();
     expect(rejectedSyncs).toBe(0);
     expect(requests).toContain(true);
-    expect(probes.length).toBeLessThanOrEqual(mode === "legacy" ? 4 : 2);
+    expect(probes.length).toBeLessThanOrEqual(
+      mode === "legacy" ? 4 : mode === "timeout" ? 3 : 2,
+    );
   } finally {
     await service.stop();
     await engine.stop();

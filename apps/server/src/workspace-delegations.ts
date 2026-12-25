@@ -1720,6 +1720,20 @@ export class WorkspaceDelegations {
       !this.database.getThread(origin.id)?.archivedAt;
   }
 
+  private validWakeReply(entry:Outgoing, chain:string, stopped:boolean) {
+    this.requirePeer(entry.targetHostId);
+    const current=this.get(entry.id);
+    if(!current || current.cancellationPending || current.targetHostId!==entry.targetHostId ||
+        current.targetTaskId!==entry.targetTaskId || current.originRunId!==entry.originRunId ||
+        current.dispatch?.causalChainId!==entry.dispatch?.causalChainId ||
+        (current.status==="CANCELLED" && !stopped))return false;
+    if(current.agentId!==entry.agentId || current.conversationId!==entry.conversationId ||
+        current.targetAgentId!==entry.targetAgentId || !this.canSyncWake(current))return false;
+    const run=current.originRunId && this.database.getTaskRun(current.originRunId);
+    return !!run && run.agentId===current.agentId && run.conversationId===current.conversationId &&
+      this.chain.lineage(this.chain.requestParent(current.conversationId,current.id) ?? run.taskId)===chain;
+  }
+
   // Reconcile even terminal deliveries after reconnect. Never send message bodies or task IDs.
   private async reconcile(records:Outgoing[]){
     const round = ++this.reconcileRound;
@@ -1750,24 +1764,23 @@ export class WorkspaceDelegations {
       try{
         let reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes}));
         if(this.stopped)return;
-        // A newer cycle without receipts may be a missed upgrade. Ask once
-        // for evidence now, before treating the reply as a legacy transition.
-        if(!journal && reply.cycle>wakes.cycle && await this.journalSupport(peer,entry.targetAgentId,round,true)){
-          if(this.stopped || !this.canSyncWake(entry))continue;
-          this.requirePeer(peer);
+        if(!this.validWakeReply(entry,chain,reply.state==="stopped"))continue;
+        // A stop from this authenticated delegation must commit before any
+        // further network await. Missing receipts cannot authorize a continue.
+        const fenced=reply.state==="stopped";
+        if(fenced)this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver",scope);
+        if(!journal && !reply.controls && reply.cycle>wakes.cycle &&
+            await this.journalSupport(peer,entry.targetAgentId,round,true)){
+          if(this.stopped || !this.validWakeReply(entry,chain,fenced))continue;
           journal=true;
           const refreshed=this.chain.snapshot(chain,this.hosts.id,true,scope);
           reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes:refreshed}));
-          if(this.stopped)return;
+          if(this.stopped || !this.validWakeReply(entry,chain,reply.state==="stopped"))continue;
+        } else if(fenced) {
+          if(terminal.has(entry.status) && wakes.state==="stopped")this.synced.set(entry.id,{digest,until:Date.now()+30000});
+          continue;
         }
-        this.requirePeer(peer);
-        const current=this.get(entry.id);
-        if(!current || current.cancellationPending || current.targetHostId!==peer ||
-            current.targetTaskId!==entry.targetTaskId || current.originRunId!==entry.originRunId ||
-            (current.status==="CANCELLED" && reply.state!=="stopped"))continue;
-        if(current.agentId!==entry.agentId || current.conversationId!==entry.conversationId ||
-            current.targetAgentId!==entry.targetAgentId || !this.canSyncWake(current))continue;
-        if(journal && !reply.controls)continue;
+        if(journal && !reply.controls && reply.state!=="stopped")continue;
         this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver",scope);
         if(terminal.has(entry.status) && wakes.state!=="paused" && reply.state!=="paused")this.synced.set(entry.id,{digest,until:Date.now()+30000});
       }catch{ /* The next online pass uses the durable dispatch. */ }
