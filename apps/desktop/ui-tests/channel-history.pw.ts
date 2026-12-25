@@ -821,7 +821,7 @@ test("checks mention deletion geometry", async ({page, request}, info) => {
   const input = page.getByRole("textbox", {name: "群聊消息"});
   const form = page.locator(".channel-compose");
   await input.click();
-  for (const width of [740, 1100, 1600]) {
+  for (const width of [650, 740, 1100, 1600]) {
     await page.setViewportSize({width, height:810});
     for (const prefix of ["", "请复核 ", "x".repeat(900)+" "]) for (const key of ["Backspace", "Delete"]) {
       await input.fill(prefix);
@@ -832,7 +832,20 @@ test("checks mention deletion geometry", async ({page, request}, info) => {
       const frames = form.evaluate(async el=>{
         const xs = [];
         for(let i=0;i<24;i++){
-          xs.push([window.scrollX, ...[el,el.querySelector(".channel-attach")!,el.querySelector(".channel-composer-row")!].map(n=>n.getBoundingClientRect().x)]);
+          const room = el.closest(".channel-room")!;
+          const attach = el.querySelector(".channel-attach")!;
+          const editor = el.querySelector("textarea:not([hidden]), .inline-draft:not([hidden])")!;
+          const nodes = [document.documentElement, room, room.querySelector(".channel-feed")!, el, attach, editor];
+          xs.push(nodes.map(node => node.getBoundingClientRect().x));
+          for (let node: Element | null = editor; node; node = node.parentElement) {
+            if (node.scrollLeft !== 0) throw new Error("Horizontal scroll at " + node.tagName);
+          }
+          for (const node of [editor, attach]) {
+            const rect = node.getBoundingClientRect();
+            if (!node.contains(document.elementFromPoint(rect.left + 3, rect.top + 8))) {
+              throw new Error("Left edge obscured at " + node.tagName);
+            }
+          }
           await new Promise(requestAnimationFrame);
         }
         return xs;
@@ -843,7 +856,9 @@ test("checks mention deletion geometry", async ({page, request}, info) => {
       await expect(input).toHaveValue(prefix);
       await expect(input).toBeFocused();
       expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(prefix.length);
-      await expect(form.locator(".channel-attach")).toBeVisible();
+      await form.locator(".channel-attach").click({trial:true});
+      await page.keyboard.insertText("续");
+      await expect(input).toHaveValue(prefix+"续");
     }
     await page.screenshot({path:info.outputPath("delete-"+width+".png")});
   }
