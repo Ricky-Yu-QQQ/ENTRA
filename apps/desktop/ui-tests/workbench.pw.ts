@@ -3143,3 +3143,76 @@ test("isolates draft workspace reasoning effort and shows workspace defaults whe
   expect((await getConversation(plain.id)).runtimeOverride.reasoningEffort).toBeNull();
   expect((await getConversation(manualHigh.id)).runtimeOverride.reasoningEffort).toBe("high");
 });
+
+test("counts channel replies once and reads them only in the focused room @fresh-daemon", async ({page, request}, info) => {
+  test.slow();
+  const post = async (path: string, data: object) => {
+    const response = await request.post("/api/" + path, {data});
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const {agent, conversation} = await post("agents", {name:"群提醒", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"收件群", memberIds:[agent.id]});
+  await page.addInitScript(() => {
+    localStorage.setItem("entra.notificationMode", "standard");
+    Object.defineProperty(window, "Notification", {value: class {
+      static permission = "granted";
+      onclick?: () => void;
+      constructor(title: string, options: NotificationOptions) {
+        sessionStorage.alerts = String(Number(sessionStorage.alerts ?? 0) + 1);
+        document.documentElement.dataset.notice = JSON.stringify([title,options.body]);
+        window.addEventListener("open-notice", () => this.onclick?.(), {once:true});
+      }
+      close() {}
+    }});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const row = page.locator('[data-channel-id="' + channel.id + '"]');
+  const badge = row.locator(".channel-unread-count");
+  await expect(row).toBeVisible();
+  const send = (content: string) => post("channels/" + channel.id + "/messages", {content});
+  const alerts = () => page.evaluate(() => Number(sessionStorage.alerts ?? 0));
+  await send("第一条");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(1);
+  await send("@群提醒 第二条");
+  await expect(badge).toHaveText("2");
+  await expect.poll(alerts).toBe(2);
+  await expect(page.locator("html")).toHaveAttribute("data-notice", JSON.stringify(["ENTRA","有新的助手消息"]));
+  await screenshot(page, info, "channel-unread");
+  await page.reload();
+  await expect(badge).toHaveText("2");
+  await row.click();
+  await expect(badge).toHaveCount(0);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", {value: () => false, configurable:true});
+    window.dispatchEvent(new Event("blur"));
+  });
+  await send("失焦");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(3);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(badge).toHaveCount(0);
+  const read = page.waitForResponse(response => response.url().endsWith("/notifications/read") && response.ok());
+  await send("前台");
+  await read;
+  await expect(page.getByRole("log", {name:"群聊消息"}).getByText("Codex fixture reply.")).toHaveCount(4);
+  await expect.poll(alerts).toBe(3);
+  const reply = page.locator(".channel-message").filter({hasText:"Codex fixture reply."}).last();
+  await reply.getByRole("button", {name:"消息操作"}).click();
+  await page.getByRole("menuitem", {name:"标为未读"}).click();
+  await expect(row.locator(".unread-dot")).toBeVisible();
+  await page.locator(".message-unread").getByRole("button", {name:"标为已读"}).click();
+  await expect(row.locator(".unread-dot")).toHaveCount(0);
+  await page.goto("/#chat/" + conversation.id);
+  await expect(row).not.toHaveAttribute("aria-current", "true");
+  await page.evaluate(() => Object.defineProperty(Notification, "permission", { value:"denied" }));
+  const denied = page.waitForRequest(req => req.url().endsWith("/notifications/delivery") && req.postDataJSON().result === "denied");
+  await send("无授权");
+  await denied;
+  await expect(badge).toHaveText("1");
+  expect(await alerts()).toBe(3);
+});

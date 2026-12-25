@@ -73,6 +73,8 @@ function discussionPauseText(d: ChannelDiscussionState) {
 export function ChannelsPage(p: {
   w: Workspace;
   active: boolean;
+  reading: boolean;
+  notice?: { messageId: string; seq: number };
   recordId?: string;
   index?: Channel[];
   create(): void;
@@ -383,6 +385,22 @@ export function ChannelsPage(p: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   }));
+  const reading = new Set<string>();
+  function readVisible() {
+    const notice = p.notice;
+    if (!notice || !p.active || !p.reading || !document.hasFocus() || offline() || !transcript?.clientHeight ||
+        transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop > 2 ||
+        !detail()?.messages.some(m => m.id === notice.messageId && m.seq === notice.seq) ||
+        reading.has(notice.messageId)) return;
+    const { messageId } = notice;
+    reading.add(messageId);
+    void api(`channels/${enc(id())}/notifications/read`, "POST", { messageId })
+      .then(() => p.w.changed(), () => {}).finally(() => reading.delete(messageId));
+  }
+  createEffect(on([() => p.notice, () => p.reading, () => p.active, detail], () => {
+    const frame = requestAnimationFrame(readVisible);
+    onCleanup(() => cancelAnimationFrame(frame));
+  }));
   const cursor = () => olderCursor() === undefined ? detail()?.nextBefore : olderCursor();
   async function loadOlder() {
     const channelId = id(), before = cursor();
@@ -547,7 +565,7 @@ export function ChannelsPage(p: {
                   <ChevronRight class="bot-details-hint" size={13} aria-hidden="true" />
                 </button>
               </header>
-              <div ref={transcript} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
+              <div ref={transcript} onScroll={readVisible} class="channel-feed" role="log" aria-label={t("群聊消息", "Channel messages")}
               >
                 <div class="channel-feed-content" ref={content => {
                   createEffect(() => scrolling.observe(transcript!, content));

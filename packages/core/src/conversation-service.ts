@@ -1738,7 +1738,7 @@ export class ExecutionCoordinator {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
       const message = this.journal.commit(append=>{
-        const sent=tools.post(content,kind==="final");
+        const sent=tools.post(content, kind === "final", kind === "ack" ? "ack" : intent);
         if(notice) this.options.assistantMessaging!.recordReport(notice.id,{
           ...sent,role:"assistant",conversationId:run.conversationId,replyToMessageId:notice.id,
           traceSteps:[],a2uiSurfaces:[],
@@ -2111,6 +2111,12 @@ export class ExecutionCoordinator {
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
+      if (status === "COMPLETED" && lastReply && finalContent.trim() && !execution.formal?.final &&
+          !execution.channelDelivery && !execution.assistantRequest && !execution.privateReview &&
+          this.database.hasUserPrompt(run) && this.database.getThread(run.conversationId)?.kind !== "task") {
+        this.database.sqlite.prepare("INSERT OR IGNORE INTO message_notifications(message_id,intent) VALUES(?, 'result')")
+          .run(message.id);
+      }
       if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append, execution.inboxReplyIds);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;

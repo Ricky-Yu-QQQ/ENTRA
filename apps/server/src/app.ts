@@ -2220,6 +2220,31 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query, headers }) =>
       peers.index(query.previews === "1", headers["x-entra-receipt"] === "1"));
+    routes.post("/api/channels/:id/notifications/delivery", request => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(deliveryInput, request.body);
+      const remote = peers.remote(id, "POST", "/notifications/delivery", input);
+      if (remote) return remote;
+      if (database!.getChannel(id)?.archivedAt) return { decision: "stale" };
+      const actor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
+      return deliveryDecision(database!.sqlite, id, actor, input, new Date(), "channel");
+    });
+    routes.post("/api/channels/:id/notifications/read", request => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(z.object({ messageId: z.string().min(1).max(200) }).strict(), request.body);
+      const remote = peers.remote(id, "POST", "/notifications/read", input);
+      if (remote) return remote;
+      const message = database!.getChannelMessage(input.messageId);
+      if (message?.channelId !== id) throw new ServiceError(404, "Message unavailable");
+      return journal.commit(append => {
+        const now = new Date().toISOString();
+        const updated = database!.sqlite.prepare(`UPDATE channel_notifications SET read_at=?,version=version+1
+          WHERE read_at IS NULL AND message_id IN (SELECT id FROM channel_messages WHERE channel_id=? AND seq<=?)`)
+          .run(now, id, message.seq);
+        if (updated.changes) append({ id: randomUUID(), type: "workspace_updated", createdAt: now, payload: {} });
+        return { read: true };
+      });
+    });
     routes.post("/api/channels", async (request, reply) => {
       const input = parseBody(channelBody,request.body);
       await peers.resolve(input.memberIds);

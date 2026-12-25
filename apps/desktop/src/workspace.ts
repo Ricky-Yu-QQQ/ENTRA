@@ -67,8 +67,9 @@ const positiveSeq = (value: unknown) => Number.isSafeInteger(value) && (value as
 const latestVisibleSeq = (messages: readonly Message[]) =>
   messages.reduce((max, item) => Math.max(max, positiveSeq(item.seq)), 0);
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
+export type Notice = {messageId: string; seq: number; read?: boolean; version: number};
 type ChatIndex = {
-  notifications?:Record<string,{messageId:string;seq:number;read:boolean;version:number}>;
+  notifications?: Record<string, Notice>;
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
@@ -96,6 +97,54 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
     }
   } catch {
     // A malformed preference is replaced by the next journal snapshot.
+  }
+}
+
+export function createAlerts(source: "channels" | "conversations", active: () => string | undefined, select: (id: string) => void) {
+  const alerts = new Map<string, Notification>();
+  const tried = new Map<string,string>();
+  const client = read("notificationClient") ?? requestId();
+  save("notificationClient",client);
+  let notifications: Record<string, Notice> = {};
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    for (const alert of alerts.values()) alert.close();
+  });
+  return (index: Record<string, Notice>) => {
+    notifications = index;
+    for (const [thread,alert] of alerts) {
+      if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
+        alert.close();
+        alerts.delete(thread);
+      }
+    }
+    for (const [thread,item] of Object.entries(notifications)) {
+      const mode=notificationMode();
+      if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
+      tried.set(thread,item.messageId);
+      const path=source+"/"+encodeURIComponent(thread)+"/notifications/delivery";
+      const foreground=()=>!document.hidden && document.hasFocus() && active()===thread;
+      const input={messageId:item.messageId,version:item.version,client,mode,foreground:foreground(),
+        zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...(quietNight()?{start:1320,end:480}:{})};
+      void api<{decision:string}>(path,"POST",input).then(async ({decision})=>{
+        if (decision!=="deliver") return;
+        const current=()=>!closed && notifications[thread]?.messageId===item.messageId && !notifications[thread].read;
+        let result="suppressed";
+        if (current() && !foreground() && notificationMode()===mode && quietNight()===(input.start!==undefined)) {
+          if (typeof Notification==="undefined") result="unsupported";
+          else if (Notification.permission!=="granted") result="denied";
+          else try {
+            alerts.get(thread)?.close();
+            const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:source+"/"+thread});
+            alerts.set(thread,alert);
+            alert.onclick=()=>{if(current()){window.focus();select(thread);}alert.close();};
+            result="shown";
+          } catch {result="failed";}
+        }
+        await api(path,"POST",{...input,result});
+      }).catch(()=>{if(tried.get(thread)===item.messageId) tried.delete(thread);});
+    }
   }
 }
 
@@ -363,44 +412,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     });
   }
   let notifications: NonNullable<ChatIndex["notifications"]> = {};
-  const alerts = new Map<string, Notification>();
-  const tried = new Map<string,string>();
-  const client = read("notificationClient") ?? requestId();
-  save("notificationClient",client);
-  function syncAlerts() {
-    for (const [thread,alert] of alerts) {
-      if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
-        alert.close();
-        alerts.delete(thread);
-      }
-    }
-    for (const [thread,item] of Object.entries(notifications)) {
-      const mode=notificationMode();
-      if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
-      tried.set(thread,item.messageId);
-      const path="conversations/"+encodeURIComponent(thread)+"/notifications/delivery";
-      const foreground=()=>document.hasFocus() && id()===thread;
-      const input={messageId:item.messageId,version:item.version,client,mode,foreground:foreground(),
-        zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...(quietNight()?{start:1320,end:480}:{})};
-      void api<{decision:string}>(path,"POST",input).then(async ({decision})=>{
-        if (decision!=="deliver") return;
-        const current=()=>!disposed && notifications[thread]?.messageId===item.messageId && !notifications[thread].read;
-        let result="suppressed";
-        if (current() && !foreground() && notificationMode()!=="quiet") {
-          if (typeof Notification==="undefined") result="unsupported";
-          else if (Notification.permission!=="granted") result="denied";
-          else try {
-            alerts.get(thread)?.close();
-            const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:thread});
-            alerts.set(thread,alert);
-            alert.onclick=()=>{if(current()){window.focus();select(thread);}alert.close();};
-            result="shown";
-          } catch {result="failed";}
-        }
-        await api(path,"POST",{...input,result});
-      }).catch(()=>{if(tried.get(thread)===item.messageId) tried.delete(thread);});
-    }
-  }
+  const syncAlerts = createAlerts("conversations", () => id(), select);
   const reading = new Set<string>();
   function markRead(conversationId: string, seq: number) {
     const notification = notifications[conversationId];
@@ -1000,7 +1012,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       save(replyMarksKey, JSON.stringify(replies));
     }
     notifications = Object.assign({}, ...indexes.map(index=>index.notifications ?? {}));
-    syncAlerts();
+    syncAlerts(notifications);
     for (const [id,item] of Object.entries(notifications)) if (item.read) markRead(id,item.seq);
     setReplySeqs(replies);
   }
@@ -1573,7 +1585,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   });
   onCleanup(() => {
     disposed = true;
-    for(const alert of alerts.values()) alert.close();
+
     clearTimeout(executionRefresh);
     stopRepair();
     stopRemoteCatchup();
