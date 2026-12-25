@@ -837,3 +837,24 @@ it("merges claims before draining a remote cycle that missed a pause while offli
   engine.syncWakeOrigin("origin","B","A",update);
   expect(db.getTask(task.id)?.status).toBe("CANCELLED");
 });
+
+it("cancels the waiting task before a missed pair of continues can drain on reconnect", async()=>{
+  const {DispatchChain}=await import("../src/dispatch-chain.js");
+  const {db,engine}=setup();
+  const remote=setup();
+  const a=new DispatchChain(db.sqlite), b=new DispatchChain(remote.db.sqlite,1);
+  const task=engine.createTask({...request,autoStart:true},{deferStart:true});
+  a.link(task.id,"root","normal");
+  for(let cycle=1;cycle<=3;cycle++){
+    b.acceptRemote("claimed"+cycle,{causalChainId:"root",cycle,urgency:"normal",parentEventId:"p"});
+    expect(b.claim("claimed"+cycle)).toBe(true);
+    b.acceptRemote("blocked"+cycle,{causalChainId:"root",cycle,urgency:"normal",parentEventId:"p"});
+    expect(b.claim("blocked"+cycle)).toBe(false);
+    b.control("root",cycle,cycle===3?"stop":"continue","remote"+cycle);
+  }
+  const stopped=b.snapshot("root","B");
+  for(let n=0;n<5;n++)engine.syncWakeOrigin("root","A","B",stopped,"receiver");
+  expect(db.getTask(task.id)?.status).toBe("CANCELLED");
+  expect(db.listTaskRuns(task.id)).toHaveLength(0);
+  expect(a.claim(task.id)).toBe(false);
+});

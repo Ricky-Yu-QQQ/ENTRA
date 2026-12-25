@@ -483,12 +483,12 @@ export class TaskEngine {
 
   // Both directions use the same transactional cancellation and deferred drain.
   syncWakeOrigin(chain: string, self: string, peer: string, update: WakeSnapshot,
-    direction: "origin" | "receiver" = "origin") {
+    direction: "origin" | "receiver" = "origin", scope = chain) {
     return this.database.transaction(() => {
       this.chain.merge(chain, self, update, peer, direction, (cycle, action, key) => {
         this.controlWake(chain, cycle, action, key);
-      });
-      return this.chain.snapshot(chain, self, !!update.policy);
+      }, scope);
+      return this.chain.snapshot(chain, self, !!update.policy, update.controls ? scope : false);
     });
   }
 
@@ -499,7 +499,7 @@ export class TaskEngine {
       const result = this.chain.control(chain, cycle, action, requestId);
       if (previous) return {cycle:result};
       const pending = db.prepare(`SELECT dispatch_id FROM automatic_dispatches
-        WHERE causal_chain_id=? AND cycle=? AND claimed=0`).all(chain, result);
+        WHERE causal_chain_id=? AND (?='stop' OR (cycle=? AND claimed=0))`).all(chain, action, result);
       for (const {dispatch_id} of pending) {
         const task = this.database.getTask(String(dispatch_id));
         if (action === "stop") db.prepare("UPDATE background_waits SET state='cancelled' WHERE id=? AND state='waiting'").run(dispatch_id);

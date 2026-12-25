@@ -3049,13 +3049,19 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       await vi.waitFor(()=>expect(target.snapshot(targetChain,hostId).policy?.limit).toBe(1),{timeout:6000});
       target.link("probe",receiverStore.getTaskRun(receiver)!.taskId,"normal");
       expect(target.claim("probe")).toBe(false);
-      sender.setLimit(2);
-      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).state).toBe("paused"),{timeout:6000});
+      // No transport round trip between the pause and user action.
+      expect(sender.snapshot(sourceChain,macId).state).toBe("active");
       target.control(targetChain,1,"continue","peer-resume");
+      sender.setLimit(2);
       await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).cycle).toBe(2),{timeout:6000});
-      target.control(targetChain,2,"stop","peer-stop");
+      target.setLimit(1);
+      expect(target.claim("probe")).toBe(true);
+      target.link("over","probe","normal");
+      expect(target.claim("over")).toBe(false);
+      target.control(targetChain,2,"continue","peer-again");
+      target.control(targetChain,3,"stop","peer-stop");
       sender.setLimit(3);
-      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).state).toBe("stopped"),{timeout:6000});
+      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId)).toMatchObject({cycle:3,state:"stopped"}),{timeout:6000});
     } finally {senderStore.close();receiverStore.close()}
     turns.get(continuation)!.done.resolve();
   } finally {

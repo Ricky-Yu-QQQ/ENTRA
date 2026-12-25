@@ -377,6 +377,7 @@ it.each(["continue", "stop"] as const)(
     }
     const old = a.snapshot("root", "A");
     b.merge("root", "B", old, "A");
+    const delayed = b.snapshot("root", "B");
     b.control("root", 1, action, "receiver");
     a.merge("root", "A", b.snapshot("root", "B"), "B", "receiver");
     expect(a.snapshot("root", "A")).toMatchObject(
@@ -386,7 +387,10 @@ it.each(["continue", "stop"] as const)(
     );
     expect(() => a.control("root", 1, "continue", "stale")).toThrow();
     expect(a.claim("next")).toBe(action === "continue");
-    a.merge("root", "A", old, "B", "receiver");
+    expect(() => a.merge("root", "A", old, "B", "receiver")).toThrow(
+      "Unrelated",
+    );
+    a.merge("root", "A", delayed, "B", "receiver");
     expect(a.pending()).toEqual([]);
   },
 );
@@ -530,4 +534,130 @@ it("cannot initialize the sender's root to a fabricated future cycle from a resp
     "receiver",
   );
   expect(a.snapshot("root", "A").cycle).toBe(1);
+});
+
+it.each(["origin", "receiver"] as const)(
+  "recovers missed control records from the %s after a cold reconnect",
+  (direction) => {
+    for (const [end, stop] of [
+      [2, false],
+      [2, true],
+      [3, true],
+    ] as const) {
+      const left = new DatabaseSync(":memory:"),
+        right = new DatabaseSync(":memory:");
+      const a = new DispatchChain(left, 1),
+        b = new DispatchChain(right, 1);
+      a.link("pending", "root", "normal");
+      b.link("first", "root", "normal");
+      const stale = b.snapshot("root", "B");
+      let event = "first";
+      for (let n = 1; n <= end; n++) {
+        if (!stop && n === end) break;
+        expect(b.claim(event)).toBe(true);
+        b.link("next" + n, event, "normal");
+        event = "next" + n;
+        expect(b.claim(event)).toBe(false);
+        b.control("root", n, n === end ? "stop" : "continue", "control" + n);
+      }
+      for (let i = 0; i < 5; i++) {
+        const sender = new DispatchChain(left, 1),
+          receiver = new DispatchChain(right, 1);
+        sender.merge(
+          "root",
+          "A",
+          receiver.snapshot("root", "B"),
+          "B",
+          direction,
+        );
+        sender.merge("root", "A", stale, "B", direction);
+        receiver.merge(
+          "root",
+          "B",
+          sender.snapshot("root", "A"),
+          "A",
+          direction === "origin" ? "receiver" : "origin",
+        );
+      }
+      const restored = new DispatchChain(left, 1);
+      expect(restored.snapshot("root", "A")).toMatchObject({
+        cycle: end,
+        state: stop ? "stopped" : "active",
+      });
+      expect(restored.claim("pending")).toBe(!stop);
+      if (stop)
+        expect(() =>
+          restored.control("root", end, "continue", "retry"),
+        ).toThrow();
+      left.close();
+      right.close();
+    }
+  },
+);
+
+it("rejects gapped, reordered and cross-chain control records before changing claims", () => {
+  const a = new DispatchChain(new DatabaseSync(":memory:"), 1),
+    b = new DispatchChain(new DatabaseSync(":memory:"), 1);
+  a.link("pending", "root", "normal");
+  b.link("one", "root", "normal");
+  b.claim("one");
+  b.link("two", "one", "normal");
+  b.claim("two");
+  b.control("root", 1, "continue", "c1");
+  b.claim("two");
+  b.link("three", "two", "normal");
+  b.claim("three");
+  b.control("root", 2, "continue", "c2");
+  b.control("root", 3, "stop", "s");
+  const snapshot = b.snapshot("root", "B");
+  const controls = snapshot.controls!;
+  for (const records of [
+    controls.records.slice(1),
+    [...controls.records].reverse(),
+    controls.records.slice(0, -1),
+  ]) {
+    expect(() =>
+      a.merge(
+        "root",
+        "A",
+        { ...snapshot, controls: { ...controls, records } },
+        "B",
+        "receiver",
+      ),
+    ).toThrow();
+    expect(a.snapshot("root", "A")).toMatchObject({
+      cycle: 1,
+      state: "active",
+      claims: [],
+    });
+  }
+  expect(() => a.merge("elsewhere", "A", snapshot, "B", "receiver")).toThrow();
+});
+
+it("blocks a retry of an earlier claim after a verified stop survives database reopen", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "reconnect-"));
+  const path = join(dir, "a.sqlite");
+  let db = new DatabaseSync(path);
+  const peer = new DatabaseSync(join(dir, "b.sqlite"));
+  try {
+    const a = new DispatchChain(db),
+      b = new DispatchChain(peer);
+    a.link("retry", "root", "normal");
+    expect(a.claim("retry")).toBe(true);
+    b.merge("root", "B", a.snapshot("root", "A"), "A");
+    b.control("root", 1, "stop", "stop");
+    a.merge("root", "A", b.snapshot("root", "B"), "B", "receiver");
+    db.close();
+    db = new DatabaseSync(path);
+    const restart = new DispatchChain(db);
+    expect(restart.claim("retry")).toBe(false);
+    expect(restart.snapshot("root", "A").claims).toHaveLength(1);
+  } finally {
+    db.close();
+    peer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

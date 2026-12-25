@@ -4,6 +4,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./atomic.js";
 import { ServiceError } from "./service-error.js";
 
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+
 export class DispatchChain {
   constructor(
     private db: DatabaseSync,
@@ -26,7 +29,8 @@ export class DispatchChain {
         CREATE TABLE IF NOT EXISTS wake_upstream(chain TEXT PRIMARY KEY,host TEXT NOT NULL,revision INTEGER NOT NULL,cap INTEGER NOT NULL,generation INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS wake_fairness(thread TEXT PRIMARY KEY, streak INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS wake_cycles(chain TEXT PRIMARY KEY, cycle INTEGER NOT NULL, state TEXT NOT NULL, cap INTEGER);
-        CREATE TABLE IF NOT EXISTS wake_controls(request TEXT PRIMARY KEY, chain TEXT NOT NULL, cycle INTEGER NOT NULL, action TEXT NOT NULL, result INTEGER NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS wake_controls(request TEXT PRIMARY KEY, chain TEXT NOT NULL, cycle INTEGER NOT NULL, action TEXT NOT NULL, result INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS wake_control_order ON wake_controls(chain,cycle);`);
       if (
         !db
           .prepare(
@@ -146,7 +150,12 @@ export class DispatchChain {
   cycle(id: string) {
     return Number(this.record(id)?.cycle ?? 1);
   }
-  snapshot(chain: string, host: string, versioned = true): WakeSnapshot {
+  snapshot(
+    chain: string,
+    host: string,
+    versioned = true,
+    scope: string | false = versioned ? chain : false,
+  ): WakeSnapshot {
     const row = this.db
       .prepare("SELECT * FROM wake_cycles WHERE chain=?")
       .get(chain);
@@ -193,9 +202,30 @@ export class DispatchChain {
             : {}),
         }
       : undefined;
+    // Only committed user/control receipts can bridge missed pauses. Do not
+    // expose local request keys or raw chain names on the paired transport.
+    const controls =
+      scope === false
+        ? undefined
+        : {
+            host,
+            scope: digest(scope),
+            records: this.db
+              .prepare(
+                "SELECT cycle,action,result,request FROM wake_controls WHERE chain=? ORDER BY cycle",
+              )
+              .all(chain)
+              .map((r) => ({
+                cycle: Number(r.cycle),
+                action: r.action as "continue" | "stop",
+                result: Number(r.result),
+                receipt: digest(String(r.request)),
+              })),
+          };
     return {
       cycle,
       pending,
+      ...(controls && { controls }),
       ...(policy && { policy }),
       cap: Number(row?.cap ?? limit),
       state: (row?.state ?? "active") as WakeSnapshot["state"],
@@ -211,11 +241,18 @@ export class DispatchChain {
     apply = (cycle: number, action: "continue" | "stop", key: string) => {
       this.control(chain, cycle, action, key);
     },
+    scope = chain,
   ) {
     atomic(this.db, () => {
       this.db
         .prepare("INSERT OR IGNORE INTO wake_cycles VALUES(?,?,'active',NULL)")
-        .run(chain, direction === "receiver" ? 1 : snapshot.cycle);
+        .run(
+          chain,
+          direction === "receiver" ||
+            (direction === "origin" && snapshot.controls)
+            ? 1
+            : snapshot.cycle,
+        );
       const current = this.db
         .prepare("SELECT cycle,state FROM wake_cycles WHERE chain=?")
         .get(chain)!;
@@ -230,7 +267,37 @@ export class DispatchChain {
         upstream.host !== peer
       )
         throw new ServiceError(403, "Unknown wake origin");
-      if (
+      // The workspace route authenticates the sender and binds scope to the
+      // original delegation. A snapshot alone is not evidence of a transition.
+      const journal =
+        peer && direction !== "dispatch" ? snapshot.controls : undefined;
+      if (journal) {
+        if (journal.host !== peer || journal.scope !== digest(scope))
+          throw new ServiceError(403, "Unrelated wake controls");
+        const records = journal.records;
+        const receipts = new Set<string>();
+        let expected = records[0]?.cycle ?? snapshot.cycle;
+        let stopped = false;
+        for (const record of records) {
+          if (
+            stopped ||
+            record.cycle !== expected ||
+            receipts.has(record.receipt) ||
+            record.result !== expected + Number(record.action === "continue")
+          )
+            throw new ServiceError(409, "Invalid wake control order");
+          receipts.add(record.receipt);
+          expected = record.result;
+          stopped = record.action === "stop";
+        }
+        if (
+          expected !== snapshot.cycle ||
+          stopped !== (snapshot.state === "stopped") ||
+          (snapshot.cycle > cycle &&
+            (!records.length || records[0].cycle > cycle))
+        )
+          throw new ServiceError(409, "Incomplete wake control history");
+      } else if (
         direction === "receiver" &&
         snapshot.cycle > cycle &&
         (snapshot.cycle !== cycle + 1 ||
@@ -258,21 +325,35 @@ export class DispatchChain {
       // A dispatch is immutable evidence, never a remote control. Only the
       // authenticated sync path may advance an existing cycle.
       if (peer && direction !== "dispatch" && current.state !== "stopped") {
-        const next =
-          snapshot.cycle === cycle + 1 &&
-          (!snapshot.policy || snapshot.policy.continuedFrom === cycle);
-        if (snapshot.state === "stopped" && (snapshot.cycle <= cycle || next)) {
-          apply(cycle, "stop", "stop:" + chain + ":" + cycle);
-        } else if (
-          next &&
-          (current.state === "paused" || direction === "origin")
-        ) {
+        const advance = (from: number) => {
           this.db
             .prepare(
-              "UPDATE wake_cycles SET state='paused' WHERE chain=? AND state='active'",
+              "UPDATE wake_cycles SET state='paused' WHERE chain=? AND cycle=? AND state='active'",
             )
-            .run(chain);
-          apply(cycle, "continue", "peer:" + chain + ":" + cycle);
+            .run(chain, from);
+          apply(from, "continue", "peer:" + chain + ":" + from);
+        };
+        if (journal) {
+          // The whole suffix and its claims commit before TaskEngine drains.
+          // A concurrent stop also wins against a locally advanced cycle.
+          for (const record of journal.records) {
+            if (record.action === "stop") {
+              const at = Math.max(cycle, record.cycle);
+              apply(at, "stop", "stop:" + chain + ":" + at);
+            } else if (record.cycle >= cycle) advance(record.cycle);
+          }
+        } else {
+          // Legacy peers can only describe one transition.
+          const next =
+            snapshot.cycle === cycle + 1 &&
+            (!snapshot.policy || snapshot.policy.continuedFrom === cycle);
+          if (snapshot.state === "stopped" && (snapshot.cycle <= cycle || next))
+            apply(cycle, "stop", "stop:" + chain + ":" + cycle);
+          else if (
+            next &&
+            (current.state === "paused" || direction === "origin")
+          )
+            advance(cycle);
         }
       }
       const insert = this.db.prepare(
@@ -394,9 +475,9 @@ export class DispatchChain {
       else
         this.db
           .prepare(
-            "UPDATE automatic_dispatches SET paused=1 WHERE causal_chain_id=? AND cycle=? AND claimed=0",
+            "UPDATE automatic_dispatches SET paused=1 WHERE causal_chain_id=?",
           )
-          .run(chain, cycle);
+          .run(chain);
       this.db
         .prepare("INSERT INTO wake_controls VALUES(?,?,?,?,?)")
         .run(request, chain, cycle, action, next);
@@ -406,7 +487,18 @@ export class DispatchChain {
   claim(id: string, thread?: string) {
     return atomic(this.db, () => {
       const row = this.record(id);
-      if (!row || row.claimed) return true;
+      if (!row) return true;
+      // Preserve previous claims for accounting but never restart a stopped
+      // chain, including claims written before stopped retries were gated.
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM wake_cycles WHERE chain=? AND state='stopped'",
+          )
+          .get(row.causal_chain_id)
+      )
+        return false;
+      if (row.claimed) return true;
       if (row.paused || row.merged_into) return false;
       const limit = this.effectiveLimit(String(row.causal_chain_id));
       const n =

@@ -1075,7 +1075,7 @@ export class WorkspaceDelegations {
       const root=this.hosts.id+":"+createHash("sha256").update(chain).digest("hex");
       const record: Outgoing = {
         dispatch:extended && source ? {dispatchId:requestId,parentEventId:source.id,causalChainId:wakeSync?root:chain,
-          ...(wakeSync && {originHostId:this.hosts.id,cycle:this.chain.cycle(parent),wakes:this.chain.snapshot(chain,this.hosts.id,versioned)}),
+          ...(wakeSync && {originHostId:this.hosts.id,cycle:this.chain.cycle(parent),wakes:this.chain.snapshot(chain,this.hosts.id,versioned,false)}),
           urgency:immediate?"immediate":"normal"}:undefined,
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
@@ -1407,7 +1407,7 @@ export class WorkspaceDelegations {
           throw new ServiceError(403,"Unknown wake origin");
         if(task.status==="CANCELLED"){
           // Stopping the chain can cancel the very task used for reconciliation.
-          const saved=this.chain.snapshot(chain,this.hosts.id,!!input.wakes.policy);
+          const saved=this.chain.snapshot(chain,this.hosts.id,!!input.wakes.policy,input.wakes.controls ? chain : false);
           if(saved.state==="stopped")return saved;
           throw new ServiceError(409,"Cancelled delegation");
         }
@@ -1416,7 +1416,7 @@ export class WorkspaceDelegations {
       case "bot_presence": {
         const query=parse(z.object({id:WorkspaceItemIdSchema,limits:z.literal(true).optional()}).strict(),call.data);
         const status=this.presence.local(query.id);
-        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,wakeSync:true,wakePolicy:1,messageUnits:inputLimits.agentMessage[1]} : status;
+        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,wakeSync:true,wakePolicy:1,wakeJournal:1,messageUnits:inputLimits.agentMessage[1]} : status;
       }
       case "status": {
         const check = taskRead.extend({checkWrite:z.literal(true),depth:z.number().int().min(1).max(8)}).safeParse(call.data);
@@ -1668,6 +1668,7 @@ export class WorkspaceDelegations {
   }
 
   private syncing?:Promise<void>;
+  private readonly journalPeers=new Map<string,boolean>();
   private readonly synced=new Map<string,{digest:string;until:number}>();
 
   private canSyncWake(entry: Outgoing) {
@@ -1685,11 +1686,21 @@ export class WorkspaceDelegations {
       if(this.stopped)return;
       const peer=entry.targetHostId;
       if(!entry.dispatch?.wakes || !entry.originRunId || !entry.targetTaskId || entry.cancellationPending)continue;
-      if(!online.has(peer)){this.synced.delete(entry.id);continue}
+      if(!online.has(peer)){this.synced.delete(entry.id);this.journalPeers.delete(peer);continue}
       const source=this.database.getTaskRun(entry.originRunId);
       if(!source || source.agentId!==entry.agentId || source.conversationId!==entry.conversationId || !this.canSyncWake(entry))continue;
       const chain=this.chain.lineage(this.chain.requestParent(entry.conversationId,entry.id) ?? source.taskId);
-      const wakes=this.chain.snapshot(chain,this.hosts.id,!!entry.dispatch.wakes.policy);
+      // Negotiate separately from the persisted mail. Delegations created
+      // before either host upgraded must also recover after a reconnect.
+      if(!this.journalPeers.has(peer)){
+        const caps=await this.hosts.call(peer,"bot_presence",{id:entry.targetAgentId,limits:true}).catch(()=>null);
+        if(!caps || this.stopped)continue;
+        this.requirePeer(peer);
+        this.journalPeers.set(peer,z.object({wakeJournal:z.literal(1)}).safeParse(caps).success);
+      }
+      const journal=this.journalPeers.get(peer);
+      const scope=entry.dispatch.causalChainId;
+      const wakes=this.chain.snapshot(chain,this.hosts.id,!!entry.dispatch.wakes.policy || !!journal,journal ? scope : false);
       const digest=createHash("sha256").update(JSON.stringify(wakes)).digest("hex");
       const cached=this.synced.get(entry.id);
       if(cached?.digest===digest && cached.until>Date.now())continue;
@@ -1703,7 +1714,8 @@ export class WorkspaceDelegations {
             (current.status==="CANCELLED" && reply.state!=="stopped"))continue;
         if(current.agentId!==entry.agentId || current.conversationId!==entry.conversationId ||
             current.targetAgentId!==entry.targetAgentId || !this.canSyncWake(current))continue;
-        this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver");
+        if(journal && !reply.controls)continue;
+        this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver",scope);
         if(terminal.has(entry.status) && wakes.state!=="paused" && reply.state!=="paused")this.synced.set(entry.id,{digest,until:Date.now()+30000});
       }catch{ /* The next online pass uses the durable dispatch. */ }
     }

@@ -24,6 +24,25 @@ export const WakeSnapshotSchema = z
       })
       .strict()
       .optional(),
+    controls: z
+      .object({
+        host: WorkspaceHostIdSchema,
+        scope: z.string().regex(/^[a-f0-9]{64}$/u),
+        records: z
+          .array(
+            z
+              .object({
+                cycle: z.number().int().positive().safe(),
+                action: z.enum(["continue", "stop"]),
+                result: z.number().int().positive().safe(),
+                receipt: z.string().regex(/^[a-f0-9]{64}$/u),
+              })
+              .strict(),
+          )
+          .max(4096),
+      })
+      .strict()
+      .optional(),
     pending: z.number().int().nonnegative().optional(),
     claims: z
       .array(
