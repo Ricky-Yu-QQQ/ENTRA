@@ -152,7 +152,7 @@ it("joins GitHub App and Gmail independently and renews through the personal Wor
     await api(receiver, "workspace/join", (await api(source, "workspace/invites", { endpoint })).invite);
     await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(2), { timeout: 10000 });
     const available = await api(receiver, "connectors");
-    expect(available.signInAvailable).toEqual({ github: true, gmail: true, outlook: false });
+    expect(available.signInAvailable).toEqual({ github: true, gmail: true });
     expect(available.accounts).toEqual([]);
     expect(available.grants).toEqual([]);
     const path = "connectors/accounts/";
@@ -206,7 +206,7 @@ it("replicates login settings before account creation and relays changes and del
 
     for (const host of [a, b]) await check(async () => {
       const settings = await host.settings();
-      expect(settings.signInAvailable).toEqual({ github: true, gmail: true, outlook: false });
+      expect(settings.signInAvailable).toEqual({ github: true, gmail: true });
       expect(settings.github?.relayUrl).toBe(relay);
       expect(settings.accounts).toEqual([]);
       expect(settings.availableAccounts).toEqual([]);
@@ -225,7 +225,7 @@ it("replicates login settings before account creation and relays changes and del
     await check(async () => expect((await c.settings()).signInAvailable.gmail).toBe(false));
     await check(async () => expect((await restart.settings()).signInAvailable.github).toBe(false));
     const returned = await start("A", a.port);
-    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, outlook: false, gmail: false }));
+    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, gmail: false }));
     expect((await returned.settings()).github?.relayUrl).toBeUndefined();
   } finally {
     await Promise.all([...live].map(app => app.close()));
@@ -273,9 +273,15 @@ it("quarantines legacy peer catalogs, schedules and credentials while allowing c
     service["save"]({ ...service["state"], accounts: [{ ...account, subject: "legacy", oauth: true, token }],
       applications: { outlook: { clientId: "old-client", tenant: "common" } },
       grants: [{ agentId: "bot", connectionId: id, access: "write", repositories: ["team/demo"] }],
+      replica: { workspace, versions: {}, imported: [], importedApps: [], appVersions: {}, members: [], webhooks: [],
+        tickets: [{ ...delivery, ruleId: crypto.randomUUID() }] },
       deliveries: [delivery], audit: [{ at: delivery.receivedAt, agentId: "bot", runId: "old", connectionId: id,
         tool: "outlook_read", status: "completed" }] });
     const upgraded = open();
+    expect.soft(upgraded.recentActivity()).toContainEqual(expect.objectContaining({
+      taskId: delivery.taskId, status: "denied", reason: "connector_retired",
+    }));
+    expect.soft(upgraded["state"].replica?.tickets).toEqual([]);
     const other = { ...account, id: crypto.randomUUID() };
     const connectorCall = vi.fn(async (_peer: string, _data: unknown) => ({
       workspace, accounts: [account, other], member: { id: peer.id, accounts: [id, other.id], bots: [] },
