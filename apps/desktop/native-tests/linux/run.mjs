@@ -86,7 +86,14 @@ async function runScreen(caseName, { url, dataDir }, ...args) {
   const { port } = new URL(url);
   const python = fileURLToPath(new URL("./screen.py", import.meta.url));
   const check = spawn("/usr/bin/python3", [python, caseName, binary, screenshots, ...args], {
-    cwd: repository, env: { ...env, ENTRA_DESKTOP_PORT: port, ...(dataDir ? { ENTRA_DATA_DIR: dataDir } : {}) },
+    cwd: repository,
+    env: {
+      ...env,
+      // WebKitGTK persists the channel cost acknowledgement across windows.
+      XDG_DATA_HOME: join(temporary, "data", caseName),
+      ENTRA_DESKTOP_PORT: port,
+      ...(dataDir ? { ENTRA_DATA_DIR: dataDir } : {}),
+    },
     stdio: "inherit",
   });
   const [code] = await once(check, "exit");
