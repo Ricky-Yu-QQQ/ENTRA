@@ -2342,7 +2342,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (query.replyParts !== "1") return response;
         return {
           ...response, replyParts, replyPositions,
-          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
+          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id, visibleIds),
           promptFailures: await promptFailures(params.id, messages),
         };
       },

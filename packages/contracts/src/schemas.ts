@@ -436,6 +436,8 @@ export const MessageSchema = z.object({
 export type Message = z.infer<typeof MessageSchema>;
 
 export type QueuedChatPrompt = Pick<Message, "id" | "content" | "artifacts"> & {
+  replyToMessageId?: string;
+  replyToPartIndex?: number;
   deliveryUnknown?: boolean;
   steerUnsupported?: boolean;
   steerRunId?: string;

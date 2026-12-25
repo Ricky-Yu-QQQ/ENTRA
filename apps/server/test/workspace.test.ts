@@ -895,6 +895,10 @@ it("recovers a quoted queue entry and its attachment after the paired sender rec
     expect((await trace()).run.status).toBe("WAITING_APPROVAL");
     expect(recovered.queuedPrompts).toMatchObject([{ id: body.runId, replyToMessageId: quote.id,
       artifacts: [{ name: file.name }] }]);
+    expect(recovered.queuedPrompts[0]).not.toHaveProperty("replyToContent");
+    const delta = await call(path + "/messages?replyParts=1&limit=30&historyVersion=" + recovered.historyVersion);
+    expect(delta.messages).toEqual([]);
+    expect(delta.queuedPrompts).toEqual(recovered.queuedPrompts);
     expect(await call(path + "/prompt", body)).toEqual(receipt);
     await call(path + "/prompt", { ...body, replyToMessageId: undefined }, 409);
     const asset = recovered.queuedPrompts[0].artifacts[0];

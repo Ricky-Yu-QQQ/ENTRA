@@ -388,21 +388,25 @@ export class ConversationService {
       () => this.promptContext(conversationId, replyToMessageId, replyToPartIndex), options);
   }
 
-  queuedChatPrompts(conversationId: string): QueuedChatPrompt[] {
+  queuedChatPrompts(conversationId: string, visibleIds: ReadonlySet<string>): QueuedChatPrompt[] {
     const steerRunId = this.execution.steerableRunId(conversationId);
     return this.database.listTasks({ conversationId }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .flatMap((task): QueuedChatPrompt[] => {
       const queued = queuedPrompt(task);
       if (!queued || queued.withdrawn) return [];
       const { id, description: content, status } = task;
+      // A saved quote can outlive the visible history. Never expose checkpoint text.
+      const quote = queued.replyToMessageId && visibleIds.has(queued.replyToMessageId)
+        ? { replyToMessageId: queued.replyToMessageId, replyToPartIndex: queued.replyToPart?.index }
+        : {};
       if (queued.pendingSteer && status === "FAILED")
-        return [{id, content, artifacts:queued.artifacts, status:"failed", deliveryUnknown:true}];
+        return [{ ...quote, id, content, artifacts:queued.artifacts, status:"failed", deliveryUnknown:true}];
       if (status === "QUEUED") return [{
-        id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
+        ...quote, id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
         steerRunId: queued.artifacts.every(isSteerImage) ? steerRunId : undefined,
       }];
       if ((status === "FAILED" || status === "CANCELLED") && !this.database.getMessage(id)) {
-        return [{ id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
+        return [{ ...quote, id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
       }
       return [];
     });
