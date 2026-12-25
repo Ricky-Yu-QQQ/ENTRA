@@ -176,9 +176,19 @@ pub fn install(view: &webkit2gtk::WebView, grant: std::path::PathBuf) {
     // original GTK window even when the compositor ignores window.focus().
     view.connect_show_notification(|view, notification| {
         let view = view.downgrade();
-        notification.connect_clicked(move |_| {
-            if std::env::var("ENTRA_NOTIFICATION_TRACE").as_deref() == Ok("1") {
-                eprintln!("ENTRA notification: GTK clicked");
+        let trace = std::env::var("ENTRA_NOTIFICATION_TRACE").as_deref() == Ok("1");
+        if trace {
+            // This transient WebKit ID is not the notification daemon's ID.
+            let id = notification.id();
+            let tagged = notification.tag().is_some_and(|tag| !tag.is_empty());
+            eprintln!("ENTRA notification: GTK show webkit={id} tagged={tagged}");
+            notification.connect_closed(move |_| {
+                eprintln!("ENTRA notification: GTK closed webkit={id}");
+            });
+        }
+        notification.connect_clicked(move |notification| {
+            if trace {
+                eprintln!("ENTRA notification: GTK clicked webkit={}", notification.id());
             }
             if let Some(parent) = view
                 .upgrade()

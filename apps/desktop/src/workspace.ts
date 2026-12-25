@@ -148,7 +148,13 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
           else try {
             const previous = alerts.get(thread);
             previous?.banner.close();
-            const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:source+"/"+thread});
+            // WebKitGTK can transfer a closing banner's D-Bus ID by tag.
+            // Its delayed NotificationClosed then unregisters the new action.
+            // We already close the previous banner explicitly above.
+            const alert = new Notification("ENTRA", {
+              body:t("有新的助手消息","New assistant message"),
+              ...(linuxNative ? {} : {tag:source+"/"+thread}),
+            });
             const target = previous ?? { banner: alert };
             target.banner = alert;
             alerts.set(thread, target);

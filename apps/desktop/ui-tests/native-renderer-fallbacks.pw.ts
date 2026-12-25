@@ -428,3 +428,59 @@ test("Linux honors saved denial when WebKit reports default after restart @fresh
     await page.reload();
   }
 });
+
+test("Linux keeps the second channel action registered across a delayed NotificationClosed @fresh-daemon", async ({page, request}) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  const post = async (path:string, data:object) => (await request.post("/api/" + path, {data})).json();
+  const {agent, conversation} = await post("agents", {name:"通知测试", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"通知测试群", memberIds:[agent.id]});
+  let progress = false;
+  await page.route("**/api/channels?previews=1", async route => {
+    const response = await route.fetch();
+    const result = {messageId:"result", seq:1, version:1};
+    const active = progress ? {messageId:"progress", seq:2, version:1} : result;
+    await route.fulfill({response, json:{...await response.json(), notifications:{
+      [channel.id]:{...active, count:active.seq, candidates:{standard:result, active}},
+    }}});
+  });
+  const shown:string[] = [];
+  await page.route("**/notifications/delivery", route => {
+    const {messageId, result} = route.request().postDataJSON();
+    if (result === "shown") shown.push(messageId);
+    return route.fulfill({json:{decision:result ?? "deliver"}});
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", {value:"Linux x86_64"});
+    localStorage.setItem("entra.notificationMode", "active");
+    // WebKitGTK 2.52.6 NotificationService transfers a matching tag's bus
+    // ID to the new registration. Cancel does not remove it until Closed.
+    const registrations = new Map<number, Banner>();
+    const closing:number[] = [];
+    let next = 0;
+    class Banner {
+      static permission = "granted";
+      onclick?: () => void;
+      id:number;
+      constructor(_:string, readonly options:NotificationOptions) {
+        const previous = options.tag && [...registrations.values()].find(b => b.options.tag === options.tag);
+        this.id = previous ? previous.id : ++next;
+        registrations.set(this.id, this);
+      }
+      close() { closing.push(this.id); }
+    }
+    Object.defineProperty(window, "Notification", {value:Banner});
+    window.addEventListener("bus-action", () => {
+      for (const id of closing) registrations.delete(id);
+      registrations.get(next)?.onclick?.();
+    });
+  });
+  await page.goto("/#chat/" + conversation.id);
+  await expect.poll(() => shown).toEqual(["result"]);
+  progress = true;
+  await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.resumeStream());
+  await expect.poll(() => shown).toEqual(["result","progress"]);
+  await expect(page.locator(".channel-unread-count")).toHaveText("2");
+  await page.evaluate(() => window.dispatchEvent(new Event("bus-action")));
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+});
