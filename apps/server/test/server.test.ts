@@ -2263,3 +2263,15 @@ describe("Entra server", () => {
   });
 
 });
+
+it("protects automatic wake settings and rejects stale controls", async () => {
+  const app = await setup();
+  const { http } = await startTransport(app);
+  const path = "/api/automatic-wakes";
+  expect((await app.inject({url:path})).statusCode).toBe(401);
+  expect(await http(path,200)).toEqual({limit:128,paused:[]});
+  for (const limit of [0,1.5,1025]) await http(path,400,{limit});
+  expect(await http(path,200,{limit:4})).toEqual({limit:4,paused:[]});
+  expect(await http(path,200)).toEqual({limit:4,paused:[]});
+  await http(path+"/control",409,{chain:"unknown",cycle:1,requestId:randomUUID(),action:"continue"});
+});

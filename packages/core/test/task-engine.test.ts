@@ -296,7 +296,7 @@ describe("TaskEngine", () => {
     const send = (content: string) => channels.send(channel.id, { content, targetAgentIds: [agent.id] });
     try {
       const first = send("Do not stop");
-      const tools = new AssistantMessaging(db, journal, files).tools(run, 0, conversations, engine, undefined,
+      const tools = new AssistantMessaging(db, journal, files).tools(run, 0, conversations, engine,
         () => execution.beforeDispatch(run));
       const before = vi.spyOn(conversations, "createSideThread");
       const dispatch = () => tools!.startTask!({ title: "Old plan", description: "old brief", newWorkspace: "stale" });
@@ -757,3 +757,27 @@ it.each(["draft", "dispatch", "message"])(
     expect(immediate).toBe(id);
   },
 );
+
+it("schedules three immediate turns then the oldest normal, and gates manual resume of paused wakes", async () => {
+  const { DispatchChain } = await import("../src/dispatch-chain.js");
+  const seen: string[] = [];
+  const { db, engine } = setup(({task}) => { seen.push(task.id); });
+  const chain = new DispatchChain(db.sqlite);
+  const thread = db.upsertConversation({
+    id: "workspace", agentId: request.agentId, title: "Workspace", workspacePath: "/workspace",
+    compactionEpoch: 0, createdAt: now, updatedAt: now,
+  }, {kind:"side"});
+  chain.setLimit(5);
+  for(const id of ["old","normal","i1","i2","i3","i4"]){
+    engine.createTask({...request, conversationId:thread.id,autoStart:true},{id,deferStart:true,createdAt:now});
+    chain.link(id,"root",id.startsWith("i")?"immediate":"normal");
+  }
+  engine.drainQueued();
+  await waitForStatus(engine,"i4","COMPLETED");
+  expect(seen).toEqual(["i1","i2","i3","old","i4"]);
+  expect(chain.pending()).toMatchObject([{pending:1}]);
+  expect(()=>engine.resumeTask("normal")).toThrow();
+  engine.controlWake("root",1,"continue","retry");
+  await waitForStatus(engine,"normal","COMPLETED");
+  expect(seen.at(-1)).toBe("normal");
+});

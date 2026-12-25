@@ -662,7 +662,6 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
           waits, workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
-            (...args) => execution!.steerTask(...args),
             () => execution!.beforeDispatch(context.run),
             () => execution!.endHandoff(context.run.id),
             id => !privacy.hidden(id) && context.readThreadHistory?.(id) === 0),
@@ -1824,6 +1823,32 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       await validateRuntimeModel(agents, input);
       return { agent: decorateAgent(execution!.switchAgentProvider(id, input.providerId,
         input.modelName === undefined ? undefined : input), false) };
+    });
+
+    const visibleWakeChain = (chain: string) => !privacy.hidden(chain) && !database!.sqlite
+      .prepare("SELECT dispatch_id FROM automatic_dispatches WHERE causal_chain_id=?")
+      .all(chain).some(row => privacy.hidden(String(row.dispatch_id)));
+    const wakeSummary = (limit?:number) => {
+      const result = tasks.automaticWakes(limit);
+      return {...result,paused:result.paused.filter(row => visibleWakeChain(String(row.chain)))};
+    };
+    routes.get("/api/automatic-wakes", request => {
+      requireAdmin(request);
+      return wakeSummary();
+    });
+    routes.post("/api/automatic-wakes", request => {
+      requireAdmin(request);
+      const {limit} = parseBody(z.object({limit:z.number().int().min(1).max(1024)}).strict(),request.body);
+      return wakeSummary(limit);
+    });
+    routes.post("/api/automatic-wakes/control", request => {
+      requireAdmin(request);
+      const input = parseBody(z.object({
+        chain:z.string().min(1).max(512), cycle:z.number().int().positive(),
+        action:z.enum(["continue","stop"]), requestId:z.string().uuid(),
+      }).strict(),request.body);
+      if (!visibleWakeChain(input.chain)) throw new ServiceError(409,"Stale automatic chain control");
+      return tasks.controlWake(input.chain,input.cycle,input.action,input.requestId);
     });
 
     routes.get("/api/tasks", (request) => {

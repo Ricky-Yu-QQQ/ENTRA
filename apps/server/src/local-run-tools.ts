@@ -1,3 +1,4 @@
+import { deliverOnce } from "./tool-delivery.js";
 import { firstReceipt } from "./first-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
@@ -417,13 +418,13 @@ export function createRunToolServer(
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
     if (!worker) mcp.registerTool("send_to_agent",{
-      description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for urgent corrections. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for queue priority only, without interrupting active work. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
         priority:z.boolean().optional(),deliveryMode:z.enum(["note","normal","immediate"]).optional(),
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
         recipients:z.array(id).min(1).max(8).optional(),
       }).strict(),
-    },raw=>reply(async()=>{
+    },(raw,extra)=>reply(async()=>{
       if (raw.deliveryMode && raw.urgency && raw.deliveryMode!==raw.urgency)
         throw new ServiceError(400,"Conflicting delivery modes");
       const urgency=raw.deliveryMode??raw.urgency;
@@ -439,33 +440,40 @@ export function createRunToolServer(
           throw new ServiceError(400,"Only address current channel members");
         return context.channelTools.assign(input.recipients,input.message);
       }
-      if(input.replyTo) {
-        if(!collaboration || input.target.type!=="agent" || !input.priority)
-          throw new ServiceError(400,"A reply requires an agent target, priority and text");
-        return collaboration.reply(
-          run,
-          input.replyTo,
-          input.message,
-          input.target.id,
-          input.artifactIds,
-          historyAfterSeq,
-          () => context.authorize(true),
-        );
-      }
       if(input.target.type==="channel") {
+        if(input.replyTo) throw new ServiceError(400,"A reply requires an agent target");
         if(input.artifactIds?.length) throw new ServiceError(400,"Cross-channel attachments are not authorized");
         return publishOnce(input.requestId,["channel",input.target.id,input.message],
           ()=>context.publishChannel!(input.target.id,input.message));
       }
-      const message:SendAssistantMessage = {
-        targetAgentId:input.target.id, message:input.message, priority:input.priority, urgency:input.urgency,
-        route:"message",artifactIds:input.artifactIds,requestId:input.requestId,
-        expectsReply:input.priority,manual:true,
-      };
-      const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
-        : assistantTools.send(message);
-      return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
-        requestId:"requestId" in receipt ? receipt.requestId : input.requestId,status:"status" in receipt ? receipt.status : "delivered"};
+      const target=input.target.id;
+      const files=[...new Set(input.artifactIds)].sort();
+      return deliverOnce(database.sqlite,{conversation:run.conversationId,run:run.id,call:extra.requestId},input.requestId,
+        [target,input.replyTo,input.message,files,input.urgency??(input.priority?"normal":"note")],async requestId=>{
+          if (!context.authorize(true)) throw new ServiceError(403,"Tool access revoked");
+          if(input.replyTo) {
+            if(!collaboration || !input.priority) throw new ServiceError(400,"A reply requires an agent target, priority and text");
+            const result=await collaboration.reply(run,input.replyTo,input.message,target,input.artifactIds,historyAfterSeq,()=>context.authorize(true));
+            if(result.status==="duplicate" || (result.reason==="reply_content_conflict" && result.existingStatus==="delivered"))
+              throw new ServiceError(409,JSON.stringify({...result,code:"ALREADY_REPLIED",status:"rejected",delivered:false,
+                existingStatus:"delivered"}));
+            return {...result,clientRequestId:requestId};
+          }
+          const message:SendAssistantMessage = {
+            targetAgentId:target, message:input.message, priority:input.priority, urgency:input.urgency,
+            route:"message",artifactIds:input.artifactIds,requestId,
+            expectsReply:input.priority,manual:true,
+          };
+          const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
+            : assistantTools.send(message);
+          return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
+            requestId,status:"status" in receipt ? receipt.status : "delivered"};
+        }, saved=>{
+          if ("deliveryId" in saved && typeof saved.deliveryId==="string" && collaboration?.receipts.has(saved.deliveryId))
+            collaboration.getDelivery(run,saved.deliveryId,historyAfterSeq);
+          if ("taskId" in saved && typeof saved.taskId==="string" && database.getTask(saved.taskId)?.status==="CANCELLED")
+            throw new ServiceError(409,"Delivery cancelled");
+        });
     }));
 
     const { startTask, updateTask, createWorkspace, listWorkspaces } = assistantTools;
@@ -482,7 +490,7 @@ export function createRunToolServer(
       return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
-    const deliveryHint=" Set deliveryMode to normal to queue or immediate to prioritize (default for targeted updates when possible). Use a new UUID requestId per request and reuse it on retry.";
+    const deliveryHint=" Set deliveryMode to normal to queue or immediate to prioritize without interrupting active work. Use a new UUID requestId per request and reuse it on retry.";
     const deliveryFields={requestId:z.string().uuid().optional(),deliveryMode:z.enum(["normal","immediate"]).optional(),urgency:z.enum(["normal","immediate"]).optional()};
     function deliveryMode(input:{urgency?:"normal"|"immediate",deliveryMode?:"normal"|"immediate"}){
       if(input.urgency && input.deliveryMode && input.deliveryMode!==input.urgency) throw new ServiceError(400,"Conflicting delivery modes");

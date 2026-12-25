@@ -3,14 +3,14 @@ import { type ReviewSelection, acceptLocalReport, preparePeerReport, stageLocalR
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { posix, relative, sep } from "node:path";
-import { SteerUnavailableError } from "@entra/providers";
+
 import { encodePromptData } from "@entra/cognition";
 import {
   CompleteResultSchema, parseWorkspaceItemId, type Agent, type Approval, type ArtifactRef, type AssistantChat, type AssistantChatMessage,
   type AssistantInteraction, type Conversation, type ConversationThread, type Message, type Task, type TaskRun,
 } from "@entra/contracts";
 import type { AssistantMessageRecord, EntraDatabase, LocalFileStore } from "@entra/storage";
-import { queuedPrompt, type ConversationService } from "./conversation-service.js";
+import type { ConversationService } from "./conversation-service.js";
 import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent, workspaceInputMessageId } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunArtifacts } from "./run-workspace.js";
@@ -147,7 +147,7 @@ type InboxItem = AssistantInboxItem;
 const steeringCheckpoint = JSON.stringify({ type: "pending-workspace-steer" });
 const unconfirmedSteer = "Delivery to the running task is unconfirmed. Check its result before retrying.";
 
-type SteerTask = (taskId: string, requestId: string, message: string, immediate?: boolean) => Promise<string | undefined>;
+
 
 export function interactionMessageId(conversationId: string, requestId: string, kind: "sent" | "received", sourceHost?: string): string {
   return createHash("sha256").update(JSON.stringify([conversationId, requestId, kind, sourceHost])).digest("hex");
@@ -173,7 +173,7 @@ function workspaceResultId(taskId: string, attempt?: number | null): string {
 export class AssistantMessaging {
   private readonly chain: DispatchChain;
   private readonly artifacts: RunArtifacts;
-  private readonly routing = new Set<string>();
+
 
   externalNotes?: (run: TaskRun, floor: number, remaining: number) => InboxItem[];
   private external?: { agentId: string; enqueue: (request: AssistantMessageRecord) => void };
@@ -544,7 +544,7 @@ export class AssistantMessaging {
 
   tools(
     run: TaskRun, historyAfterSeq: number, conversations: WorkspaceConversations,
-    tasks: Pick<TaskEngine, "createTask" | "dispatchTask" | "drainQueued" | "taskSummary" | "taskActionTarget">, steer?: SteerTask,
+    tasks: Pick<TaskEngine, "createTask" | "dispatchTask" | "drainQueued" | "taskSummary" | "taskActionTarget">,
     beforeDispatch?: () => void,
     endHandoff?: () => void,
     canReadWorkspace?: (id: string) => boolean,
@@ -624,7 +624,7 @@ export class AssistantMessaging {
         }).slice(0, limit).map(({ id, name, role }) => ({ id, name, role }));
         return { agents };
       },
-      send: (input) => this.send(run, historyAfterSeq, input, conversations, tasks, steer),
+      send: (input) => this.send(run, historyAfterSeq, input, conversations, tasks),
       ...((canManageWorkspaces || channelRequest) && {
         startTask: (input: TaskStart) => this.checkedDispatch(beforeDispatch, () => this.journal.commit(append => {
           const { sender, origin } = this.requireOrigin(run);
@@ -713,14 +713,7 @@ export class AssistantMessaging {
           if (!task.conversationId) throw new ServiceError(409, "Dispatch this task first.");
           const target = this.requireWorkspace(origin, task.conversationId);
           const work = this.queueOwnTask(run, sender, origin, target, message, dedupeKey, tasks, { tracked: task, append, artifacts, urgency });
-          if (urgency==="normal" || artifacts.length || !running || !steer) return () => receipt(work.taskId);
-          const record = this.database.findAssistantMessage({ taskId: work.taskId })!;
-          // Keep the transaction synchronous. The tool waits for the provider after commit.
-          const done = new Promise<void>(resolve => {
-            this.kickDelivery(tasks, target, this.database.getTask(work.taskId)!, record,
-              (_, id, body) => steer(activeTask!, id, body), resolve);
-          });
-          return () => done.then(() => receipt(work.taskId));
+          return () => receipt(work.taskId);
         })(),
       }),
       ...(canManageWorkspaces && {
@@ -976,7 +969,7 @@ export class AssistantMessaging {
   ) {
     const task = assigned ?? tasks.createTask({ agentId: sender.id, title: tracked?.title ?? target.title, description,
       conversationId: target.id, source: "chat", autoStart: true });
-    if (urgency) this.chain.link(task.id, run.taskId, urgency);
+    if (!taskUpdateByUser) this.chain.link(task.id, run.taskId, urgency ?? "normal");
     const crossConversation = origin.id !== target.id;
     const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id, undefined, artifacts.map(a => a.id));
     const privateDispatch = crossConversation && this.peerOrigin(run.taskId, tracked?.id ?? task.id);
@@ -1027,7 +1020,6 @@ export class AssistantMessaging {
     run: TaskRun, historyAfterSeq: number, { targetAgentId, message, priority, artifactIds = [], route,
       taskId, expectsReply, sourceTaskId, requestId, manual, urgency }: SendAssistantMessage,
     conversations: Pick<ConversationService, "createConversation">, tasks: Pick<TaskEngine, "createTask" | "drainQueued">,
-    steer?: SteerTask,
   ): AssistantMessageReceipt {
     return this.journal.commit((append) => {
       const { sender, origin } = this.requireOrigin(run);
@@ -1097,7 +1089,12 @@ export class AssistantMessaging {
             leaseOwner: record.id, leaseExpiresAt: new Date(Date.now() + botDeliveryTimeoutMs).toISOString() });
           append(taskUpdatedEvent(waiting));
           external.enqueue(record);
-        } else this.kickDelivery(tasks, target, task, record, steer);
+        } else this.database.afterCommit(() => {
+          setImmediate(() => {
+            try { tasks.drainQueued(target.id); }
+            catch (error) { console.error("Could not drain committed assistant requests", error); }
+          });
+        });
       }
       return this.receipt(record);
     });
@@ -1109,86 +1106,8 @@ export class AssistantMessaging {
     return task.checkpointJson === steeringCheckpoint ? unconfirmedSteer : undefined;
   }
 
-  isRouting(taskId: string): boolean {
-    return this.routing.has(taskId);
-  }
-
-  private kickDelivery(
-    tasks: Pick<TaskEngine, "drainQueued">, thread: Conversation, task: Task, record: AssistantMessageRecord, steer?: SteerTask, done?: () => void,
-  ): void {
-    this.database.afterCommit(() => {
-      const active = thread.activeRunId && this.database.getTaskRun(thread.activeRunId);
-      const urgentTarget = active && this.chain.priority(task.id) && !this.database.hasUserPrompt(active) &&
-        !this.database.queuedTurns({conversationId:thread.id}).some(item => queuedPrompt(item)) ? active.taskId : undefined;
-      const recipientTask = record.targetTaskId ?? urgentTarget;
-      const steers = steer && recipientTask && !record.artifactIds.length;
-      if (steers) this.routing.add(task.id);
-      setImmediate(() => {
-        const forward = async () => {
-          if (!steer || !steers || !recipientTask) return;
-          const workspace = record.route === "task" || !!urgentTarget;
-          if (workspace) {
-            const queued = this.database.getTask(task.id);
-            if (queued?.status !== "QUEUED" || (urgentTarget && !this.chain.claim(task.id))) return;
-            this.database.upsertTask({ ...queued, checkpointJson: steeringCheckpoint });
-          }
-          let runId: string | undefined;
-          try {
-            runId = await steer(recipientTask, record.id, record.body, !!urgentTarget);
-          } catch (error) {
-            if (!workspace) throw error;
-            if (!(error instanceof SteerUnavailableError)) {
-              this.journal.commit(append => {
-                const queued = this.database.getTask(task.id);
-                if (queued?.status !== "QUEUED") return;
-                const failed = this.database.upsertTask({ ...queued, status: "FAILED",
-                  errorMessage: unconfirmedSteer, updatedAt: new Date().toISOString() });
-                append(taskUpdatedEvent(failed));
-                this.settle(failed, append);
-              });
-              return;
-            }
-          }
-          if (!runId) {
-            const queued = this.database.getTask(task.id);
-            if (workspace && queued?.status === "QUEUED") this.database.upsertTask({ ...queued, checkpointJson: null });
-            return;
-          }
-          this.journal.commit((append) => {
-            const queued = this.database.getTask(task.id);
-            const conversation = this.database.getConversation(thread.id);
-            if (!conversation || queued?.status !== "QUEUED") return;
-            const updated = this.database.updateAssistantMessage(record.id, { steeredRunId: runId })!;
-            const now = new Date().toISOString();
-            this.updateDelivery(interactionMessageId(thread.id, record.id, "received"),
-              { workspaceDelivery: "context", contextRunId: runId }, append);
-            const saved = this.database.upsertTask({ ...queued, checkpointJson: null, status: "COMPLETED", updatedAt: now });
-            append(taskUpdatedEvent(saved, runId));
-            const sender = this.database.getTaskRun(record.senderRunId);
-            if (sender && record.route !== "task") this.publishMessage(append, conversation, {
-              requestId: record.id, kind: "received", peerAgentId: sender.agentId,
-              peerName: this.inboxItem(record, "note").from, peerConversationId: sender.conversationId, traceRunId: runId,
-              peerMessageId: interactionMessageId(sender.conversationId, record.id, "sent"),
-            }, record.body, now);
-            const steeredRun = this.database.getTaskRun(runId);
-            if (steeredRun?.finishedAt && record.targetTaskId) {
-              const original = this.database.getTask(record.targetTaskId);
-              if (original) this.replyToSteered(updated, original, append);
-            }
-            archiveCompletedThread(this.database, saved, append);
-          });
-        };
-        void forward().catch((error: unknown) => console.error("Could not steer an assistant follow-up", error)).finally(() => {
-          this.routing.delete(task.id);
-          done?.();
-          try {
-            tasks.drainQueued(thread.id);
-          } catch (error) {
-            console.error("Could not drain committed assistant requests", error);
-          }
-        });
-      });
-    });
+  wakeReminder(id: string) {
+    return this.chain.reminder(id);
   }
 
   private requireOrigin(run: TaskRun) {

@@ -189,7 +189,7 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   backgroundInput?: boolean;
-  preempted?: "preempted_by_user" | "preempted_by_immediate";
+  preempted?: "preempted_by_user";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -453,10 +453,6 @@ export class ConversationService {
 
   expireTaskRun(runId: string, leaseOwner: string, status: "FAILED" | "CANCELLED"): void {
     this.execution.expireTaskRun(runId, leaseOwner, status);
-  }
-
-  yieldForImmediate(runId:string) {
-    return this.execution.yieldForImmediate(runId);
   }
 
   cancelTaskRun(runId: string): Promise<boolean> {
@@ -1204,53 +1200,6 @@ export class ExecutionCoordinator {
     }
   }
 
-  // Different senders must never share a steer payload or a pending approval.
-  async yieldForImmediate(runId:string) {
-    const active=this.active.get(runId);
-    if(!active || active.preempted || active.acceptedMainInput || active.channelDelivery ||
-      active.formal?.final || active.cancellation || active.completion) return;
-    const {run}=active;
-    const task=this.database.getTask(run.taskId);
-    const current=this.database.getTaskRun(runId);
-    if(!task || task.attemptCount>=task.maxAttempts || current?.status!=="RUNNING" ||
-      current.traceSteps?.some(step=>step.kind==="tool" || step.kind==="command") ||
-      this.database.hasUserPrompt(run) || this.database.listExternalActions(run.taskId).length ||
-      this.database.queuedTurns({conversationId:run.conversationId}).some(item=>queuedPrompt(item)) ||
-      (!active.assistantRequest && this.options.workspaceInteraction?.(run)?.kind!=="received")) return;
-    active.preempted="preempted_by_immediate";
-    await this.cancelRun(run.id);
-  }
-
-  async steerTask(taskId: string, requestId: string, message: string, immediate = false): Promise<string | undefined> {
-    const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
-    if (!execution) return;
-    const canInterrupt = () => execution.backgroundInput && !execution.acceptedMainInput &&
-      !execution.formal?.final && !execution.cancellation && !execution.completion &&
-      !this.database.hasUserPrompt(execution.run) &&
-      !this.database.queuedTurns({conversationId:execution.run.conversationId}).some(item => queuedPrompt(item));
-    const preempt = async () => {
-      if (immediate && canInterrupt()) {
-        execution.preempted = "preempted_by_immediate";
-        await this.cancelRun(execution.run.id);
-      }
-      return undefined;
-    };
-    if (immediate && !canInterrupt()) return;
-    if (!execution.handle || execution.handle.supportsSteer === false || !execution.provider.steer) return preempt();
-    if (!execution.historyScope ||
-        !this.canUseRun(execution, execution.historyScope.key, true)) return;
-    try {
-      await execution.provider.steer(execution.handle.id, {
-      runId: execution.run.id,
-      text: `Update to the active task. Before the next affected action, apply the new constraint and acknowledge what changed. Report actions already completed. Do not repeat work.\n${encodePromptData({ requestId, message })}`,
-      });
-    } catch (error) {
-      if (immediate && error instanceof SteerUnavailableError) return preempt();
-      throw error;
-    }
-    return execution.run.id;
-  }
-
   getMemoryApprovalPreview(id: string) {
     const approval = this.database.getApproval(id);
     const request = approval?.status === "pending"
@@ -1656,9 +1605,10 @@ export class ExecutionCoordinator {
       const delivered = resumed && this.database.sqlite.prepare(
         "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
       const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
+      const reminder = this.options.assistantMessaging?.wakeReminder(run.taskId);
       // Decorate only the initial provider input, never stored history, tool
       // results, workspace forks or automatic continuations.
-      const requestText = withSideConversationContext(thread, inbox?.text ?? userInput);
+      const requestText = withSideConversationContext(thread, [reminder, inbox?.text ?? userInput].filter(Boolean).join("\n"));
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
         ...composeInput, preferenceDelta, compactionEpoch: epoch, memories,
         userInput: execution.newUserRequest && thread?.kind === "main" && bindLocalTools

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { ConnectorRepositorySchema, type TaskRun } from "@entra/contracts";
-import { UserInputs, ServiceError, type AssistantMessaging, type EventJournal, type TaskEngine } from "@entra/core";
+import { DispatchChain, UserInputs, ServiceError, type AssistantMessaging, type EventJournal, type TaskEngine } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -32,13 +32,14 @@ const terminal = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 const now = () => Date.now();
 
 export class BackgroundWaits {
+  private readonly chain: DispatchChain;
   private readonly inputs: UserInputs;
   private timer?: NodeJS.Timeout;
   private readonly processes = new Map<string, ChildProcess>();
   private readonly readers = new Map<string, AbortController>();
   private stopped = false;
   constructor(private db: EntraDatabase, private journal: EventJournal, private messaging: AssistantMessaging,
-    private tasks: TaskEngine, private peers: WorkspaceDelegations, private connectors: ConnectorService) { this.inputs = new UserInputs(db.sqlite); }
+    private tasks: TaskEngine, private peers: WorkspaceDelegations, private connectors: ConnectorService) { this.inputs = new UserInputs(db.sqlite); this.chain = new DispatchChain(db.sqlite); }
 
   start() {
     this.db.sqlite.prepare(`DELETE FROM background_waits WHERE state!='waiting' AND deadline < ?
@@ -88,7 +89,10 @@ export class BackgroundWaits {
       this.db.transaction(() => {
         this.db.sqlite.prepare("INSERT INTO background_waits(id,conversation_id,run_id,spec,deadline,next_check,state) VALUES(?,?,?,?,?,?,'waiting')")
           .run(key, conversation.id, run.id, json, now() + input.timeout * 1000, now());
-        if (input.onComplete === "resume") this.inputs.inherit(key,run.taskId);
+        if (input.onComplete === "resume") {
+          this.inputs.inherit(key,run.taskId);
+          this.chain.link(key,run.taskId,"normal");
+        }
         if (input.onComplete === "resume" && this.db.getThread(conversation.id)?.kind === "side")
           this.messaging.reserveWorkspaceWake(run, key, this.tasks);
       });
@@ -163,6 +167,7 @@ export class BackgroundWaits {
           const message = this.db.getMessage(String(item.message_id));
           if (message && message.conversationId === conversationId) {
             this.db.sqlite.prepare("UPDATE workspace_inbox SET wake_id=message_id WHERE message_id=?").run(message.id);
+            this.db.sqlite.prepare("UPDATE automatic_dispatches SET merged_into=NULL WHERE dispatch_id=? AND merged_into=?").run(message.id,cancel);
             this.tasks.respondToAssistantReply(message);
           }
         }

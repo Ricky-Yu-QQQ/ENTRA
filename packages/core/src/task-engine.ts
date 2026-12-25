@@ -36,7 +36,9 @@ export interface TaskRunResult {
 
 export type TaskRunner = (context: TaskRunContext) => TaskRunResult | void | Promise<TaskRunResult | void>;
 
-type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun"> & Partial<Pick<ConversationService,"yieldForImmediate">>;
+const wakeLimitReason = "Automatic dispatch limit reached. Awaiting user intervention.";
+
+type ConversationExecutor = Pick<ConversationService, "startTaskRun" | "cancelTaskRun" | "expireTaskRun">;
 
 const leaseDurationMs = 5 * 60_000;
 const leasePollMs = 30_000;
@@ -95,7 +97,7 @@ export class TaskEngine {
       const task = this.saveTask(append, parsed.data, undefined, origin);
       if (autoStart && task.conversationId) this.inputs.bind(task.id,inputScope(this.database,task.conversationId));
       if (task.outcomeId != null) this.outcomes.linkTask(task.outcomeId, task.id, outcomeActor);
-      if (autoStart && !deferStart) this.database.afterCommit(() => this.startIfReady(task.id));
+      if (autoStart && !deferStart) this.database.afterCommit(() => task.conversationId && this.chain.lineage(task.id) !== task.id ? this.drainQueued(task.conversationId) : this.startIfReady(task.id));
       return task;
     });
   }
@@ -107,7 +109,7 @@ export class TaskEngine {
       this.requireConversation(threadId, task.agentId);
       this.checkThreadAllowsTask(this.database.getThread(threadId));
       const queued = this.saveTask(append, { ...task, conversationId: threadId, status: "QUEUED", updatedAt: new Date().toISOString() });
-      this.database.afterCommit(() => this.startIfReady(id));
+      this.database.afterCommit(() => this.drainQueued(threadId));
       return queued;
     });
   }
@@ -128,13 +130,20 @@ export class TaskEngine {
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
     if (wait && !report) return;
+    const sent = link && this.database.getAssistantMessage(link.requestId);
+    const parentRun = sourceRunId ?? link?.traceRunId ?? sent?.senderRunId;
+    const parent = parentRun && this.database.getTaskRun(parentRun);
+    if (thread?.kind !== "channel") this.chain.link(reply.id, parent ? parent.taskId : sent?.taskId ?? reply.id, "normal");
     if (report && !report.peer && !report.direct) {
       // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
       const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
-        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL AND json_extract(w.result,'$.direct') IS NULL ORDER BY t.created_at LIMIT 1`).get(conversation.id);
+        JOIN automatic_dispatches a ON a.dispatch_id=w.wake_id
+        JOIN automatic_dispatches b ON b.dispatch_id=? AND a.causal_chain_id=b.causal_chain_id AND a.cycle=b.cycle
+        WHERE t.conversation_id=? AND t.status='QUEUED' AND w.message_id=w.wake_id AND json_extract(w.result,'$.peerTask') IS NULL AND json_extract(w.result,'$.direct') IS NULL ORDER BY t.created_at LIMIT 1`).get(reply.id,conversation.id);
       const wake = wait && wait.mode === "resume" ? wait.id : queued?.wake_id;
       if (wake) {
         db.prepare("UPDATE workspace_inbox SET wake_id=? WHERE message_id=?").run(wake, reply.id);
+        db.prepare("UPDATE automatic_dispatches SET merged_into=? WHERE dispatch_id=?").run(wake,reply.id);
         return;
       }
     }
@@ -156,7 +165,7 @@ export class TaskEngine {
       // Make the task durable immediately, even if the daemon exits during the short batching window.
       this.reportTimers.set(reply.id, setTimeout(() => {
         this.reportTimers.delete(reply.id);
-        this.startIfReady(reply.id);
+        this.drainQueued(conversation.id);
       }, 200).unref());
     });
   }
@@ -462,11 +471,40 @@ export class TaskEngine {
     });
   }
 
+  automaticWakes(limit?: number) {
+    if (limit !== undefined) this.chain.setLimit(limit);
+    return { limit: this.chain.limit, paused: this.chain.pending() };
+  }
+
+  controlWake(chain: string, cycle: number, action: "continue" | "stop", requestId: string) {
+    return this.journal.commit(append => {
+      const db = this.database.sqlite;
+      const previous = db.prepare("SELECT 1 FROM wake_controls WHERE request=?").get(requestId);
+      const result = this.chain.control(chain, cycle, action, requestId);
+      if (previous) return {cycle:result};
+      const pending = db.prepare(`SELECT dispatch_id FROM automatic_dispatches
+        WHERE causal_chain_id=? AND cycle=? AND claimed=0`).all(chain, result);
+      for (const {dispatch_id} of pending) {
+        const task = this.database.getTask(String(dispatch_id));
+        if (action === "stop") db.prepare("UPDATE background_waits SET state='cancelled' WHERE id=? AND state='waiting'").run(dispatch_id);
+        if (task?.status !== "QUEUED") continue;
+        if (action === "stop") this.saveTask(append, {...task, status:"CANCELLED", errorMessage:null, updatedAt:new Date().toISOString()});
+        else if (task.errorMessage === wakeLimitReason) this.saveTask(append, {...task,errorMessage:null,updatedAt:new Date().toISOString()});
+      }
+      if (action === "continue") this.drainAfterCommit();
+      return {cycle:result};
+    });
+  }
+
   drainQueued(conversationId?: string): void {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
     const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
-      .sort((left, right) => Number(!!queuedPrompt(right)) - Number(!!queuedPrompt(left)) || this.chain.priority(right.id) - this.chain.priority(left.id) || left.createdAt.localeCompare(right.createdAt));
+      .filter(task => !this.chain.paused(task.id))
+      .map(task => ({task, rank: this.chain.order(task.id, task.conversationId ?? "")}))
+      .sort((a,b) => Number(!!queuedPrompt(b.task)) - Number(!!queuedPrompt(a.task)) ||
+        a.rank - b.rank || a.task.createdAt.localeCompare(b.task.createdAt))
+      .map(item => item.task);
     for (const task of queued) {
       if (!conversationId || task.conversationId === conversationId || this.database.findAssistantMessage({ taskId: task.id })) {
         this.startIfReady(task.id);
@@ -528,6 +566,8 @@ export class TaskEngine {
     if (thread?.archivedAt) {
       append(threadEvent(this.database.archiveThread(thread.id, null)!));
     }
+    if (!resumed && !queuedPrompt(task) && !this.chain.claim(task.id,conversation.id))
+      throw new ServiceError(409,wakeLimitReason);
     const leaseOwner = randomUUID();
     const { running, run, linked } = claimThread(this.database, task, conversation,
       conversation.runtimeOverride?.providerId ?? agent.providerId, now, resumed?.id ?? randomUUID(),
@@ -546,19 +586,6 @@ export class TaskEngine {
       const pendingUser = !!task.conversationId && !queuedPrompt(task) &&
         this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
       const prerequisite=this.blocked(task);
-      const activeId=task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId;
-      if(activeId && !pendingUser && !prerequisite && this.chain.priority(task.id) &&
-          !this.assistantMessaging?.isRouting(task.id) && !this.database.findAssistantMessage({taskId:task.id})?.targetTaskId &&
-          typeof this.executor!=="function"){
-        const active=this.database.getTaskRun(activeId);
-        const executor=this.executor;
-        if(active && !this.chain.priority(active.taskId) && this.chain.available(task.id)){
-          this.database.afterCommit(()=>{
-            if(this.database.getTask(task.id)?.status==="QUEUED")
-              void executor.yieldForImmediate?.(activeId).catch(()=>{ /* Still queued for normal drain on release. */ });
-          });
-        }
-      }
       if (continuationGate({
         pendingUser, prerequisite,
         active: !!(task.conversationId && this.database.getConversation(task.conversationId)?.activeRunId) || this.recipientBusy(task),
@@ -577,8 +604,8 @@ export class TaskEngine {
         this.saveRecovery(append, task, this.currentRun(task), "The task has reached its attempt limit", new Date().toISOString());
         return;
       }
-      if (!queuedPrompt(task) && !this.chain.claim(task.id)) {
-        const reason = "Automatic dispatch limit reached. Awaiting user intervention.";
+      if (!queuedPrompt(task) && !this.chain.claim(task.id,task.conversationId ?? undefined)) {
+        const reason = wakeLimitReason;
         if (task.errorMessage !== reason) this.saveTask(append,{...task,errorMessage:reason,updatedAt:new Date().toISOString()});
         return;
       }
@@ -587,7 +614,7 @@ export class TaskEngine {
   }
 
   private recipientBusy(task: Task, resumedRunId?: string): boolean {
-    if (this.assistantMessaging?.isRouting(task.id)) return true;
+
     return !!this.assistantMessaging && this.database.findAssistantMessage({ taskId: task.id })?.route === "legacy" &&
       this.database.listConversations(task.agentId).some(({ activeRunId }) => !!activeRunId && activeRunId !== resumedRunId);
   }
