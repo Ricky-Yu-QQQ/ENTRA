@@ -124,6 +124,7 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 linux_paint::watch(&window)?;
                 let grant = app.path().app_config_dir()?.join("notification-grant");
+                app.manage(NotificationGrant(grant.clone()));
                 window.with_webview(move |platform| {
                     linux_notifications::install(&platform.inner(), grant);
                 })?;
@@ -164,10 +165,27 @@ fn main() {
     });
 }
 
+#[cfg(any(target_os = "linux", test))]
+struct NotificationGrant(std::path::PathBuf);
+
+// WebKitGTK reports default for a saved denial until the first permission request.
+#[tauri::command]
+fn notification_denied<R: tauri::Runtime>(webview: tauri::Webview<R>) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("Main window required".into());
+    }
+    #[cfg(any(target_os = "linux", test))]
+    if let Some(grant) = webview.try_state::<NotificationGrant>() {
+        return Ok(linux_notifications::saved_permission(&grant.0) == Some(false));
+    }
+    Ok(false)
+}
+
 fn desktop_commands<R: tauri::Runtime>(
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         daemon::notify_background,
+        notification_denied,
         daemon::connection_info,
         daemon::connect,
         daemon::restart_daemon,

@@ -40,6 +40,9 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
             .insert("updater".to_owned(), json!({"endpoints": [], "pubkey": ""}));
         let app = mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
+            .manage(crate::NotificationGrant(
+                temp.path().join("notification-grant"),
+            ))
             .manage(daemon)
             .manage(DesktopUpdates::default())
             .invoke_handler(desktop_commands())
@@ -48,9 +51,11 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
         let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        let invoke = |command: &str, payload: Value| {
+        let invoke_for = |webview: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+                          command: &str,
+                          payload: Value| {
             get_ipc_response(
-                &webview,
+                webview,
                 InvokeRequest {
                     cmd: command.into(),
                     callback: CallbackFn(0),
@@ -69,6 +74,20 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
             )
             .map(|reply| reply.deserialize::<Value>().unwrap())
         };
+        let invoke = |command: &str, payload: Value| invoke_for(&webview, command, payload);
+        assert_eq!(invoke("notification_denied", json!({})).unwrap(), false);
+        let grant = temp.path().join("notification-grant");
+        std::fs::write(&grant, "allow").unwrap();
+        assert_eq!(invoke("notification_denied", json!({})).unwrap(), false);
+        std::fs::write(&grant, "deny").unwrap();
+        assert_eq!(invoke("notification_denied", json!({})).unwrap(), true);
+        let other = WebviewWindowBuilder::new(&app, "other", Default::default())
+            .build()
+            .unwrap();
+        assert_eq!(
+            invoke_for(&other, "notification_denied", json!({})).unwrap_err(),
+            "Main window required"
+        );
         assert_eq!(
             invoke("connection_info", json!({})).unwrap(),
             json!([initial, false])

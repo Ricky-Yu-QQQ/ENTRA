@@ -1,5 +1,5 @@
 import { For, Index, Show, createResource, createSignal, onMount } from "solid-js";
-import { notificationMode, setNotificationMode, quietNight, setQuietNight } from "./preferences";
+import { savedNotificationDenial, notificationMode, setNotificationMode, quietNight, setQuietNight } from "./preferences";
 import { Select } from "./select";
 import {
   ArrowLeft,
@@ -418,6 +418,7 @@ export function Settings() {
       <div class="settings-group">
         <div class="setting">
           <span><strong>{t("消息提醒", "Message alerts")}</strong>
+            <Show when={savedNotificationDenial()}><small>{t("已拒绝系统通知。", "System notifications have been denied.")}</small></Show>
             <small>{t("标准仅提醒结果和需要关注的消息，积极还会提醒进度。", "Standard shows results and requests for attention. Active includes progress.")}</small>
           </span>
           <Select label={t("系统通知", "System notifications")} value={notificationMode()} change={setNotificationMode}

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PeerMail } from "./peer-mail.js";
 import type { RunArtifacts } from "@entra/core";
+import { includeCandidate } from "./notification-delivery.js";
 import { ChannelCopies } from "./channel-copies.js";
 import { ChannelMessageSchema, ChannelSchema, parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
 import { dotProviderId, ServiceError, type ChannelService, type ConversationService } from "@entra/core";
@@ -112,11 +113,7 @@ export class WorkspaceChannels {
         const latest = notifications[id];
         if (latest) latest.count += item.count;
         else notifications[id] = item;
-        const candidates = notifications[id].candidates ??= {};
-        if (item.intent === "ack") continue;
-        const target = candidate.parse(item);
-        candidates.active ??= target;
-        if (item.intent !== "progress") candidates.standard ??= target;
+        includeCandidate(notifications[id].candidates ??= {}, item);
       }
     }
     let unavailableHosts: string[] = [];

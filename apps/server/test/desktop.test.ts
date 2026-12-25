@@ -711,6 +711,28 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect((await api("GET",notifications)).items.map((item:{messageId:string})=>item.messageId)).not.toContain(earlier.messageId);
       expect(await api("POST",notifications+"/read",{messageId:earlier.messageId})).toMatchObject({version:2});
       expect((await api("GET",notifications)).items.some((item:{messageId:string})=>item.messageId===alertReceipt.messageId)).toBe(false);
+      const publish = (intent: string) => callTool(followUp, "send_to_user", {
+        ...progress, requestId: randomUUID(), content: "Batch " + intent, notificationIntent: intent,
+      });
+      const batchResult = await publish("result");
+      const update = await publish("progress");
+      const client = randomUUID();
+      const standard = { messageId: batchResult.messageId, client };
+      expect.soft(await claim(standard)).toMatchObject({decision:"deliver"});
+      expect(await notificationIndex()).toMatchObject({
+        messageId: update.messageId, read:false, candidates: {
+          standard:{messageId:batchResult.messageId}, active:{messageId:update.messageId},
+        },
+      });
+      expect(await claim(standard)).toMatchObject({decision:"duplicate"});
+      expect(await claim({...standard, client:randomUUID(), mode:"active"})).toMatchObject({decision:"superseded"});
+      expect(await claim({...standard, client:randomUUID(), foreground:true})).toMatchObject({decision:"foreground"});
+      expect(await claim({...standard, client:randomUUID(), start:0, end:1440})).toMatchObject({decision:"dnd"});
+      await api("POST",notifications+"/read",{messageId:batchResult.messageId});
+      expect((await notificationIndex()).candidates.standard).toBeUndefined();
+      await api("POST",notifications+"/read",{messageId:update.messageId});
+      expect(await notificationIndex()).toMatchObject({read:true, candidates:{}});
+      expect(await claim(standard)).toMatchObject({decision:"stale"});
       expect(await callTool(followUp, "message_workspace", { threadId: foreignSide.id, message: "Unrelated" }))
         .toMatchObject({ isError: true });
       const note = { taskId: work.taskId, message: "Check only the desktop packages", requestId: randomUUID(),

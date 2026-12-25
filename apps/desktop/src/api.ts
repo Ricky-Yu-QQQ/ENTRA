@@ -20,6 +20,8 @@ export function notifyBackground(event: TaskEvent["type"]) {
   }
 }
 export const readClipboardImage = () => invoke<string | null>("read_clipboard_image");
+export const notificationDenied = () =>
+  linuxNative ? invoke<boolean>("notification_denied").catch(() => false) : Promise.resolve(false);
 export const connectionInfo = () =>
   native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);
 export const saveArtifact = (id: string, name: string) => invoke<boolean>("save_artifact", { id, name });

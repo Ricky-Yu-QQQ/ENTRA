@@ -20,7 +20,7 @@ import {
 import { CreateAgentPane } from "./agent-create";
 import { AvatarConnectivity } from "./avatar";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
-import { ApiError, api, connect, connectionInfo, linuxNative, native } from "./api";
+import { ApiError, api, connect, connectionInfo, linuxNative, native, notificationDenied } from "./api";
 import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
@@ -30,7 +30,7 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { chatFontSize, language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
+import { chatFontSize, language, read, queueOnEnter, reduceMotion, replyBackground, save, setSavedNotificationDenial, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
@@ -1133,6 +1133,7 @@ export default function App() {
     window.addEventListener("entra-unauthorized", unauthorized);
     try {
       const [servicePort] = await connectionInfo();
+      setSavedNotificationDenial(await notificationDenied());
       setPort(servicePort);
       await enter();
     } catch (e) {

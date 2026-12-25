@@ -2998,11 +2998,23 @@ test("offers only isolated memory models and allows clearing the creation choice
   await expect(choice).toContainText("关闭");
 });
 
-test("system alerts report delivery separately from reads and open the originating conversation @fresh-daemon", async ({page,request})=>{
+for (const scenario of ["initial load", "live update", "reconnect"]) test(`system alerts report a private result behind progress once on ${scenario} and open the originating conversation @fresh-daemon`, async ({page,request})=>{
   const create=async(name:string)=>(await (await request.post("/api/agents",{data:{name,providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN"}})).json()).conversation.id;
   const main=await create("当前会话");
   const other=await create("需要关注的助手");
   const outcomes:string[]=[];
+  const reconnect = scenario === "reconnect";
+  let pending = scenario === "initial load";
+  const initial = Promise.withResolvers<WebSocketRoute>();
+  const resumed = Promise.withResolvers<WebSocketRoute>();
+  let disconnected = false;
+  if (reconnect) await page.routeWebSocket(/\/ws\?/u, socket => {
+    if (disconnected) return resumed.resolve(socket);
+    socket.connectToServer().onMessage(message => {
+      socket.send(message);
+      if (JSON.parse(String(message)).type === "journal") initial.resolve(socket);
+    });
+  });
   await page.addInitScript(()=>{
     localStorage.setItem("entra.notificationMode","standard");
     localStorage.setItem("entra.quietNight","1");
@@ -3018,9 +3030,12 @@ test("system alerts report delivery separately from reads and open the originati
   });
   await page.route("**/api/conversations?replies=1**",async route=>{
     const response=await route.fetch();
-    await route.fulfill({response,json:{...await response.json(),notifications:{
-      [other]:{seq:100,messageId:"fixture-private",intent:"attention",version:1,read:false},
-    }}});
+    await route.fulfill({response,json:{...await response.json(),notifications:pending ? {
+      [other]:{seq:101,messageId:"later-progress",intent:"progress",version:1,read:false,candidates:{
+        standard:{seq:100,messageId:"fixture-private",version:1},
+        active:{seq:101,messageId:"later-progress",version:1},
+      }},
+    } : {}}});
   });
   await page.route("**/notifications/delivery",route=>{
     const data=route.request().postDataJSON();
@@ -3029,6 +3044,20 @@ test("system alerts report delivery separately from reads and open the originati
     return route.fulfill({json:{decision:data.result??"deliver"}});
   });
   await page.goto("/#chat/"+main);
+  if (reconnect) {
+    const socket = await initial.promise;
+    disconnected = true;
+    await socket.close({code:1012,reason:"Interrupted journal"});
+    const next = await resumed.promise;
+    expect(outcomes).toEqual([]);
+    pending = true;
+    next.connectToServer();
+  } else if (scenario === "live update") {
+    await composer(page).locator("textarea").fill("Trigger journal refresh");
+    pending = true;
+    await composer(page).getByRole("button", {name:"发送", exact:true}).click();
+    await expect(page.locator("article[data-message-id]").getByText("Trigger journal refresh", {exact:true})).toBeVisible();
+  }
   await expect.poll(()=>outcomes).toEqual(["claimed","shown"]);
   await expect(page.locator("html")).toHaveAttribute("data-alert",JSON.stringify(["ENTRA","有新的助手消息"]));
   await page.goto("/#channels");
@@ -3037,6 +3066,7 @@ test("system alerts report delivery separately from reads and open the originati
   await expect(page).toHaveURL(new RegExp("#chat/" + other + "$"));
   await expect(page.locator("html")).toHaveAttribute("data-closed","yes");
   await expect(detailsButton(page)).toHaveAccessibleName(/需要关注的助手/);
+  expect(outcomes).toEqual(["claimed","shown"]);
   await page.unrouteAll({behavior:"wait"});
 });
 

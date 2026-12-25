@@ -31,7 +31,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, linuxNative, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
-import { notificationMode, quietNight, read, save, t } from "./preferences";
+import { notificationMode, quietNight, read, save, savedNotificationDenial, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
 import { createRunnerUpdates } from "./runner-updates";
 import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
@@ -142,7 +142,7 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
         let result="suppressed";
         if (current() && !foreground() && notificationMode()===mode && quietNight()===(input.start!==undefined)) {
           if (typeof Notification==="undefined") result="unsupported";
-          else if (Notification.permission!=="granted") result="denied";
+          else if (savedNotificationDenial() || Notification.permission!=="granted") result="denied";
           else try {
             alerts.get(thread)?.close();
             const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:source+"/"+thread});

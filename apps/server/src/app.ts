@@ -1,5 +1,5 @@
 import { WakeSettingsSchema, WakeControlSchema } from "@entra/contracts";
-import {deliveryDecision,deliveryInput} from "./notification-delivery.js";
+import {conversationNotifications,deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
@@ -2184,11 +2184,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
           ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
           ...(query.replies === "1" ? {
-            notifications: Object.fromEntries(database!.sqlite.prepare(`SELECT m.conversation_id AS thread,
-              n.message_id AS messageId,n.intent,n.version,n.read_at AS readAt,max(m.seq) AS seq
-              FROM message_notifications n JOIN messages m ON m.id=n.message_id GROUP BY m.conversation_id`).all()
-              .filter(row=>!internal.has(row.thread) && !privacy.hidden(String(row.thread)))
-              .map(row=>[row.thread,{messageId:row.messageId,seq:row.seq,version:row.version,intent:row.intent,read:!!row.readAt}])),
+            notifications: conversationNotifications(database!.sqlite, id => !internal.has(id) && !privacy.hidden(id)),
             replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),

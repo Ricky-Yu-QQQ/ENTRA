@@ -29,6 +29,36 @@ export const deliveryInput = z
   .strict()
   .refine((input) => (input.start === undefined) === (input.end === undefined));
 
+type Target = { messageId: string; seq: number; version: number };
+type Candidates = { standard?: Target; active?: Target };
+
+// Consume the newest unread row for each intent in descending sequence order.
+export function includeCandidate(candidates: Candidates, item: Target & { intent: string }) {
+  if (item.intent === "ack") return;
+  const { messageId, seq, version } = item;
+  const target = { messageId, seq, version };
+  candidates.active ??= target;
+  if (item.intent !== "progress") candidates.standard ??= target;
+}
+
+export function conversationNotifications(db: DatabaseSync, visible: (id: string) => boolean) {
+  const index = new Map<string, Target & { intent: string; read: boolean; candidates: Candidates }>();
+  // Receipts cover a prefix of the conversation. Keep the latest receipt even
+  // when all messages have been read, so other devices can clear their badges.
+  for (const row of db.prepare(`SELECT m.conversation_id AS thread, n.message_id AS messageId,
+      n.intent, n.version, n.read_at AS readAt, max(m.seq) AS seq
+      FROM message_notifications n JOIN messages m ON m.id=n.message_id
+      GROUP BY m.conversation_id, n.intent ORDER BY seq DESC`).all()) {
+    const id = String(row.thread);
+    if (!visible(id)) continue;
+    const item = { messageId: String(row.messageId), seq: Number(row.seq), version: Number(row.version),
+      intent: String(row.intent), read: !!row.readAt };
+    if (!index.has(id)) index.set(id, { ...item, candidates: {} });
+    if (!item.read) includeCandidate(index.get(id)!.candidates, item);
+  }
+  return Object.fromEntries(index);
+}
+
 export function deliveryDecision(
   db: DatabaseSync,
   thread: string,
@@ -74,10 +104,10 @@ export function deliveryDecision(
       .prepare(
         `SELECT 1 FROM ${messages} m JOIN ${notifications} n ON n.message_id=m.id
  WHERE m.${owner}=? AND m.seq>? AND n.read_at IS NULL
-   AND (? = 'conversation' OR n.intent IN ('attention','result') OR (? = 'active' AND n.intent = 'progress'))
+   AND (n.intent IN ('attention','result') OR (? = 'active' AND n.intent = 'progress'))
  LIMIT 1`,
       )
-      .get(thread, item.seq, source, input.mode)
+      .get(thread, item.seq, input.mode)
   )
     return { decision: "superseded" };
   const { start, end, zone } = input;

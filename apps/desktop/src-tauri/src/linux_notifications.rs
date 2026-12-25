@@ -3,7 +3,7 @@ fn can_prompt(uri: &str, active: bool) -> bool {
     active && uri.starts_with("tauri://localhost/")
 }
 
-fn saved_permission(path: &std::path::Path) -> Option<bool> {
+pub(crate) fn saved_permission(path: &std::path::Path) -> Option<bool> {
     match std::fs::read(path).ok()?.as_slice() {
         b"allow" => Some(true),
         b"deny" => Some(false),

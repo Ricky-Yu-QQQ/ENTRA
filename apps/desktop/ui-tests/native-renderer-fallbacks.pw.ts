@@ -53,6 +53,7 @@ async function mockNativeBridge(page: Page) {
             case "plugin:window|minimize":
             case "plugin:window|close": document.body.dataset.windowCommand = command; return;
             case "read_clipboard_image": return testWindow.readNativeClipboard();
+            case "notification_denied": return sessionStorage.grant === "deny";
             case "connection_info": return [Number(location.port), true];
             case "connect": {
               await testWindow.tryNativeConnect({ port: args.port, token: args.token });
@@ -405,3 +406,25 @@ for (const group of [false, true]) {
     expect(sends).toEqual([]);
   });
 }
+
+test("Linux honors saved denial when WebKit reports default after restart @fresh-daemon", async ({page}) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  await page.addInitScript(() => {
+    sessionStorage.grant = "deny";
+    Object.defineProperty(navigator, "platform", { value:"Linux x86_64" });
+    Object.defineProperty(window, "Notification", { value: class {
+      static permission = "default";
+      static async requestPermission() { sessionStorage.prompted = "yes"; return "denied"; }
+    }});
+  });
+  await page.goto("/#settings");
+  for (const mode of ["标准", "积极"]) {
+    const settings = page.getByRole("dialog", {name:"设置", exact:true});
+    await expect(settings.getByText("已拒绝系统通知。")).toBeVisible();
+    await settings.getByRole("combobox", {name:"系统通知"}).click();
+    await page.getByRole("listbox", {name:"系统通知"}).getByRole("option", {name:mode, exact:true}).click();
+    expect(await page.evaluate(() => sessionStorage.prompted)).toBeUndefined();
+    await page.reload();
+  }
+});
