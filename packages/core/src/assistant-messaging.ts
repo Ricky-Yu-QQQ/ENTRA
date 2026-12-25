@@ -418,6 +418,12 @@ export class AssistantMessaging {
         new Date().toISOString(),
         { artifacts },
       );
+      // Link to the delivered message only. The private execution and its
+      // trace must stay out of the public timeline and event stream.
+      this.publishMessage(append, current, {
+        requestId, kind: "sent", peerAgentId: destination.id, peerName: destination.name,
+        peerConversationId: origin.id, peerMessageId: reply.id,
+      }, "", reply.createdAt);
       this.database.updateAssistantMessage(requestId, {
         replyMessageId: reply.id,
         replyAttempt: task.attemptCount,
@@ -492,7 +498,11 @@ export class AssistantMessaging {
 
     const recipient = { agentId: request.recipientAgentId, projectId: request.recipientProjectId,
       workspacePath: request.recipientWorkspacePath };
-    const [first, second] = interaction.kind === "received" ? [recipient, sender] : [sender, recipient];
+    // A reply's sent notice belongs to the original recipient. The chat lists
+    // the canonical reply on the requester's side only.
+    const sentReply = interaction.kind === "sent" && !!request.replyMessageId &&
+      interaction.peerMessageId === request.replyMessageId;
+    const [first, second] = interaction.kind === "received" || sentReply ? [recipient, sender] : [sender, recipient];
     if (origin.agentId !== first.agentId || interaction.peerAgentId !== second.agentId ||
         origin.workspacePath !== first.workspacePath || (origin.projectId ?? null) !== (first.projectId ?? null)) throw missing();
 
@@ -509,7 +519,8 @@ export class AssistantMessaging {
       }];
     });
     const matching = messages.filter(({ requestId }) => requestId === request.id);
-    const focus = matching.find(({ id }) => id === messageId) ??
+    const focus = sentReply ? matching.find(({ id }) => id === request.replyMessageId)
+      : matching.find(({ id }) => id === messageId) ??
       (interaction.kind === "reply" ? matching.findLast(({ kind, createdAt }) => kind === "reply" && createdAt === clicked.createdAt) : undefined) ??
       matching.find(({ kind }) => kind === "sent");
     if (!focus) throw missing();

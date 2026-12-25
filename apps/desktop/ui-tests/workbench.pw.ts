@@ -1983,6 +1983,37 @@ test("keeps cached model choices available during background refresh and retries
   }
 });
 
+test("shows one live sent notice for a private reply and opens it after reload", async ({ page, request }, info) => {
+  const create = async (name: string) => {
+    const response = await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } });
+    await expect(response).toBeOK();
+    const { agent } = await response.json();
+    const chat = await request.post("/api/conversations", { data: { agentId: agent.id, title: name } });
+    await expect(chat).toBeOK();
+    return (await chat.json()).conversation.id;
+  };
+  const sender = await create("签名提问助手");
+  const recipient = await create("签名回复助手");
+  await page.goto(`/#chat/${recipient}`);
+  await expect(composer(page).getByRole("textbox")).toBeVisible();
+  const sent = page.locator(".transcript").getByRole("button", { name: /已发消息给.*签名提问助手/u });
+  await expect(await request.post(`/api/conversations/${sender}/prompt`, {
+    data: { content: "请让「签名回复助手」检查安装包签名。" },
+  })).toBeOK();
+  await expect(sent).toBeVisible({ timeout: 15_000 });
+  await screenshot(page, info, "private-reply-sent");
+  await page.reload();
+  await expect(sent).toHaveCount(1);
+  await sent.click();
+  const history = page.getByRole("region", { name: "Bot 私聊记录" });
+  await expect(history.getByText("签名检查通过。", { exact: true })).toBeVisible();
+  await expect(history.locator(".assistant-chat-bubble")).toHaveCount(2);
+  await page.goto(`/#chat/${sender}`);
+  await expect(page.locator('.transcript [data-peer-kind="reply"]')).toHaveCount(1);
+  await page.goto(`/#chat/${recipient}`);
+  await expect(sent).toHaveCount(1);
+});
+
 test("opens the two-Bot chat from a private message and returns to its actions", async ({ page, context, request }, info) => {
   await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const setup = async (path: string, data: Record<string, string>) => {

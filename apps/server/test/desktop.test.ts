@@ -1552,9 +1552,21 @@ it.each([
       m.assistantInteraction.requestId===normal.requestId)?.artifacts.map((a:{id:string})=>a.id)).toEqual([artifactId]);
     expect(await tool(routingRun, "get_delivery", receipt)).toMatchObject({ reply: "delivered" });
     expect(await respond("Other answer")).toMatchObject({status:"rejected"});
+    const exchangeFor = async (id: string) => (await messages(id)).filter((m: Message) =>
+      m.assistantInteraction?.requestId === normal.requestId) as Message[];
+    const sentReply = (await exchangeFor(normalChat.id)).find(m => m.assistantInteraction?.kind === "sent");
+    expect(sentReply).toMatchObject({ assistantInteraction: { peerAgentId: sender.id, peerName: sender.name } });
+    const opened = AssistantChatSchema.parse(await api("GET", assistantChatPath(normalChat.id, sentReply!.id)));
+    expect(opened.messages.filter(m => m.requestId === normal.requestId)).toMatchObject([
+      { kind: "sent", content: toRecipient.message },
+      { id: opened.focusMessageId, kind: "reply", content: "Model answer", authorAgentId: recipient.id },
+    ]);
+    await api("GET", assistantChatPath(unrelated.id, sentReply!.id), undefined, 404);
     hold.get(questionKey)!.resolve();
     await waitForIdle(normalChat.id);
     expect((await messages(origin.id)).filter((m:Message)=>m.assistantInteraction?.kind==="reply" && m.assistantInteraction.requestId===normal.requestId)).toHaveLength(1);
+    expect((await exchangeFor(normalChat.id)).map(m => m.assistantInteraction?.kind)).toEqual(["received", "sent"]);
+    expect((await exchangeFor(origin.id)).map(m => m.assistantInteraction?.kind)).toEqual(["sent", "reply"]);
     expect(await task(normal.taskId)).toBeUndefined();
 
     if (recipientProvider === "antigravity-acp") {
