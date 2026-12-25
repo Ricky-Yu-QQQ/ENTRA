@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -83,5 +83,33 @@ it("selects safe media players and rejects renamed text in automatic previews", 
     writeFileSync(path,"private");
     const url="file://"+path;
     await expect(readMessageFile("![x]("+url+")",url,[root],true)).rejects.toMatchObject({statusCode:403});
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+it("limits local opens to the selected absolute file and leaves the allowed roots unchanged", async () => {
+  const root = mkdtempSync(join(tmpdir(),"entra-click-"));
+  try {
+    const roots = [join(root,"allowed")];
+    for (const ext of ["md","mp4","png"]) {
+      const file = join(root,"outside."+ext);
+      writeFileSync(file,Buffer.from("89504e470d0a1a0a","hex"));
+      for (const url of [file.replaceAll("\\","/"),(await import("node:url")).pathToFileURL(file).href]) {
+        const content = "[open](<"+url+">)";
+        expect(await readMessageFile(content,url,roots,false,true)).toMatchObject({name:"outside."+ext,privatePreview:true});
+        expect(await readMessageFile(content,url,[root],false,true)).toMatchObject({privatePreview:false});
+        await expect(readMessageFile(content,url,roots,true,true)).rejects.toMatchObject({statusCode:403});
+        await expect(readMessageFile(content,url,roots,false)).rejects.toMatchObject({statusCode:403});
+        await expect(readMessageFile("other",url,roots,false,true)).rejects.toMatchObject({statusCode:403});
+      }
+    }
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const file = join(root,"outside.md");
+      chmodSync(file,0);
+      await expect(readMessageFile("[x]("+file+")",file,roots,false,true)).rejects.toMatchObject({statusCode:403});
+    }
+    symlinkSync(join(root,"outside.png"),join(root,"alias"));
+    for (const url of ["./outside.md","../outside.md","//network/file",root+"/alias",root+"/%2e%2e/outside.md"]) {
+      await expect(readMessageFile("[open]("+url+")",url,roots,false,true)).rejects.toMatchObject({statusCode:403});
+    }
   } finally { rmSync(root,{recursive:true,force:true}); }
 });

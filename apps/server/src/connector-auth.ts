@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import type { ConnectorKind } from "@entra/contracts";
+import type { ActiveConnectorKind, ConnectorKind } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
 
@@ -15,8 +15,6 @@ export interface ConnectorOAuthOptions {
   githubClientSecret?: string;
   gmailClientId?: string;
   gmailClientSecret?: string;
-  outlookClientId?: string;
-  outlookTenant?: string;
   fetch?: typeof fetch;
 }
 
@@ -68,13 +66,12 @@ export function configuredConnectorOAuth(): ConnectorOAuthOptions {
     githubAppSlug: process.env.ENTRA_GITHUB_APP_SLUG, githubWebhookSecret: process.env.ENTRA_GITHUB_WEBHOOK_SECRET,
     githubClientId: process.env.ENTRA_GITHUB_CLIENT_ID, githubClientSecret: process.env.ENTRA_GITHUB_CLIENT_SECRET,
     gmailClientId: process.env.ENTRA_GMAIL_CLIENT_ID, gmailClientSecret: process.env.ENTRA_GMAIL_CLIENT_SECRET,
-    outlookClientId: process.env.ENTRA_OUTLOOK_CLIENT_ID, outlookTenant: process.env.ENTRA_OUTLOOK_TENANT,
   };
 }
 
-export function validateApplication(kind: ConnectorKind, application: OAuthApplication) {
+export function validateApplication(kind: ActiveConnectorKind, application: OAuthApplication) {
   if (kind === "gmail" && !application.secret) throw new ServiceError(400, "Gmail requires a desktop OAuth client secret.");
-  if ((kind !== "outlook" && application.tenant) || (kind === "outlook" && application.secret)) {
+  if (application.tenant || (kind !== "github" && kind !== "gmail")) {
     throw new ServiceError(400, "The OAuth client has fields for a different service.");
   }
   if (kind !== "github" && (application.githubSlug || application.githubRelayUrl)) {
@@ -94,17 +91,16 @@ export class ConnectorOAuth {
   readonly fetch: typeof fetch;
 
   constructor(private readonly options: ConnectorOAuthOptions) {
-    if (options.outlookTenant) tenantName.parse(options.outlookTenant);
     this.fetch = options.fetch ?? globalThis.fetch;
   }
 
-  setApplications(applications: OAuthApplications): void { this.applications = applications; }
+  setApplications(applications: OAuthApplications): void { this.applications = { github: applications.github, gmail: applications.gmail }; }
 
   private app(kind: ConnectorKind) {
     return this.applications[kind] ?? (kind === "github"
       ? { clientId: this.options.githubClientId, secret: this.options.githubClientSecret }
       : kind === "gmail" ? { clientId: this.options.gmailClientId, secret: this.options.gmailClientSecret }
-      : { clientId: this.options.outlookClientId, tenant: this.options.outlookTenant });
+      : { clientId: undefined, secret: undefined });
   }
 
   sharedApplication(kind: ConnectorKind) {
@@ -129,30 +125,27 @@ export class ConnectorOAuth {
       installUrl: slug && /^[a-z\d-]+$/iu.test(slug) ? "https://github.com/apps/" + slug + "/installations/new" : undefined };
   }
 
-  private get outlook(): string {
-    return "https://login.microsoftonline.com/" + (this.app("outlook").tenant || "common") + "/oauth2/v2.0";
-  }
-
   available(kind: ConnectorKind): boolean {
+    if (kind === "outlook") return false;
     const { clientId, secret } = this.app(kind);
     return Boolean(clientId && (kind !== "gmail" || secret));
   }
 
   start(kind: ConnectorKind, write: boolean, signal: AbortSignal): Promise<OAuthFlow> {
     if (!this.available(kind)) throw new ServiceError(409, "Configure this connector's OAuth client on the ENTRA host.");
-    return kind === "gmail" ? this.startGoogle(write, signal) : this.startDevice(kind, write, signal);
+    return kind === "gmail" ? this.startGoogle(write, signal) : this.startDevice(signal);
   }
 
   canWrite(kind: ConnectorKind, requested: boolean, scope?: string): boolean {
     if (!requested) return false;
     if (kind === "github") return true;
-    const send = kind === "gmail" ? gmailSend : "mail.send";
-    return scope?.toLowerCase().split(/\s+/u).includes(send) === true;
+    if (kind !== "gmail") return false;
+    return scope?.toLowerCase().split(/\s+/u).includes(gmailSend) === true;
   }
 
   async refresh(kind: ConnectorKind, token: ConnectorToken, signal: AbortSignal): Promise<TokenResponse> {
-    if (!token.refresh || !this.available(kind)) throw new ConnectorOAuthError("invalid_grant");
-    const endpoints = { github: githubToken, gmail: googleToken, outlook: this.outlook + "/token" };
+    if (kind === "outlook" || !token.refresh || !this.available(kind)) throw new ConnectorOAuthError("invalid_grant");
+    const endpoints = { github: githubToken, gmail: googleToken };
     const { clientId, secret } = this.app(kind);
     if (kind === "github" && this.github.relay) endpoints.github = this.github.relay + "/github/refresh";
     else if (kind === "github" && !secret) throw new ConnectorOAuthError("invalid_client");
@@ -170,15 +163,12 @@ export class ConnectorOAuth {
     }).then((response) => response.body?.cancel(), () => undefined);
   }
 
-  private async startDevice(kind: "github" | "outlook", write: boolean, signal: AbortSignal): Promise<OAuthFlow> {
-    const github = kind === "github";
-    const client_id = this.app(kind).clientId!;
-    const endpoint = github ? "https://github.com/login/device/code" : this.outlook + "/devicecode";
-    const tokenEndpoint = github ? githubToken : this.outlook + "/token";
-    const scope = "offline_access User.Read Mail.Read" + (write ? " Mail.Send" : "");
-    const device = deviceResponse.parse(await this.form(endpoint, { client_id, ...(!github && { scope }) }, signal));
+  private async startDevice(signal: AbortSignal): Promise<OAuthFlow> {
+    const client_id = this.app("github").clientId!;
+    const tokenEndpoint = githubToken;
+    const device = deviceResponse.parse(await this.form("https://github.com/login/device/code", { client_id }, signal));
     const url = new URL(device.verification_uri);
-    const sites = github ? ["github.com"] : ["microsoft.com", "www.microsoft.com", "login.microsoftonline.com"];
+    const sites = ["github.com"];
     if (url.protocol !== "https:" || url.username || url.password || !sites.includes(url.hostname)) {
       throw new ConnectorOAuthError("invalid_verification_url");
     }

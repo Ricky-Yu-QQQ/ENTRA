@@ -53,6 +53,7 @@ async function mockNativeBridge(page: Page) {
             case "plugin:window|minimize":
             case "plugin:window|close": document.body.dataset.windowCommand = command; return;
             case "read_clipboard_image": return testWindow.readNativeClipboard();
+            case "notification_denied": return sessionStorage.grant === "deny";
             case "connection_info": return [Number(location.port), true];
             case "connect": {
               await testWindow.tryNativeConnect({ port: args.port, token: args.token });
@@ -362,4 +363,124 @@ test("uses Linux titlebar controls and requests a guarded close", async ({ page 
   await bar.getByRole("button", { name: "关闭窗口" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-window-command", "plugin:window|close");
   await page.screenshot({ path: info.outputPath("linux-window.png"), animations: "disabled" });
+});
+
+for (const group of [false, true]) {
+  test(`Linux WebKit restores deleted plain text in ${group ? "channel" : "private"} drafts`, async ({ page, request }) => {
+    await page.exposeFunction("tryNativeConnect", () => undefined);
+    await mockNativeBridge(page);
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+    const post = async (path: string, data: object) => (await request.post("/api/" + path, { data })).json();
+    const { agent, conversation } = await post("agents", { name: group ? "撤销群" : "撤销私聊", greetingLanguage: "zh-CN", providerId: "codex-app-server" });
+    const route = group ? "channels/" + (await post("channels", { title: "草稿", memberIds: [agent.id] })).channel.id
+      : "chat/" + conversation.id;
+    await page.goto("/#" + route);
+    const field = page.locator(group ? ".channel-compose textarea" : ".composer textarea");
+    await field.click();
+    const sends: string[] = [];
+    page.on("request", r => {
+      if (r.method() === "POST" && /\/(messages|prompt)$/u.test(r.url())) sends.push(r.url());
+    });
+    for (const text of ["abcd", "中文测试"]) {
+      for (const [keys, after] of [
+        [["Backspace"], text.slice(0, 3)],
+        [[process.platform === "darwin" ? "Meta+ArrowLeft" : "Home", "Delete"], text.slice(1)],
+        [["Shift+ArrowLeft", "Shift+ArrowLeft", "Backspace"], text.slice(0, 2)],
+        [["Backspace", "Backspace", "Backspace"], text.slice(0, 1)],
+        [["ControlOrMeta+a", "Delete"], ""],
+      ] as const) {
+        await field.fill("");
+        if (text === "abcd") await field.pressSequentially(text);
+        else await page.keyboard.insertText(text);
+        for (const key of keys) await page.keyboard.press(key);
+        expect(await field.inputValue()).toBe(after);
+        for (let i = 0; i < (after.length === 1 ? 3 : 1) && await field.inputValue() !== text; i++) {
+          await page.keyboard.press("Control+z");
+        }
+        expect(await field.inputValue()).toBe(text);
+        await expect(field).toBeFocused();
+      }
+    }
+    await page.reload();
+    await expect(field).toHaveValue("中文测试");
+    expect(sends).toEqual([]);
+  });
+}
+
+test("Linux honors saved denial when WebKit reports default after restart @fresh-daemon", async ({page}) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  await page.addInitScript(() => {
+    sessionStorage.grant = "deny";
+    Object.defineProperty(navigator, "platform", { value:"Linux x86_64" });
+    Object.defineProperty(window, "Notification", { value: class {
+      static permission = "default";
+      static async requestPermission() { sessionStorage.prompted = "yes"; return "denied"; }
+    }});
+  });
+  await page.goto("/#settings");
+  for (const mode of ["标准", "积极"]) {
+    const settings = page.getByRole("dialog", {name:"设置", exact:true});
+    await expect(settings.getByText("已拒绝系统通知。")).toBeVisible();
+    await settings.getByRole("combobox", {name:"系统通知"}).click();
+    await page.getByRole("listbox", {name:"系统通知"}).getByRole("option", {name:mode, exact:true}).click();
+    expect(await page.evaluate(() => sessionStorage.prompted)).toBeUndefined();
+    await page.reload();
+  }
+});
+
+test("Linux keeps the second channel action registered across a delayed NotificationClosed @fresh-daemon", async ({page, request}) => {
+  await page.exposeFunction("tryNativeConnect", () => undefined);
+  await mockNativeBridge(page);
+  const post = async (path:string, data:object) => (await request.post("/api/" + path, {data})).json();
+  const {agent, conversation} = await post("agents", {name:"通知测试", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"通知测试群", memberIds:[agent.id]});
+  let progress = false;
+  await page.route("**/api/channels?previews=1", async route => {
+    const response = await route.fetch();
+    const result = {messageId:"result", seq:1, version:1};
+    const active = progress ? {messageId:"progress", seq:2, version:1} : result;
+    await route.fulfill({response, json:{...await response.json(), notifications:{
+      [channel.id]:{...active, count:active.seq, candidates:{standard:result, active}},
+    }}});
+  });
+  const shown:string[] = [];
+  await page.route("**/notifications/delivery", route => {
+    const {messageId, result} = route.request().postDataJSON();
+    if (result === "shown") shown.push(messageId);
+    return route.fulfill({json:{decision:result ?? "deliver"}});
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", {value:"Linux x86_64"});
+    localStorage.setItem("entra.notificationMode", "active");
+    // WebKitGTK 2.52.6 NotificationService transfers a matching tag's bus
+    // ID to the new registration. Cancel does not remove it until Closed.
+    const registrations = new Map<number, Banner>();
+    const closing:number[] = [];
+    let next = 0;
+    class Banner {
+      static permission = "granted";
+      onclick?: () => void;
+      id:number;
+      constructor(_:string, readonly options:NotificationOptions) {
+        const previous = options.tag && [...registrations.values()].find(b => b.options.tag === options.tag);
+        this.id = previous ? previous.id : ++next;
+        registrations.set(this.id, this);
+      }
+      close() { closing.push(this.id); }
+    }
+    Object.defineProperty(window, "Notification", {value:Banner});
+    window.addEventListener("bus-action", () => {
+      for (const id of closing) registrations.delete(id);
+      registrations.get(next)?.onclick?.();
+    });
+  });
+  await page.goto("/#chat/" + conversation.id);
+  await expect.poll(() => shown).toEqual(["result"]);
+  progress = true;
+  await page.evaluate(() => (window as unknown as NativeTestWindow).nativeRenderer.resumeStream());
+  await expect.poll(() => shown).toEqual(["result","progress"]);
+  await expect(page.locator(".channel-unread-count")).toHaveText("2");
+  await page.evaluate(() => window.dispatchEvent(new Event("bus-action")));
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
 });

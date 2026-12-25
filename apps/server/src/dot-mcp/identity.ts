@@ -221,7 +221,6 @@ export function deriveConnectorCapabilities(toolNames: readonly string[]): Conne
   for (const name of toolNames) {
     if (name.startsWith("github_")) capabilities.add("github");
     else if (name.startsWith("gmail_")) capabilities.add("gmail");
-    else if (name.startsWith("outlook_")) capabilities.add("outlook");
   }
   return [...capabilities];
 }

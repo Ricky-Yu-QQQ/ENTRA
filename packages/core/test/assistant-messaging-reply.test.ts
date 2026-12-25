@@ -272,6 +272,12 @@ describe("AssistantMessaging.replyMessage", () => {
     expect(conflict.nextStep).toMatch(/without replyTo/u);
     const replies = db.listMessages(senderConv.id).filter(m => m.assistantInteraction?.kind === "reply");
     expect(replies).toHaveLength(1);
+    const notices = db.listMessages(recipientConv.id).filter(m => m.assistantInteraction?.kind === "sent");
+    expect(notices).toMatchObject([{
+      assistantInteraction: { requestId, peerAgentId: sender.id, peerMessageId: replies[0].id },
+    }]);
+    expect(notices[0].assistantInteraction?.traceRunId).toBeUndefined();
+    expect(notices[0].content).not.toContain("verified");
     expect(replies[0].content).toContain("verified");
     expect(replies[0].content).not.toContain("new content");
   });
@@ -306,6 +312,7 @@ describe("AssistantMessaging.replyMessage", () => {
     });
     expect(conflict.deliveryId).toBeUndefined();
     expect(db.listMessages(senderConv.id)).toHaveLength(0);
+    expect(db.listMessages(recipientConv.id).some(m => m.assistantInteraction?.kind === "sent")).toBe(false);
 
     db.upsertAgent({ ...sender, status: "idle" });
     const retried = messaging.replyMessage(resumed.run, requestId, "first answer", [], { target: sender.id });

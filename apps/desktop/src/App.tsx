@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, resolveBotIdentity, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
@@ -10,6 +10,7 @@ import {
   Cpu,
   Messages,
   PanelLeft,
+  Pin,
   Plus,
   Search,
   Settings as SettingsIcon,
@@ -19,7 +20,7 @@ import {
 import { CreateAgentPane } from "./agent-create";
 import { AvatarConnectivity } from "./avatar";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
-import { ApiError, api, connect, connectionInfo, linuxNative, native } from "./api";
+import { ApiError, api, connect, connectionInfo, linuxNative, native, notificationDenied } from "./api";
 import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
 import { ChannelAvatar, ChannelEditor } from "./channel-editor";
@@ -29,21 +30,21 @@ import { ConversationTabs } from "./conversation-tabs";
 import { createDesktopUpdates, DesktopUpdateNotice, type DesktopUpdates } from "./desktop-updates";
 import { PageView, pages, pageLabel, settingsPages, workspacePages, type Page } from "./pages";
 import { launchWorkspace } from "./launch/workspace";
-import { chatFontSize, language, read, queueOnEnter, reduceMotion, replyBackground, save, t, theme } from "./preferences";
+import { chatFontSize, language, read, queueOnEnter, reduceMotion, replyBackground, save, setSavedNotificationDenial, t, theme } from "./preferences";
 import { RunnerLoginDialog, RunnerPicker } from "./runners";
 import { RuntimeIcon, runnerName } from "./runtime-display";
 import { reasoningLabel } from "./runtime-model-picker";
 import { SearchPalette, type SearchSection } from "./search-palette";
 import { Avatar, EditDialog, IconButton, Modal, UpdateNotice, textField, type ActionForm } from "./ui";
 import { clearUsageSnapshots } from "./usage-store";
-import { createWorkspace, type AgentCreation } from "./workspace";
+import { createAlerts, createWorkspace, type Notice, type AgentCreation } from "./workspace";
 import { WorkspacePopover } from "./workspace-popover";
 import { JoinWorkspace, hostConnectionLabel, hostStatusLabel } from "./workspace-hosts";
 import { isAgentSection, type AgentSection } from "./workbench";
 import { cloudReasonLabel } from "./cloud-identity";
 import { WorkspaceBrandIcon, WorkspaceWordmark } from "./workspace-brand";
 
-type ChannelIndex = { channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
+type ChannelIndex = { notifications?: Record<string, Notice & { count: number }>; channels: Channel[]; unavailableHosts?: string[]; previews?: Record<string, string> };
 const conversationPath = (id: string) => `#chat/${encodeURIComponent(id)}`;
 const newChatPath = (agentId: string) => `#chat/new/${encodeURIComponent(agentId)}`;
 
@@ -61,7 +62,8 @@ function cleanPreviewText(raw: string) {
 
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
 function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
-  const w = createWorkspace(p.scope, p.desktopUpdates.restartingDaemon);
+  const w = createWorkspace(p.scope, p.desktopUpdates.restartingDaemon, openChat,
+    () => !panelOpen() && chatActive());
   const parse = (): Route => {
     const [name, raw, section, record] = location.hash.slice(1).split("/");
     const page = Object.hasOwn(pages, name) && (name !== "desktop-updates" || native) ? (name as Page) : "chat";
@@ -99,12 +101,18 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   const view = () => panelOpen() ? underlay() : current();
   const page = () => view().page;
+  createEffect(() => {
+    // Only new errors restart the timer, even when the message text repeats.
+    if (!w.error() || !untrack(() => w.loaded() && ["chat", "channels"].includes(current().page))) return;
+    const timer = setTimeout(() => w.setError(""), 5000);
+    onCleanup(() => clearTimeout(timer));
+  });
   function resizeWorkspace() {
     setMobile(narrow.matches);
     if (!narrow.matches) setMobileNavigation(false);
   }
-  const [foreground, setForeground] = createSignal(!document.hidden);
-  const updateForeground = () => setForeground(!document.hidden);
+  const [foreground, setForeground] = createSignal(!document.hidden && document.hasFocus());
+  const updateForeground = () => setForeground(!document.hidden && document.hasFocus());
   const [context, setContext] = createSignal(read("context") === "open");
   const [search, setSearch] = createSignal(false);
   const [chatInitialized, setChatInitialized] = createSignal(false);
@@ -140,6 +148,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const channels = () => channelIndex.latest?.channels ?? [];
   const sidebarChannels = createMemo(() => new Map(channels().map(item => [item.id, item])));
   const channelId = () => page() === "channels" ? view().id ?? channels().find((channel) => !channel.archivedAt)?.id ?? channels()[0]?.id : undefined;
+  const syncChannelAlerts = createAlerts("channels",
+    () => panelOpen() || creatingChannel() ? undefined : channelId(), id => route("channels", id));
+  createEffect(() => syncChannelAlerts(channelIndex.latest?.notifications ?? {}));
   const mobileList = () => mobile() && page() === "chat" && !creatingAgent() && !creatingChannel() && !view().id && !view().draftAgentId;
   const sidebarVisible = () => !mobile() || mobileList();
   // Keep each button in place while a workspace refresh replaces the Bot records.
@@ -168,7 +179,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     dismissUpdates((dismissed) => ({ ...dismissed, [update.id]: update.latestVersion }));
     save(updateDismissalKey(update.id), update.latestVersion);
   }
-  const agentRunning = (id?: string) => !!id && w.chatsFor(id).some(w.isRunning);
+  const agentRunning = (id?: string) => !!id && w.chatsFor(id, true).some(w.isRunning);
   const currentAgentRunning = createMemo(() => agentRunning(w.agent()?.id));
   const defaultRuntimeBusy = createMemo(() => w.runtimeSaving(w.agent()?.id) || w.chats().some((chat) =>
     chat.agentId === w.agent()?.id && !chat.runtimeOverride && w.isRunning(chat)));
@@ -215,13 +226,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   }
   function countChats(agentId: string) {
     const counts = { active: 0, running: 0, waiting: 0, unread: 0 };
-    for (const chat of w.chatsFor(agentId)) {
+    // Hidden tasks still need attention in the main chat, including after reload.
+    for (const chat of w.chatsFor(agentId, true)) {
       if (w.threadFor(chat.id)?.archivedAt) continue;
-      counts.active++;
+      const listed = !w.temporaryWorkspace(chat.id);
+      if (listed) counts.active++;
       const activity = chatActivity(chat);
       if (activity === "waiting" || activity === "running") counts[activity]++;
       // A chat can receive an unread reply while another turn is still running.
-      if (w.unread(chat.id)) counts.unread++;
+      if (listed && w.unread(chat.id)) counts.unread++;
     }
     return counts;
   }
@@ -487,6 +500,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   onMount(async () => {
     narrow.addEventListener("change", resizeWorkspace);
     document.addEventListener("visibilitychange", updateForeground);
+    window.addEventListener("focus", updateForeground);
+    window.addEventListener("blur", updateForeground);
     window.addEventListener("hashchange", applyRoute);
     window.addEventListener("keydown", keys);
     try {
@@ -500,6 +515,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     narrow.removeEventListener("change", resizeWorkspace);
     if (focusComposer !== undefined) cancelAnimationFrame(focusComposer);
     document.removeEventListener("visibilitychange", updateForeground);
+    window.removeEventListener("focus", updateForeground);
+    window.removeEventListener("blur", updateForeground);
     window.removeEventListener("hashchange", applyRoute);
     window.removeEventListener("keydown", keys);
   });
@@ -584,6 +601,10 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <Show when={w.workspaceTitle()}>{(title) =>
           <span class="chat-workspace-title" data-hint={[title(), workspaceOriginLabel(w.id())].filter(Boolean).join(" · ")}>{title()}</span>
         }</Show>
+        <Show when={w.temporaryWorkspace(w.id())}>
+          <IconButton icon={Pin} label={t("保留工作区", "Keep workspace open")}
+            onClick={() => void w.keepWorkspace(w.id()).catch(w.report)} />
+        </Show>
         <Show when={sideChat() && !w.threadFor(w.id())?.archivedAt && archiveAction(w.id())}>{(action) =>
           <IconButton icon={Archive} label={t("归档工作区", "Archive workspace")}
             disabled={action().disabled} onClick={() => action().run()} />
@@ -718,6 +739,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                     <span class="sidebar-agent-preview">{channel().archivedAt ? t("已归档", "Archived")
                       : cleanPreviewText(channelIndex.latest?.previews?.[id] ?? "") || t("暂无消息", "No messages yet")}</span>
                   </span>
+                  <Show when={channelIndex.latest?.notifications?.[id]?.count}>{count =>
+                    <span class="channel-unread-count" aria-label={t(`${count()} 条未读`, `${count()} unread`)}>{count()}</span>}
+                  </Show>
                   <Show when={w.messageMarks.unread(id)}><i class="unread-dot" aria-label={t("未读", "Unread")} /></Show>
                 </button>
               ); }}</For>
@@ -879,7 +903,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
             </Show>
           </section>
         </Show>
-        <ChannelsPage w={w} index={channelIndex.latest?.channels} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
+        <ChannelsPage w={w} reading={foreground() && !panelOpen()}
+          notice={channelIndex.latest?.notifications?.[channelId() ?? ""]} index={channelIndex.latest?.channels} recordId={channelId()} active={page() === "channels" && !creatingChannel()}
           create={newChannel} changed={updateChannel} />
         <Show when={creatingChannel()}>
           <ChannelEditor agents={w.agents()} close={() => setCreatingChannel(false)} saved={(channel) => {
@@ -1108,6 +1133,7 @@ export default function App() {
     window.addEventListener("entra-unauthorized", unauthorized);
     try {
       const [servicePort] = await connectionInfo();
+      setSavedNotificationDenial(await notificationDenied());
       setPort(servicePort);
       await enter();
     } catch (e) {

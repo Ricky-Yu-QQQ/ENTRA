@@ -29,9 +29,9 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, notifyBackground, requestId, type Cursor } from "./api";
+import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, linuxNative, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
-import { notificationMode, quietNight, read, save, t } from "./preferences";
+import { notificationMode, quietNight, read, save, savedNotificationDenial, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
 import { createRunnerUpdates } from "./runner-updates";
 import { addressWorkspaceData, setLocalWorkspaceHost, workspaceAddress, type WorkspaceDirectory } from "./workspace-address";
@@ -67,8 +67,10 @@ const positiveSeq = (value: unknown) => Number.isSafeInteger(value) && (value as
 const latestVisibleSeq = (messages: readonly Message[]) =>
   messages.reduce((max, item) => Math.max(max, positiveSeq(item.seq)), 0);
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
+type AlertTarget = {messageId: string; seq: number; version: number};
+export type Notice = AlertTarget & { read?: boolean; candidates?: {standard?: AlertTarget; active?: AlertTarget} };
 type ChatIndex = {
-  notifications?:Record<string,{messageId:string;seq:number;read:boolean;version:number}>;
+  notifications?: Record<string, Notice>;
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
   previews?: Record<string, ChatPreview>; maxSeq?: number; journalGeneration?: string;
 };
@@ -99,7 +101,91 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
   }
 }
 
-export function createWorkspace(scope: string, restartingDaemon: () => boolean) {
+export function createAlerts(source: "channels" | "conversations", active: () => string | undefined, select: (id: string) => void) {
+  // A click may already be queued when the OS replaces a banner. Keep the
+  // target stable only while the same thread stays continuously unread.
+  const alerts = new Map<string, { banner: Notification }>();
+  const tried = new Map<string,string>();
+  const client = read("notificationClient") ?? requestId();
+  save("notificationClient",client);
+  let notifications: Record<string, Notice> = {};
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    for (const target of alerts.values()) target.banner.close();
+  });
+  return (index: Record<string, Notice>) => {
+    const mode = notificationMode();
+    // Keep the index intact for badge counts and read receipts. Older hosts
+    // expose only the latest message, without per-mode targets.
+    notifications = {};
+    for (const [thread, notice] of Object.entries(index)) {
+      const item = notice.candidates
+        ? mode === "active" ? notice.candidates.active : notice.candidates.standard
+        : notice;
+      if (item && !notice.read) notifications[thread] = item;
+    }
+    for (const [thread,target] of alerts) {
+      if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
+        alerts.delete(thread);
+        target.banner.close();
+      }
+    }
+    for (const [thread,item] of Object.entries(notifications)) {
+      if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
+      tried.set(thread,item.messageId);
+      const path=source+"/"+encodeURIComponent(thread)+"/notifications/delivery";
+      const foreground=()=>!document.hidden && document.hasFocus() && active()===thread;
+      const input={messageId:item.messageId,version:item.version,client,mode,foreground:foreground(),
+        zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...(quietNight()?{start:1320,end:480}:{})};
+      void api<{decision:string}>(path,"POST",input).then(async ({decision})=>{
+        if (decision!=="deliver") return;
+        const current=()=>!closed && notifications[thread]?.messageId===item.messageId && !notifications[thread].read;
+        let result="suppressed";
+        if (current() && !foreground() && notificationMode()===mode && quietNight()===(input.start!==undefined)) {
+          if (typeof Notification==="undefined") result="unsupported";
+          else if (savedNotificationDenial() || Notification.permission!=="granted") result="denied";
+          else try {
+            const previous = alerts.get(thread);
+            previous?.banner.close();
+            // WebKitGTK can transfer a closing banner's D-Bus ID by tag.
+            // Its delayed NotificationClosed then unregisters the new action.
+            // We already close the previous banner explicitly above.
+            const alert = new Notification("ENTRA", {
+              body:t("有新的助手消息","New assistant message"),
+              ...(linuxNative ? {} : {tag:source+"/"+thread}),
+            });
+            const target = previous ?? { banner: alert };
+            target.banner = alert;
+            alerts.set(thread, target);
+            alert.onclick = () => {
+              const valid = !closed && alerts.get(thread) === target && !!notifications[thread] && !notifications[thread].read;
+              const trace = linuxNative && read("notificationTrace") === "1";
+              if (trace) console.debug("Notification click", {valid, replaced: target.banner !== alert, focused: document.hasFocus()});
+              if (valid) {
+                alerts.delete(thread);
+                select(thread);
+                target.banner.close();
+                // GTK presents the window with the timestamp of the native click.
+                if (!linuxNative) {
+                  try { window.focus(); } catch { /* The window manager may refuse activation. */ }
+                }
+                if (trace) requestAnimationFrame(() => console.debug("Notification navigation", {
+                  selected: active() === thread, focused: document.hasFocus(),
+                }));
+              }
+            };
+            result="shown";
+          } catch {result="failed";}
+        }
+        await api(path,"POST",{...input,result});
+      }).catch(()=>{if(tried.get(thread)===item.messageId) tried.delete(thread);});
+    }
+  }
+}
+
+export function createWorkspace(scope: string, restartingDaemon: () => boolean,
+  openChat: (id: string) => void, viewingChat: () => boolean) {
   const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
   const [remoteIndexes, setRemoteIndexes] = createSignal(new Map<string, ChatIndex>());
   // Keep acknowledged creations visible while the peer's cached roster and chat index catch up.
@@ -138,6 +224,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     ? { ...row, runtimeOverride: pendingModels().get(row.id) } : row));
   const [threads, setThreads] = createSignal<Record<string, ConversationThread>>({});
   const threadFor = (id: string) => threads()[id];
+  const temporaryWorkspace = (id: string) => {
+    const thread = threadFor(id);
+    return thread?.kind === "side" && thread.workspaceOrigin === "bot" && thread.autoArchive !== false;
+  };
   const chatsByAgent = createMemo(() => {
     const groups = new Map<string, Conversation[]>();
     for (const chat of chats()) {
@@ -155,9 +245,10 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       ? agents().find(({ id }) => id === chat.agentId)?.name ?? chat.title
       : chat.title;
   }
-  function chatsFor(agentId: string) {
+  function chatsFor(agentId: string, includeTemporary = false) {
     return (chatsByAgent().get(agentId) ?? noChats).filter((chat) => {
       const thread = threadFor(chat.id);
+      if (!includeTemporary && temporaryWorkspace(chat.id)) return false;
       if (chat.id === id() || !thread) return true;
       return !thread.archivedAt && (thread.kind === "main" || thread.kind === "side");
     });
@@ -171,7 +262,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     const selected = read(lastChatKey(agentId));
     const available = (chatsByAgent().get(agentId) ?? noChats).filter(({ id }) => {
       const entry = threadFor(id);
-      return !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
+      return !temporaryWorkspace(id) && !entry?.archivedAt && entry?.kind !== "task" && entry?.kind !== "channel";
     });
     return selected === "" && !parseWorkspaceItemId(agentId) ? undefined : available.find(({ id }) => id === selected)
       ?? available.find(({ id }) => threadFor(id)?.kind === "main") ?? available[0];
@@ -227,7 +318,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   const [approvalDecisions, setApprovalDecisions] = createSignal<Record<string, Exclude<Approval["status"], "pending"> | undefined>>({});
   const storedApprovals = createMemo(() => new Map(historyState.approvals?.map((item) => [item.id, item])));
   const approvalFor = (id: string) => storedApprovals().get(id) ?? approvals()[id];
-  const [error, setError] = createSignal("");
+  const [error, setError] = createSignal("", { equals: false });
   const [online, setOnline] = createSignal(false);
   const dotActivity = createDotActivity(() => online()
     ? agents().find(a => a.providerId === "external-dot-mcp" && !parseWorkspaceItemId(a.id))?.id : undefined);
@@ -257,7 +348,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   });
   const archivedChats = createMemo(() => (chatsByAgent().get(agent()?.id ?? "") ?? noChats).filter((chat) => {
     const thread = threadFor(chat.id);
-    return thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
+    return !temporaryWorkspace(chat.id) && thread?.archivedAt && (thread.kind === "main" || thread.kind === "side");
   }));
   const run = createMemo(() => live()[id()]);
   // Keep the conversation picker independent of tool details and text deltas.
@@ -363,44 +454,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     });
   }
   let notifications: NonNullable<ChatIndex["notifications"]> = {};
-  const alerts = new Map<string, Notification>();
-  const tried = new Map<string,string>();
-  const client = read("notificationClient") ?? requestId();
-  save("notificationClient",client);
-  function syncAlerts() {
-    for (const [thread,alert] of alerts) {
-      if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
-        alert.close();
-        alerts.delete(thread);
-      }
-    }
-    for (const [thread,item] of Object.entries(notifications)) {
-      const mode=notificationMode();
-      if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
-      tried.set(thread,item.messageId);
-      const path="conversations/"+encodeURIComponent(thread)+"/notifications/delivery";
-      const foreground=()=>document.hasFocus() && id()===thread;
-      const input={messageId:item.messageId,version:item.version,client,mode,foreground:foreground(),
-        zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...(quietNight()?{start:1320,end:480}:{})};
-      void api<{decision:string}>(path,"POST",input).then(async ({decision})=>{
-        if (decision!=="deliver") return;
-        const current=()=>!disposed && notifications[thread]?.messageId===item.messageId && !notifications[thread].read;
-        let result="suppressed";
-        if (current() && !foreground() && notificationMode()!=="quiet") {
-          if (typeof Notification==="undefined") result="unsupported";
-          else if (Notification.permission!=="granted") result="denied";
-          else try {
-            alerts.get(thread)?.close();
-            const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:thread});
-            alerts.set(thread,alert);
-            alert.onclick=()=>{if(current()){window.focus();select(thread);}alert.close();};
-            result="shown";
-          } catch {result="failed";}
-        }
-        await api(path,"POST",{...input,result});
-      }).catch(()=>{if(tried.get(thread)===item.messageId) tried.delete(thread);});
-    }
-  }
+  const syncAlerts = createAlerts("conversations", () => viewingChat() ? id() : undefined, openChat);
   const reading = new Set<string>();
   function markRead(conversationId: string, seq: number) {
     const notification = notifications[conversationId];
@@ -1000,7 +1054,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
       save(replyMarksKey, JSON.stringify(replies));
     }
     notifications = Object.assign({}, ...indexes.map(index=>index.notifications ?? {}));
-    syncAlerts();
+    syncAlerts(notifications);
     for (const [id,item] of Object.entries(notifications)) if (item.read) markRead(id,item.seq);
     setReplySeqs(replies);
   }
@@ -1573,7 +1627,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
   });
   onCleanup(() => {
     disposed = true;
-    for(const alert of alerts.values()) alert.close();
+
     clearTimeout(executionRefresh);
     stopRepair();
     stopRemoteCatchup();
@@ -1611,6 +1665,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     retryHistory: () => history().catch(report),
     chatTitle,
     threadFor,
+    temporaryWorkspace,
+    keepWorkspace: (id: string) => updateWorkspaceArchive(id, { archived: false, autoArchive: false }),
     archivedChats,
     createSideThread,
     sideDraft,

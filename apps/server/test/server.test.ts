@@ -1795,7 +1795,9 @@ describe("Entra server", () => {
   });
 
   it("pairs without local credentials and revokes HTTP and WebSocket access immediately", async () => {
-    const app = await setupWithAgents();
+    const dataDir=await mkdtemp(join(import.meta.dirname,".entra-wake-device-"));
+    cleanups.push(()=>rm(dataDir,{recursive:true,force:true}));
+    const app = await setupWithAgents(false,{dataDir});
     await app.ready();
     const headers = { authorization: `Bearer ${app.authToken}` };
     const endpoint = "100.64.0.1:3192";
@@ -1835,6 +1837,31 @@ describe("Entra server", () => {
     expect(deviceToken).toEqual(expect.any(String));
 
     const deviceHeaders = { authorization: `Bearer ${deviceToken}`, host: "localhost" };
+    const wakePath="/api/automatic-wakes";
+    expect((await app.inject({url:wakePath,headers:deviceHeaders,method:"POST",payload:{limit:7}})).statusCode).toBe(200);
+    expect((await app.inject({url:wakePath,headers})).json().limit).toBe(7);
+
+    const {DispatchChain}=await import("@entra/core");
+    const reopened=new EntraDatabase(join(dataDir,"entra.sqlite"));
+    try {
+      const chain=new DispatchChain(reopened.sqlite);
+      for(let n=0;n<8;n++){
+        chain.link("wake"+n,"root","normal");
+        expect(chain.claim("wake"+n)).toBe(n<7);
+      }
+      const cards=(await app.inject({url:wakePath,headers:deviceHeaders})).json();
+      expect(cards.paused).toMatchObject([{chain:"root",used:7,cap:7,cycle:1,pending:1}]);
+      const controls=[headers,deviceHeaders].map(headers=>({headers,url:wakePath+"/control",method:"POST" as const,
+        payload:{chain:"root",cycle:1,action:"continue",requestId:randomUUID()}}));
+      const responses=await Promise.all(controls.map(input=>app.inject(input)));
+      expect(responses.map(r=>r.statusCode).sort()).toEqual([200,409]);
+      expect((await app.inject(controls[responses.findIndex(r=>r.statusCode===200)])).json()).toEqual({cycle:2});
+      expect(chain.cycle("wake7")).toBe(2);
+      chain.link("late","wake0","normal");
+      expect(chain.claim("late")).toBe(false);
+      expect((await app.inject({url:wakePath,headers:deviceHeaders})).json().late).toEqual([{cycle:1,event:"late",parent:"wake0"}]);
+      expect((await app.inject({url:wakePath,headers})).json().paused).toEqual([]);
+    } finally { reopened.close(); }
     for (const method of ["GET", "POST", "DELETE"] as const) {
       expect((await app.inject({ method, url: "/api/providers/codex-app-server/login", headers: deviceHeaders })).statusCode)
         .toBe(403);
@@ -1916,6 +1943,7 @@ describe("Entra server", () => {
     expect(sockets.map(({ events }) => events.length)).toEqual(counts);
     expect(revoked.json()).toEqual({ device: { ...device, revoked: true, lastSeenAt: expect.any(String) } });
     expect((await app.inject({ url: "/api/providers", headers: deviceHeaders })).statusCode).toBe(401);
+    expect((await app.inject({url:wakePath,headers:deviceHeaders})).statusCode).toBe(401);
     await expect(app.injectWS(wsUrl, { headers: wsHeaders })).rejects.toThrow("401");
     await expect(app.injectWS("/ws", { headers: deviceHeaders })).rejects.toThrow("401");
     expect((await app.inject({ url: "/api/devices", headers })).json()).toEqual({ devices: [revoked.json().device] });
@@ -2262,4 +2290,16 @@ describe("Entra server", () => {
     expect(reset.metadata[0].journalGeneration).not.toBe(generation);
   });
 
+});
+
+it("protects automatic wake settings and rejects stale controls", async () => {
+  const app = await setup();
+  const { http } = await startTransport(app);
+  const path = "/api/automatic-wakes";
+  expect((await app.inject({url:path})).statusCode).toBe(401);
+  expect(await http(path,200)).toEqual({limit:128,paused:[]});
+  for (const limit of [0,1.5,1025]) await http(path,400,{limit});
+  expect(await http(path,200,{limit:4})).toEqual({limit:4,paused:[]});
+  expect(await http(path,200)).toEqual({limit:4,paused:[]});
+  await http(path+"/control",409,{chain:"unknown",cycle:1,requestId:randomUUID(),action:"continue"});
 });

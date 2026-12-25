@@ -381,6 +381,7 @@ function createCrossHostDmHarness() {
     { queue: queueSpy } as never,
   );
 
+  let calls = 0;
   const callTool = async (
     run: TaskRun,
     name: string,
@@ -415,8 +416,12 @@ function createCrossHostDmHarness() {
     try {
       await mcp.connect(local);
       await client.connect(peer);
+      // Each fixture client starts at RPC 1. Model distinct calls in a single run.
+      for (let i=0; i<calls; i++) await client.ping();
+      calls++;
       const res = await client.callTool({ name, arguments: args });
       const text = (res.content as { type: string; text: string }[])[0].text;
+      if (res.isError && text.startsWith("{")) return {isError:true,...JSON.parse(text)};
       return res.isError ? { isError: true, text } : JSON.parse(text);
     } finally {
       await Promise.allSettled([client.close(), mcp.close()]);
@@ -519,8 +524,8 @@ it("handles resumed main-chat cross-host DM delivery, duplicate retries, content
       artifactIds: [fileA.id, fileB.id],
     });
     expect(duplicate).toMatchObject({
-      status: "duplicate",
-      delivered: true,
+      status: "rejected", isError:true, code:"ALREADY_REPLIED",
+      delivered: false,
       retryable: false,
       reason: "duplicate_reply",
       requestId,

@@ -1,7 +1,10 @@
 import { z } from "zod";
 import type { AgentCloudIdentity } from "./cloud-identity.js";
 
-export const ConnectorKindSchema = z.enum(["github", "gmail", "outlook"]);
+export const ActiveConnectorKindSchema = z.enum(["github", "gmail"]);
+export type ActiveConnectorKind = z.infer<typeof ActiveConnectorKindSchema>;
+// Persisted accounts and older peers can still carry retired kinds.
+export const ConnectorKindSchema = z.enum([...ActiveConnectorKindSchema.options, "outlook"]);
 export type ConnectorKind = z.infer<typeof ConnectorKindSchema>;
 export const ConnectorRuntimeSchema = z.enum(["codex-app-server", "grok-acp"]);
 export type ConnectorRuntime = z.infer<typeof ConnectorRuntimeSchema>;
@@ -13,7 +16,7 @@ export const ConnectorRepositorySchema = z.string().trim().max(200)
 export const ConnectorNicknameSchema = z.string().trim().min(1).max(40).regex(/^[^\p{Cc}]+$/u);
 export const ConnectorAccountSchema = z.object({
   id: z.string().uuid(), kind: ConnectorKindSchema, label: z.string().min(1).max(320),
-  nickname: ConnectorNicknameSchema.optional(),
+  nickname: ConnectorNicknameSchema.optional(), retired: z.boolean().optional(),
   canWrite: z.boolean(), needsSignIn: z.boolean(),
 });
 export type ConnectorAccount = z.infer<typeof ConnectorAccountSchema>;
@@ -114,7 +117,7 @@ export interface ConnectorSettings {
   grants: ConnectorGrant[];
   nativeDisabled: ConnectorRuntime[];
   nativeAsk?: ConnectorRuntime[];
-  signInAvailable: Record<ConnectorKind, boolean>;
+  signInAvailable: Record<ActiveConnectorKind, boolean> & { outlook?: boolean };
 }
 
 // Allowlist fields used by local rules before forwarding an installation event.

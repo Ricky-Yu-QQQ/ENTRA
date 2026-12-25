@@ -1,12 +1,13 @@
+import { peerSample, peerTaskLedger, savePeerUsage } from "./peer-task-ledger.js";
 import {workspacePayloadLimit} from "./workspace-wire.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, resolveBotIdentity, workspaceItemId,
+  WakeSnapshotSchema, fieldSchema, inputLimits, maxChatAttachmentBytes, ArtifactRefSchema, TaskStatusSchema, WorkspaceApprovalSchema, WorkspaceDelegationSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, resolveBotIdentity, workspaceItemId,
   type AssistantChat, type AssistantChatMessage, type AssistantInteraction, type Conversation, type Task, type TaskRun, type WorkspaceDelegation,
 } from "@entra/contracts";
 import {
-  DispatchChain, executionLedger, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, replyRejected, interactionMessageId, ServiceError,
+  DispatchChain, inputScope, UserInputs, botDeliveryTimeoutMs, delivery, replyRejected, interactionMessageId, ServiceError,
   type DeliveryStatus, type ExistingReplyStatus, type ReplyReceipt, type AssistantInboxItem, type AssistantMessaging, type ConversationService, type EventJournal,
   type RunArtifacts, type SendAssistantMessage, type TaskEngine,
 } from "@entra/core";
@@ -32,6 +33,8 @@ const noteBody = z.object({id,recipient:WorkspaceItemIdSchema,sender:WorkspaceIt
 const dispatchInfo=z.object({
   dispatchId:id,parentEventId:z.string().min(1).max(193),causalChainId:z.string().min(1).max(193),
   urgency:z.enum(["normal","immediate"]),
+  originHostId:z.string().max(193).optional(),cycle:z.number().int().positive().optional(),
+  wakes:WakeSnapshotSchema.optional(),
 }).strict();
 const dispatchBody = z.object({
   dispatch:dispatchInfo.optional(),
@@ -43,15 +46,6 @@ const dispatchBody = z.object({
 const followUpBody = z.object({ bound:z.number().int().positive(), deliveryDeadline:z.number().int().positive().optional(),id, actionId: id, message: fieldSchema("update") }).strict();
 const taskRead = z.object({ id }).strict();
 const retryBody = taskRead.extend({ attemptCount: z.number().int().nonnegative() }).strict();
-const tokens = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const peerSample = z.object({
-  id:WorkspaceItemIdSchema, providerId:z.string().max(160), agentId:WorkspaceItemIdSchema, attempt:tokens,
-  status:z.string().max(48), startedAt:z.string().max(48),
-  traceMetrics:z.object({
-    inputTokens:tokens,cachedInputTokens:tokens,outputTokens:tokens,
-    cacheHitUnavailable:z.boolean().optional(),usagePartial:z.boolean().optional(),
-  }).nullable(),
-});
 const maxAnswerBytes = 4 * 1024 * 1024;
 function answerPreview(content:string, oversized:boolean) {
   const suffix=oversized ? "\n[Answer truncated above 4 MiB. Open the original on the source host.]" : "";
@@ -163,6 +157,7 @@ export class WorkspaceDelegations {
     this.receipts.stop();
     await this.presence.stop();
     await this.polling;
+    await this.syncing;
     await Promise.allSettled(this.delivering.values());
   }
 
@@ -1049,6 +1044,8 @@ export class WorkspaceDelegations {
     // Only send the extended envelope to a peer that advertised support. Its
     // previous strict schema rejects unknown keys before accepting delivery.
     const caps = host.online ? await this.hosts.call(host.id,"bot_presence",{id:recipient.id,limits:true}).catch(()=>null) : null;
+    const versioned=z.object({wakePolicy:z.literal(1)}).safeParse(caps).success;
+    const wakeSync=z.object({wakeSync:z.literal(true)}).safeParse(caps).success;
     const extended=z.object({dispatchVersion:z.literal(1)}).safeParse(caps).success;
     if (immediate && !extended) throw new ServiceError(409,"Immediate delivery requires an online, compatible host");
     if (!authorize()) throw new ServiceError(409,"The source run ended");
@@ -1072,8 +1069,13 @@ export class WorkspaceDelegations {
       const assets = this.selectArtifacts(origin.id, artifactIds, historyAfterSeq);
       const now = new Date().toISOString();
       const source=originRunId && this.database.getTaskRun(originRunId);
+      const parent=source ? this.chain.runParent(source) : requestId;
+      this.chain.rememberRequest(origin.id,requestId,parent);
+      const chain=this.chain.lineage(parent);
+      const root=this.hosts.id+":"+createHash("sha256").update(chain).digest("hex");
       const record: Outgoing = {
-        dispatch:extended && source ? {dispatchId:requestId,parentEventId:source.id,causalChainId:this.chain.lineage(source.taskId),
+        dispatch:extended && source ? {dispatchId:requestId,parentEventId:source.id,causalChainId:wakeSync?root:chain,
+          ...(wakeSync && {originHostId:this.hosts.id,cycle:this.chain.cycle(parent),wakes:this.chain.snapshot(chain,this.hosts.id,versioned,false)}),
           urgency:immediate?"immediate":"normal"}:undefined,
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
@@ -1394,10 +1396,27 @@ export class WorkspaceDelegations {
         const {content}=this.artifacts.read(file);
         return {bytes:content.toString("base64"),hash:createHash("sha256").update(content).digest("hex")};
       }
+      case "wake_sync": {
+        this.requirePeer(originHostId);
+        const input=parse(taskRead.extend({wakes:WakeSnapshotSchema}),call.data);
+        const task=this.incomingTask(originHostId,input.id);
+        const inspected=this.inspectIncoming({taskId:task.id,agentId:task.agentId});
+        const dispatch=inspected?.incoming.dispatch;
+        const chain=this.chain.lineage(task.id);
+        if(inspected?.authError || dispatch?.originHostId!==originHostId || dispatch.causalChainId!==chain)
+          throw new ServiceError(403,"Unknown wake origin");
+        if(task.status==="CANCELLED"){
+          // Stopping the chain can cancel the very task used for reconciliation.
+          const saved=this.chain.snapshot(chain,this.hosts.id,!!input.wakes.policy,input.wakes.controls ? chain : false);
+          if(saved.state==="stopped")return saved;
+          throw new ServiceError(409,"Cancelled delegation");
+        }
+        return this.tasks.syncWakeOrigin(chain,this.hosts.id,originHostId,input.wakes);
+      }
       case "bot_presence": {
         const query=parse(z.object({id:WorkspaceItemIdSchema,limits:z.literal(true).optional()}).strict(),call.data);
         const status=this.presence.local(query.id);
-        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,messageUnits:inputLimits.agentMessage[1]} : status;
+        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,wakeSync:true,wakePolicy:1,wakeJournal:1,messageUnits:inputLimits.agentMessage[1]} : status;
       }
       case "status": {
         const check = taskRead.extend({checkWrite:z.literal(true),depth:z.number().int().min(1).max(8)}).safeParse(call.data);
@@ -1465,7 +1484,21 @@ export class WorkspaceDelegations {
       const title = input.message.replace(/\s+/gu, " ").slice(0, 120);
       const task = this.tasks.createTask({ agentId: agent.id, title, description: input.message,
         conversationId: main.id, autoStart: !input.cancel && !reviewed.skip }, { deferStart: true, origin: "peer" });
-      if(input.dispatch) this.chain.acceptRemote(task.id,input.dispatch);
+      if(input.dispatch){
+        const dispatch=input.dispatch;
+        if(dispatch.wakes){
+          if(dispatch.originHostId!==originHostId || !dispatch.causalChainId.startsWith(originHostId+":") || dispatch.cycle!==dispatch.wakes.cycle)
+            throw new ServiceError(409,"Invalid wake origin or cycle");
+          this.chain.merge(dispatch.causalChainId,this.hosts.id,dispatch.wakes,originHostId,"dispatch");
+        }
+        if(!dispatch.wakes && (dispatch.cycle || dispatch.originHostId))
+          throw new ServiceError(409,"Incomplete wake identity");
+        this.chain.acceptRemote(task.id,dispatch.wakes?dispatch:{...dispatch,causalChainId:"legacy:"+originHostId+":"+dispatch.causalChainId});
+      } else {
+        // A legacy peer cannot prove independent roots. Keep one local guard per source thread.
+        const legacy=createHash("sha256").update(JSON.stringify([originHostId,input.sourceConversationId])).digest("hex");
+        this.chain.link(task.id,"legacy:"+legacy,"normal");
+      }
       this.mail.bind(reviewed.key,input.id,task.id);
       const request: Incoming = {
         review:reviewed.choice.action==="ask"?"Ask for clarification only. "+reviewed.choice.summary:
@@ -1508,6 +1541,7 @@ export class WorkspaceDelegations {
         agentId: original.agentId, conversationId: original.conversationId, title: original.title,
         description: input.message, autoStart: !reviewed.skip,
       }, { deferStart: true, origin: "peer" });
+      this.chain.link(task.id,original.id,"normal");
       this.mail.bind(reviewed.key,input.actionId,task.id);
       const followUp: Incoming = { ...request, review:reviewed.choice.summary, id: input.actionId, parentRequestId: input.id, message: input.message, artifactIds: reviewed.refs };
       this.database.sqlite.prepare("INSERT INTO workspace_incoming (host_id, id, task_id, request) VALUES (?, ?, ?, ?)")
@@ -1541,12 +1575,8 @@ export class WorkspaceDelegations {
     return this.state(this.tasks.getTask(task.id));
   }
 
-  usageFor(source: string) {
-    const rows=this.database.sqlite.prepare("SELECT host,samples FROM peer_usage WHERE source=?").all(source);
-    const samples=rows.flatMap(row=>z.array(peerSample).parse(JSON.parse(String(row.samples)))
-      .map(run=>({...run,host:String(row.host)})));
-    const report=executionLedger(samples);
-    return {...report,partial: report.partial || rows.some(row=>JSON.parse(String(row.samples)).length>=128)};
+  usageFor(source: string, hidden: (id:string)=>boolean) {
+    return peerTaskLedger(this.database.sqlite,source,this.hosts.connectorDirectory().peers,hidden);
   }
 
   private usageSamples(task:Task) {
@@ -1637,6 +1667,126 @@ export class WorkspaceDelegations {
     return lineage;
   }
 
+  private syncing?:Promise<void>;
+  private reconcileRound = 0;
+  private readonly journalPeers = new Map<string, {journal:boolean; until:number; round:number; checkedGap:boolean}>();
+  private readonly rejectedBots = new Map<string,number>();
+  private readonly journalProbes = new Map<string, Promise<boolean | undefined>>();
+
+  private async journalSupport(peer:string, agent:string, round:number, gap=false): Promise<boolean | undefined> {
+    const bot = workspaceItemId(peer,agent);
+    const rejectedUntil = this.rejectedBots.get(bot);
+    if (rejectedUntil && rejectedUntil > Date.now()) return undefined;
+    const cached = this.journalPeers.get(peer);
+    if (cached && !rejectedUntil) {
+      const renew = !cached.journal && (round - cached.round >= 4 || (gap && !cached.checkedGap));
+      if (round === cached.round || (!renew && Date.now() < cached.until)) return cached.journal;
+    }
+    const pending = this.journalProbes.get(peer);
+    if (pending) return pending;
+    const probe = this.hosts.call(peer, "bot_presence", {id:agent, limits:true}).then(raw => {
+      // A missing Bot says nothing about the host protocol. Leave negotiation
+      // open for another delegation on this host in the same pass.
+      if (this.stopped || this.journalProbes.get(peer) !== probe) return undefined;
+      this.requirePeer(peer);
+      if (raw === "rejected" || z.object({status:z.literal("rejected")}).safeParse(raw).success) {
+        this.rejectedBots.set(bot,Date.now()+30000);
+        return undefined;
+      }
+      const caps = z.object({
+        status:z.enum(["online","offline"]).optional(),
+        wakeSync:z.literal(true).optional(), wakePolicy:z.literal(1).optional(),
+        wakeJournal:z.literal(1).optional(),
+      }).safeParse(raw);
+      if (!caps.success || !(caps.data.wakeSync || caps.data.wakePolicy || caps.data.wakeJournal)) return undefined;
+      this.rejectedBots.delete(bot);
+      const journal = caps.data.wakeJournal === 1;
+      // Upgrades may not produce an observed disconnect. Bound negative
+      // answers by both elapsed time and passes, independent of mail volume.
+      this.journalPeers.set(peer,{journal,round,checkedGap:gap,until:Date.now()+(journal ? 60000 : 5000)});
+      return journal;
+    }).catch(()=>undefined);
+    this.journalProbes.set(peer,probe);
+    try { return await probe; }
+    finally { if (this.journalProbes.get(peer) === probe) this.journalProbes.delete(peer); }
+  }
+  private readonly synced=new Map<string,{digest:string;until:number}>();
+
+  private canSyncWake(entry: Outgoing) {
+    const origin = this.database.getConversation(entry.conversationId);
+    const agent = this.database.getAgent(entry.agentId);
+    return !!origin && !!agent && origin.agentId === agent.id && agent.status !== "paused" &&
+      origin.workspacePath === agent.workspacePath && (origin.projectId ?? null) === (agent.projectId ?? null) &&
+      !this.database.getThread(origin.id)?.archivedAt;
+  }
+
+  private validWakeReply(entry:Outgoing, chain:string, stopped:boolean) {
+    this.requirePeer(entry.targetHostId);
+    const current=this.get(entry.id);
+    if(!current || current.cancellationPending || current.targetHostId!==entry.targetHostId ||
+        current.targetTaskId!==entry.targetTaskId || current.originRunId!==entry.originRunId ||
+        current.dispatch?.causalChainId!==entry.dispatch?.causalChainId ||
+        (current.status==="CANCELLED" && !stopped))return false;
+    if(current.agentId!==entry.agentId || current.conversationId!==entry.conversationId ||
+        current.targetAgentId!==entry.targetAgentId || !this.canSyncWake(current))return false;
+    const run=current.originRunId && this.database.getTaskRun(current.originRunId);
+    return !!run && run.agentId===current.agentId && run.conversationId===current.conversationId &&
+      this.chain.lineage(this.chain.requestParent(current.conversationId,current.id) ?? run.taskId)===chain;
+  }
+
+  // Reconcile even terminal deliveries after reconnect. Never send message bodies or task IDs.
+  private async reconcile(records:Outgoing[]){
+    const round = ++this.reconcileRound;
+    const online=new Set(this.hosts.connectorDirectory().peers.filter(p=>p.online).map(p=>p.id));
+    for(const entry of records){
+      if(this.stopped)return;
+      const peer=entry.targetHostId;
+      if(!entry.dispatch?.wakes || !entry.originRunId || !entry.targetTaskId || entry.cancellationPending)continue;
+      if(!online.has(peer)){
+        this.synced.delete(entry.id);
+        this.journalPeers.delete(peer);
+        this.journalProbes.delete(peer);
+        this.rejectedBots.delete(workspaceItemId(peer,entry.targetAgentId));
+        continue;
+      }
+      const source=this.database.getTaskRun(entry.originRunId);
+      if(!source || source.agentId!==entry.agentId || source.conversationId!==entry.conversationId || !this.canSyncWake(entry))continue;
+      const chain=this.chain.lineage(this.chain.requestParent(entry.conversationId,entry.id) ?? source.taskId);
+      // Negotiate separately from the persisted mail. Delegations created
+      // before either host upgraded must also recover after a reconnect.
+      let journal=await this.journalSupport(peer,entry.targetAgentId,round);
+      if(journal===undefined || this.stopped)continue;
+      const scope=entry.dispatch.causalChainId;
+      const wakes=this.chain.snapshot(chain,this.hosts.id,!!entry.dispatch.wakes.policy || !!journal,journal ? scope : false);
+      const digest=createHash("sha256").update(JSON.stringify(wakes)).digest("hex");
+      const cached=this.synced.get(entry.id);
+      if(cached?.digest===digest && cached.until>Date.now())continue;
+      try{
+        let reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes}));
+        if(this.stopped)return;
+        if(!this.validWakeReply(entry,chain,reply.state==="stopped"))continue;
+        // A stop from this authenticated delegation must commit before any
+        // further network await. Missing receipts cannot authorize a continue.
+        const fenced=reply.state==="stopped";
+        if(fenced)this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver",scope);
+        if(!journal && !reply.controls && reply.cycle>wakes.cycle &&
+            await this.journalSupport(peer,entry.targetAgentId,round,true)){
+          if(this.stopped || !this.validWakeReply(entry,chain,fenced))continue;
+          journal=true;
+          const refreshed=this.chain.snapshot(chain,this.hosts.id,true,scope);
+          reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes:refreshed}));
+          if(this.stopped || !this.validWakeReply(entry,chain,reply.state==="stopped"))continue;
+        } else if(fenced) {
+          if(terminal.has(entry.status) && wakes.state==="stopped")this.synced.set(entry.id,{digest,until:Date.now()+30000});
+          continue;
+        }
+        if(journal && !reply.controls && reply.state!=="stopped")continue;
+        this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver",scope);
+        if(terminal.has(entry.status) && wakes.state!=="paused" && reply.state!=="paused")this.synced.set(entry.id,{digest,until:Date.now()+30000});
+      }catch{ /* The next online pass uses the durable dispatch. */ }
+    }
+  }
+
   private wake(): void {
     if(this.stopped) return;
     this.assistants.publishPeerReviews();
@@ -1647,7 +1797,10 @@ export class WorkspaceDelegations {
     });
     this.presence.tick();
     if (this.polling) return;
-    const pending = this.records().filter((entry) =>
+    const records=this.records();
+    if(!this.syncing && records.some(r=>r.dispatch?.wakes))
+      this.syncing=this.reconcile(records).catch(()=>{}).finally(()=>{this.syncing=undefined});
+    const pending = records.filter((entry) =>
       !terminal.has(entry.status) || entry.cancellationPending || entry.retryAttempt !== undefined || entry.followUps.some(({ finished }) => !finished));
     if (!pending.length) return;
     this.polling = this.deliverBatch(pending).finally(() => { this.polling = undefined; });
@@ -1779,9 +1932,7 @@ export class WorkspaceDelegations {
       if (snapshot.attemptCount < current.attemptCount || (current.targetTaskId && current.targetTaskId!==snapshot.taskId)) return;
       const source=current.sourceTaskId ?? (current.originRunId && this.database.getTaskRun(current.originRunId)?.taskId);
       if(source && snapshot.usage && !current.manual) {
-        this.database.sqlite.prepare(`INSERT INTO peer_usage(request,source,host,samples) VALUES(?,?,?,?)
-          ON CONFLICT(request) DO UPDATE SET samples=excluded.samples`)
-          .run(current.id,source,current.targetHostId,JSON.stringify(snapshot.usage));
+        savePeerUsage(this.database.sqlite,current.id,source,current.targetHostId,snapshot.usage);
       }
       const status = snapshot.status;
       const entry: Outgoing = {

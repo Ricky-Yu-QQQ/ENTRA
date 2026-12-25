@@ -1,7 +1,7 @@
 import { ProviderRejection } from "./external-write.js";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import {
-  ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode,
+  ActiveConnectorKindSchema, type ActiveConnectorKind, ManagedRunnerIdSchema, RunnerPermissionModeSchema, type ManagedRunnerId, type RunnerPermissionMode,
   writableRepository, GitHubDeliverySchema, type GitHubDelivery, GitHubRuleSchema, GitHubRepositorySchema, type GitHubRule, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, ConnectorRuntimeSchema,
   type ConnectorAccount, type ConnectorBotInfo, type ConnectorGrant, type ConnectorKind, type ConnectorLogin, type ConnectorSettings,
 } from "@entra/contracts";
@@ -20,6 +20,7 @@ import { parseWorkspaceItemId } from "@entra/contracts";
 type Account = z.infer<typeof accountSchema>;
 const auditSchema = z.object({
   at: z.string(), agentId: z.string(), runId: z.string(), connectionId: z.string(),
+  taskId: z.string().uuid().optional(), reason: z.literal("connector_retired").optional(),
   tool: z.string(), status: z.enum(["completed", "failed", "denied"]),
 });
 const stateSchema = z.object({
@@ -29,7 +30,7 @@ const stateSchema = z.object({
   permissionModes: z.record(ManagedRunnerIdSchema, RunnerPermissionModeSchema).optional(),
   nativeAsk: z.array(ConnectorRuntimeSchema).default([]),
   applications: z.record(ConnectorKindSchema, OAuthApplicationSchema).default({}),
-  deliveries: z.array(GitHubDeliverySchema).default([]),
+  deliveries: z.array(GitHubDeliverySchema.extend({ archived: z.literal(true).optional() })).default([]),
   rules: z.array(GitHubRuleSchema.extend({ id: z.string().uuid() })).default([]),
   audit: z.array(auditSchema),
 });
@@ -43,10 +44,13 @@ const accountId = z.union([z.string().min(1).max(320), z.number().int().safe()])
 const keyName = "key";
 const stateName = "settings.enc";
 
+function requireActive(kind: ConnectorKind): asserts kind is ActiveConnectorKind {
+  if (!ActiveConnectorKindSchema.safeParse(kind).success) throw new ServiceError(410, "Outlook is retired. Disconnect the legacy account in Settings.");
+}
+
 export const connectorApi = {
   github: "https://api.github.com",
   gmail: "https://gmail.googleapis.com/gmail/v1",
-  outlook: "https://graph.microsoft.com/v1.0",
 };
 
 export class ConnectorService {
@@ -57,6 +61,24 @@ export class ConnectorService {
 
   constructor(private readonly files: LocalFileStore, private readonly oauth: ConnectorOAuth) {
     this.state = this.read();
+    // Quarantine queued work before the first peer tick. A read-only startup
+    // still works, and the next successful save persists the audit entries.
+    const replica = this.state.replica;
+    if (replica) {
+      const retired = new Set(this.state.accounts.filter(a => a.kind === "outlook").map(a => a.id));
+      replica.tickets = replica.tickets.filter(({ taskId, agentId, connectionId }) => {
+        if (!retired.has(connectionId)) return true;
+        this.state.audit.push({ at: new Date().toISOString(), taskId, agentId, connectionId,
+          runId: "", tool: "connector", status: "denied", reason: "connector_retired" });
+        return false;
+      });
+      delete replica.appVersions.outlook;
+      replica.importedApps = replica.importedApps.filter(kind => kind !== "outlook");
+      replica.imported = replica.imported.filter(id => !retired.has(id));
+      replica.webhooks = replica.webhooks.filter(id => !retired.has(id));
+      for (const id of retired) delete replica.versions[id];
+      for (const member of replica.members) member.accounts = member.accounts.filter(id => !retired.has(id));
+    }
     oauth.setApplications(this.state.applications);
   }
 
@@ -69,7 +91,8 @@ export class ConnectorService {
   }
 
   grantedAgentIds(): string[] {
-    return [...new Set(this.state.grants.map((grant) => grant.agentId))];
+    const active = new Set(this.state.accounts.filter(a => a.kind !== "outlook").map(a => a.id));
+    return [...new Set(this.state.grants.filter(g => active.has(g.connectionId)).map(g => g.agentId))];
   }
 
   attachWorkspace(hosts: WorkspaceHosts, bots: () => ConnectorBotInfo[],
@@ -141,20 +164,23 @@ export class ConnectorService {
   }
 
   settings(): ConnectorSettings {
-    const { grants, nativeDisabled } = this.state;
+    const { nativeDisabled } = this.state;
+    const retired = new Set(this.state.accounts.filter(a => a.kind === "outlook").map(a => a.id));
+    const grants = this.state.grants.filter(grant => !retired.has(grant.connectionId));
     return {
       ...this.peers?.settings(),
       ...(this.hostContext ? { selfHost: this.hostContext.selfHost(), localBots: this.hostContext.localBots() } : {}),
-      workspaceApplications: ConnectorKindSchema.options.filter(kind => !!this.state.applications[kind]),
-      accounts: this.state.accounts.map((account) => ConnectorAccountSchema.parse(account)),
+      workspaceApplications: ActiveConnectorKindSchema.options.filter(kind => !!this.state.applications[kind]),
+      accounts: this.state.accounts.map(account => ConnectorAccountSchema.parse(
+        account.kind === "outlook" ? { ...account, retired: true, canWrite: false } : account)),
       github: {
         relayUrl: this.oauth.github.relay, configuredLocally: !!this.state.applications.github,
         managedAccounts: this.oauth.github.relay ? this.state.accounts.filter(a => this.managed(a)).map(a => a.id) : undefined,
-        deliveries: this.state.deliveries, bot: this.oauth.github.bot, webhook: !!(this.oauth.github.secret || this.oauth.github.relay || this.state.replica?.webhooks.length),
-        installUrl: this.oauth.github.installUrl, rules: this.state.rules,
+        deliveries: this.state.deliveries.map(({ archived: _, ...item }) => item), bot: this.oauth.github.bot, webhook: !!(this.oauth.github.secret || this.oauth.github.relay || this.state.replica?.webhooks.length),
+        installUrl: this.oauth.github.installUrl, rules: this.state.rules.filter(rule => !retired.has(rule.connectionId)),
       },
       grants, nativeDisabled, nativeAsk: this.state.nativeAsk, signInAvailable: {
-        github: this.oauth.available("github"), gmail: this.oauth.available("gmail"), outlook: this.oauth.available("outlook"),
+        github: this.oauth.available("github"), gmail: this.oauth.available("gmail"),
       },
     };
   }
@@ -195,6 +221,7 @@ export class ConnectorService {
   }
 
   setApplication(kind: ConnectorKind, application: OAuthApplication): void {
+    requireActive(kind);
     validateApplication(kind, application);
     this.replaceApplication(kind, application);
   }
@@ -222,11 +249,12 @@ export class ConnectorService {
 
   setGrant(grant: ConnectorGrant, capabilities?: readonly ConnectorKind[]): void {
     const account = this.account(grant.connectionId);
+    requireActive(account.kind);
     if (capabilities !== undefined && !capabilities.includes(account.kind)) {
-      const label = account.kind === "gmail" ? "Gmail" : account.kind === "github" ? "GitHub" : "Outlook";
+      const label = account.kind === "gmail" ? "Gmail" : "GitHub";
       throw new ServiceError(400, "This Bot does not have " + label + " tool capability.");
     }
-    if (grant.autoApproveWrites && (grant.access !== "write" || account.kind === "outlook")) {
+    if (grant.autoApproveWrites && grant.access !== "write") {
       throw new ServiceError(400, "Automatic writes require a writable GitHub or Gmail grant.");
     }
     if ((grant.githubIdentity || grant.githubMobile) && account.kind !== "github") throw new ServiceError(400, "Not a GitHub account.");
@@ -277,7 +305,8 @@ export class ConnectorService {
   }
 
   mobileGrants() {
-    return this.state.grants.filter(grant => grant.githubMobile === "manage");
+    return this.state.grants.filter(grant => grant.githubMobile === "manage" &&
+      this.state.accounts.some(a => a.id === grant.connectionId && a.kind === "github"));
   }
 
   removeMobileRepository(connectionId: string, agentId: string, repository: string) {
@@ -331,6 +360,7 @@ export class ConnectorService {
   }
 
   async begin(kind: ConnectorKind, write: boolean, options: LoginOptions = {}): Promise<ConnectorLogin> {
+    requireActive(kind);
     this.pruneLogins();
     if (options.target && options.target !== "new" && this.account(options.target).kind !== kind) {
       throw new ServiceError(400, "The selected account belongs to another connector.");
@@ -402,6 +432,7 @@ export class ConnectorService {
 
   async connect(kind: ConnectorKind, token: ConnectorToken, canWrite: boolean, signal: AbortSignal,
     login?: LoginOptions): Promise<ConnectorAccount> {
+    requireActive(kind);
     const account = await this.identity(kind, token.access, signal);
     signal.throwIfAborted();
     const existing = this.state.accounts.find(({ kind: provider, subject }) => provider === kind && subject === account.subject);
@@ -426,25 +457,31 @@ export class ConnectorService {
   }
 
   rename(id: string, nickname?: string): void {
-    this.replaceAccount({ ...this.account(id), nickname });
+    const account = this.account(id);
+    requireActive(account.kind);
+    this.replaceAccount({ ...account, nickname });
   }
 
   async disconnect(id: string): Promise<void> {
     const account = this.account(id);
-    this.save({ ...this.state, accounts: this.state.accounts.filter((entry) => entry.id !== id),
-      grants: this.state.grants.filter((grant) => grant.connectionId !== id) });
-    await this.oauth.revoke(account.kind, account.token).catch(() => {});
+    const accounts = this.state.accounts.filter(entry => entry.id !== id);
+    const applications = { ...this.state.applications };
+    if (account.kind === "outlook" && !accounts.some(a => a.kind === "outlook")) delete applications.outlook;
+    this.save({ ...this.state, accounts, applications,
+      grants: this.state.grants.filter(grant => grant.connectionId !== id) });
+    if (account.kind !== "outlook") await this.oauth.revoke(account.kind, account.token).catch(() => {});
   }
 
   forBot(agentId: string) {
     return this.state.grants.flatMap((grant) => {
       if (grant.agentId !== agentId) return [];
       const account = this.state.accounts.find(({ id }) => id === grant.connectionId);
-      return account?.needsSignIn === false ? [{ account: ConnectorAccountSchema.parse(account), grant }] : [];
+      return account?.kind !== "outlook" && account?.needsSignIn === false ? [{ account: ConnectorAccountSchema.parse(account), grant }] : [];
     });
   }
 
   authorize(agentId: string, id: string, kind: ConnectorKind, write: boolean, repository?: string): void {
+    requireActive(kind);
     const account = this.state.accounts.find((entry) => entry.id === id && entry.kind === kind);
     const grant = this.state.grants.find((entry) => entry.agentId === agentId && entry.connectionId === id);
     const available = write ? grant?.writeRepositories ?? grant?.repositories : grant?.repositories;
@@ -520,6 +557,7 @@ export class ConnectorService {
 
   private async validAccount(id: string): Promise<Account> {
     const account = this.account(id);
+    requireActive(account.kind);
     if (!account.token.expiresAt || account.token.expiresAt > Date.now() + 30_000) return account;
     // Never send an old refresh credential to a different relay or OAuth application.
     if (account.kind === "github" && account.oauth && (account.githubRelay || this.oauth.github.relay) && !this.managed(account)) {
@@ -575,20 +613,18 @@ export class ConnectorService {
       const { emailAddress } = z.object({ emailAddress: z.string().email().max(320) }).parse(value);
       return { subject: emailAddress.toLowerCase(), label: emailAddress };
     }
-    const value = await this.api(kind, "/me?$select=id,mail,userPrincipalName", token, signal);
-    const { id, mail, userPrincipalName } = z.object({ id: accountId, mail: z.string().max(320).nullish(),
-      userPrincipalName: ConnectorAccountSchema.shape.label }).parse(value);
-    return { subject: id, label: mail || userPrincipalName };
+    throw new ServiceError(410, "Outlook is retired.");
   }
 
   private async api<T>(kind: ConnectorKind, path: string, access: string, signal: AbortSignal, method = "GET", body?: unknown): Promise<T> {
+    requireActive(kind);
     try {
       const response = await this.oauth.fetch(connectorApi[kind] + path, {
         method, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         body: body === undefined ? undefined : JSON.stringify(body),
         headers: { Authorization: "Bearer " + access, "Content-Type": "application/json",
           ...(kind === "github" ? { Accept: "application/vnd.github+json", "User-Agent": "ENTRA" }
-            : kind === "outlook" ? { Prefer: 'outlook.body-content-type="text"' } : {}) },
+            : {}) },
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -637,8 +673,13 @@ export class ConnectorService {
 
   private save(state: State, replicated = false): void {
     // Revoked subscriptions must not reappear if a repository is later granted again.
-    state.deliveries = state.deliveries.filter(item => state.grants.some(grant => grant.agentId === item.agentId &&
-      grant.connectionId === item.connectionId && grant.repositories.includes(item.repository)));
+    // Keep historical deliveries after local cleanup, without retaining an executable grant.
+    const retired = new Set([...this.state.accounts, ...state.accounts].filter(a => a.kind === "outlook").map(a => a.id));
+    state.deliveries = state.deliveries.flatMap(item => {
+      if (item.archived || retired.has(item.connectionId)) return [{ ...item, archived: true as const }];
+      return state.grants.some(grant => grant.agentId === item.agentId && grant.connectionId === item.connectionId &&
+        grant.repositories.includes(item.repository)) ? [item] : [];
+    });
     const originalRules = state.rules;
     state.rules = state.rules.flatMap(rule => {
       const grant = state.grants.find(g => g.agentId === rule.agentId && g.connectionId === rule.connectionId);

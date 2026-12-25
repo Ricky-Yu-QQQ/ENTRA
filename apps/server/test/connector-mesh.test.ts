@@ -3,9 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { workspaceItemId, type ConnectorSettings } from "@entra/contracts";
+import { supportsConnectorCapability, workspaceItemId, type ConnectorSettings } from "@entra/contracts";
 import { LocalFileStore } from "@entra/storage";
-import { ConnectorOAuth } from "../src/connector-auth.js";
+import { ConnectorOAuth, validateApplication } from "../src/connector-auth.js";
 import { ConnectorService } from "../src/connectors.js";
 import { createEntraServer } from "../src/app.js";
 
@@ -103,7 +103,7 @@ it("shares only after joining, replicates grants, fans out and catches up withou
   }
 }, 90000);
 
-it("joins GitHub App, Gmail and Outlook independently and renews through the personal Worker with the publisher offline", async () => {
+it("joins GitHub App and Gmail independently and renews through the personal Worker with the publisher offline", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-connector-oauth-"));
   const calls: string[] = [];
   const relay = "https://fixture.localtest.workers.dev";
@@ -127,9 +127,12 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
   const initial = new ConnectorService(new LocalFileStore(origin), new ConnectorOAuth(options.connectors));
   initial.setApplication("github", { clientId: "sample", githubSlug: "demo", githubRelayUrl: relay });
   initial.setApplication("gmail", { clientId: "sample", secret: "sensitive-fixture" });
-  initial.setApplication("outlook", { clientId: "sample", tenant: "common" });
+  expect(() => validateApplication("gmail", { clientId: "demo", secret: "fixture", tenant: "common" })).toThrow(/different service/);
+  // @ts-expect-error Retired kinds are only valid when decoding historical settings.
+  expect(() => validateApplication("outlook", { clientId: "demo", tenant: "common" })).toThrow(/different service/);
+  expect(() => initial.setApplication("outlook", { clientId: "sample", tenant: "common" })).toThrow(/retired/);
   const accounts = [];
-  for (const kind of ["github", "gmail", "outlook"] as const) {
+  for (const kind of ["github", "gmail"] as const) {
     accounts.push(await initial.connect(kind, { access: "token-fixture", refresh: "refresh-fixture", expiresAt: 1 },
       false, AbortSignal.timeout(5000), {}));
   }
@@ -147,9 +150,9 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     const endpoint = await source.listen({ host: "127.0.0.1", port: 0 });
     await receiver.listen({ host: "127.0.0.1", port: 0 });
     await api(receiver, "workspace/join", (await api(source, "workspace/invites", { endpoint })).invite);
-    await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(3), { timeout: 10000 });
+    await vi.waitFor(async () => expect((await api(receiver, "connectors")).availableAccounts).toHaveLength(2), { timeout: 10000 });
     const available = await api(receiver, "connectors");
-    expect(available.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+    expect(available.signInAvailable).toEqual({ github: true, gmail: true });
     expect(available.accounts).toEqual([]);
     expect(available.grants).toEqual([]);
     const path = "connectors/accounts/";
@@ -166,7 +169,7 @@ it("joins GitHub App, Gmail and Outlook independently and renews through the per
     const after = await api(receiver, path + accounts[0]!.id + "/leave", {});
     expect(after.github.relayUrl).toBe(relay);
     expect(after.signInAvailable.github).toBe(true);
-    expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail", "outlook"]);
+    expect(after.accounts.map((a: { kind: string }) => a.kind)).toEqual(["gmail"]);
   } finally {
     await Promise.all([source.close(), receiver.close()]);
     await rm(root, { recursive: true, force: true });
@@ -200,10 +203,10 @@ it("replicates login settings before account creation and relays changes and del
     await b.api("workspace/join", "POST", await a.invite());
     await a.api(github, "PATCH", { clientId: "sample", githubSlug: "example", githubRelayUrl: relay });
     await a.api("connectors/oauth/gmail", "PATCH", { clientId: "desktop", secret: "desktop-secret-fixture" });
-    await b.api("connectors/oauth/outlook", "PATCH", { clientId: "microsoft" });
+
     for (const host of [a, b]) await check(async () => {
       const settings = await host.settings();
-      expect(settings.signInAvailable).toEqual({ github: true, gmail: true, outlook: true });
+      expect(settings.signInAvailable).toEqual({ github: true, gmail: true });
       expect(settings.github?.relayUrl).toBe(relay);
       expect(settings.accounts).toEqual([]);
       expect(settings.availableAccounts).toEqual([]);
@@ -222,10 +225,110 @@ it("replicates login settings before account creation and relays changes and del
     await check(async () => expect((await c.settings()).signInAvailable.gmail).toBe(false));
     await check(async () => expect((await restart.settings()).signInAvailable.github).toBe(false));
     const returned = await start("A", a.port);
-    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, outlook: true, gmail: false }));
+    await check(async () => expect((await returned.settings()).signInAvailable).toEqual({ github: false, gmail: false }));
     expect((await returned.settings()).github?.relayUrl).toBeUndefined();
   } finally {
     await Promise.all([...live].map(app => app.close()));
     await rm(root, { recursive: true, force: true });
   }
 }, 60000);
+
+it("retains retired mailbox labels without active grants and removes credentials across restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-retired-"));
+  const transport = vi.fn(async () => { throw Error("retired provider contacted"); });
+  const open = () => new ConnectorService(new LocalFileStore(root), new ConnectorOAuth({ fetch: transport }));
+  try {
+    const service = open();
+    const id = crypto.randomUUID();
+    service["save"]({
+      ...service["state"],
+      accounts: [{ id, kind: "outlook", label: "old", subject: "legacy", canWrite: true, needsSignIn: false,
+        token: { access: "fixture", refresh: "old-token", expiresAt: 1 }, oauth: true }],
+      grants: [{ connectionId: id, agentId: "bot", access: "write", repositories: [] }],
+    });
+    const upgraded = open();
+    expect(upgraded.forBot("bot")).toEqual([]);
+    expect(upgraded.settings().grants).toEqual([]);
+    expect(upgraded.settings().accounts).toMatchObject([{ id, kind: "outlook", canWrite: false }]);
+    await upgraded.disconnect(id);
+    expect(open().settings().accounts).toEqual([]);
+    expect(transport).not.toHaveBeenCalled();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("quarantines legacy peer catalogs, schedules and credentials while allowing cleanup retries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-legacy-peer-"));
+  try {
+    const files = new LocalFileStore(root);
+    const fetch = vi.fn(async () => { throw Error("unexpected network"); });
+    const open = () => new ConnectorService(files, new ConnectorOAuth({ fetch }));
+    const workspace = "a".repeat(64);
+    const peer = { id: "b".repeat(64), name: "peer", online: true };
+    const id = crypto.randomUUID();
+    const account = { id, kind: "outlook" as const, label: "legacy", canWrite: true, needsSignIn: false };
+    const token = { access: "old-fixture", refresh: "secret-fixture", expiresAt: 1 };
+    const service = open();
+    const delivery = { taskId: crypto.randomUUID(), agentId: "bot", connectionId: id, repository: "team/demo",
+      event: "issue.opened" as const, number: 1, receivedAt: new Date().toISOString() };
+    service["save"]({ ...service["state"], accounts: [{ ...account, subject: "legacy", oauth: true, token }],
+      applications: { outlook: { clientId: "old-client", tenant: "common" } },
+      grants: [{ agentId: "bot", connectionId: id, access: "write", repositories: ["team/demo"] }],
+      replica: { workspace, versions: {}, imported: [], importedApps: [], appVersions: {}, members: [], webhooks: [],
+        tickets: [{ ...delivery, ruleId: crypto.randomUUID() }] },
+      deliveries: [delivery], audit: [{ at: delivery.receivedAt, agentId: "bot", runId: "old", connectionId: id,
+        tool: "outlook_read", status: "completed" }] });
+    const upgraded = open();
+    expect(upgraded.recentActivity()).toContainEqual(expect.objectContaining({
+      taskId: delivery.taskId, status: "denied", reason: "connector_retired",
+    }));
+    expect(upgraded["state"].replica?.tickets).toEqual([]);
+    const other = { ...account, id: crypto.randomUUID() };
+    const connectorCall = vi.fn(async (_peer: string, _data: unknown) => ({
+      workspace, accounts: [account, other], member: { id: peer.id, accounts: [id, other.id], bots: [] },
+      updates: [], blocked: [], removed: [],
+    }));
+    const hosts = { id: "c".repeat(64), connectorDirectory: () => ({ workspace, peers: [peer] }),
+      revokedConnectorHosts: () => new Set(), connectorCall };
+    upgraded.attachWorkspace(hosts as unknown as import("../src/workspace-hosts.js").WorkspaceHosts,
+      () => [], () => false, () => {});
+    const replica = upgraded.peers!;
+    replica.tick();
+    await vi.waitFor(() => expect(replica["busy"].size).toBe(0));
+    expect(connectorCall.mock.calls[0]?.[1]).toEqual({ workspace, wanted: {} });
+    expect(replica.exchange(peer.id, { workspace, wanted: { [id]: "" } }).accounts).toEqual([]);
+    expect(upgraded.settings().availableAccounts).toEqual([]);
+    expect(upgraded.settings().accounts[0]).toMatchObject({ retired: true, canWrite: false });
+    expect(() => upgraded.rename(id, "changed")).toThrow(/retired/);
+    await expect(upgraded.connect("outlook", token, true, AbortSignal.timeout(1000))).rejects.toMatchObject({ statusCode: 410 });
+    for (const kind of ["outlook", "gmail"] as const) {
+      await expect(upgraded.request("bot", id, kind, true, undefined, "/send", {}, AbortSignal.timeout(1000), () => true))
+        .rejects.toMatchObject({ statusCode: kind === "outlook" ? 410 : 403 });
+    }
+    expect(() => upgraded.setGrant({ connectionId: id, agentId: "bot", access: "write", repositories: [] })).toThrow(/retired/);
+    await expect(replica.join(id)).rejects.toMatchObject({ statusCode: 410 });
+    await expect(replica.join(other.id)).rejects.toMatchObject({ statusCode: 503 });
+    expect(JSON.stringify(upgraded.settings())).not.toContain(token.access);
+    expect(JSON.stringify(upgraded.recentActivity())).not.toContain(token.refresh);
+    vi.spyOn(files, "write").mockImplementationOnce(() => { throw Error("disk full"); });
+    await expect(upgraded.disconnect(id)).rejects.toThrow("disk full");
+    expect(open().settings().accounts).toHaveLength(1);
+    await upgraded.disconnect(id);
+    const restarted = open();
+    expect(restarted.settings().accounts).toEqual([]);
+    expect(restarted["state"].applications.outlook).toBeUndefined();
+    expect(restarted.settings().github?.deliveries).toEqual([delivery]);
+    expect(restarted.recentActivity()).toContainEqual(expect.objectContaining({ tool: "outlook_read" }));
+    expect(restarted.recentActivity()).toContainEqual(expect.objectContaining({ taskId: delivery.taskId, reason: "connector_retired" }));
+    expect(JSON.stringify(restarted["state"])).not.toContain(token.refresh);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("ignores retired capabilities even on old clients", () => {
+  expect(supportsConnectorCapability({}, "outlook")).toBe(false);
+  expect(supportsConnectorCapability({ connectorCapabilities: ["outlook"] }, "outlook")).toBe(false);
+});

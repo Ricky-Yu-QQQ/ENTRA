@@ -1,4 +1,4 @@
-import type { APIRequestContext, Locator, Page, TestInfo } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, TestInfo, WebSocketRoute } from "@playwright/test";
 import { chatPicker, expect, openChatPicker, test } from "./fixtures.js";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "主导航" });
@@ -724,18 +724,13 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await editor.fill("Fixture start a workspace");
   await editor.press("Enter");
   await expect(feed.getByText("我先验收安装包，结果出来告诉你。", { exact: true })).toBeVisible();
-  const runningMenu = await openChatPicker(page);
-  await expect(workspace).toHaveAttribute("aria-description", "Bot 发起 · 等待操作");
+  await expect(feed.getByRole("button", { name: "派发任务 安装包验收", exact: true })).toBeVisible();
+  await expect(feed.locator(".task-approval-notice")).toBeVisible();
+  await expect(composer(page).getByRole("button", { name: "停止生成" })).toHaveCount(0);
+  await openChatPicker(page);
   await expect(main).toHaveAttribute("aria-selected", "true");
+  await expect(workspace).toHaveCount(0);
   await expect(main).toHaveAttribute("data-hint", agentName);
-  const options = runningMenu.getByRole("button", { name: "安装包验收的操作" });
-  const archive = runningMenu.getByRole("menuitem", { name: "归档工作区" });
-  await options.click();
-  await expect(archive).toBeDisabled();
-  await runningMenu.getByRole("menuitem", { name: "保留工作区", exact: true }).click();
-  await options.click();
-  await runningMenu.getByRole("menuitem", { name: "启用自动归档", exact: true }).click();
-  await expect(archive).toBeHidden();
   await page.keyboard.press("Escape");
 
   await editor.fill("Fixture reply: 这是主聊天的新回复。");
@@ -750,8 +745,7 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const progress = feed.getByRole("button", { name: /收到任务进度.*安装包验收/ }).first();
   const task = page.locator(".context .context-record");
   const openWorkspace = async () => {
-    await openChatPicker(page);
-    await workspace.click();
+    await started.click();
   };
   await expectCentered(started);
   await expect(progress).toHaveCount(0);
@@ -866,6 +860,11 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   const restore = page.getByRole("button", { name: "恢复工作区", exact: true });
   await expect(restore).toBeVisible();
   await screenshot(page, info, "auto-archived-bot-workspace");
+  const automatic = await openChatPicker(page);
+  await expect(main).toBeVisible();
+  await expect(workspace).toHaveCount(0);
+  await expect(automatic.getByRole("button", { name: /^已归档 [1-9]/u })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await restore.click();
   await expect(editor).toBeVisible();
   await openChatPicker(page);
@@ -903,7 +902,11 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await expect(feed.getByText("测试操作已批准。", { exact: true })).toBeVisible();
   await expect(page.getByRole("tabpanel", { name: "安装包验收" })).toBeVisible();
   await expect(feed.getByRole("button", { name: /已回复主聊天|完成任务/ })).toHaveCount(0);
-  await restore.click();
+  await openAssignment();
+  await task.getByRole("button", { name: "保留工作区", exact: true }).click();
+  await expect(restore).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.reload();
   await editor.fill("Fixture reply: 这是工作区的后续回复。");
   await editor.press("Enter");
   await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
@@ -928,6 +931,16 @@ test("keeps chatting while a Bot workspace runs and opens its result and archive
   await archived.getByRole("tab", { name: "安装包验收" }).click();
   await expect(feed.getByText("这是工作区的后续回复。", { exact: true })).toBeVisible();
   await expect(editor).toBeHidden();
+  await restore.click();
+  await expect(editor).toBeVisible();
+  await openChatPicker(page);
+  await expect(workspace).toHaveAttribute("aria-selected", "true");
+  await workspace.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "启用自动归档", exact: true }).click();
+  await expect(workspace).toHaveCount(0);
+  await expect(main).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("保留工作区", { exact: true })).toBeVisible();
 });
 
 test("preserves live workspace message order after saving and quotes the task bodies", async ({ page, request }, info) => {
@@ -975,13 +988,18 @@ test("preserves live workspace message order after saving and quotes the task bo
   await screenshot(page, info, "streamed-reply-actions");
   await page.keyboard.press("Escape");
   await openChatPicker(page);
-  await workbench().click();
+  await expect(main).toBeVisible();
+  await expect(workbench()).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await feed.getByRole("button", { name: "派发任务 交错验收", exact: true }).click();
   await expect(approveWork).toBeVisible();
   await inOrder(task, early);
   const workspaceHash = new URL(page.url()).hash;
-  await expect(await request.patch(`/api/conversations/${workspaceHash.split("/").at(-1)}/archive`, {
-    data: { autoArchive: false },
-  })).toBeOK();
+  const keep = page.getByRole("button", { name: "保留工作区", exact: true });
+  await keep.click();
+  await expect(keep).toBeHidden();
+  await page.reload();
+  await expect(approveWork).toBeVisible();
 
   await openChatPicker(page);
   await main.click();
@@ -1101,6 +1119,10 @@ test("asks for missing task information through the main Bot and continues the e
   await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
   await page.reload();
   await expect(chatPicker(page).locator(".waiting-dot")).toBeVisible();
+  await openChatPicker(page);
+  await expect(conversationTab(page, conversation.id)).toBeVisible();
+  for (const task of await tasks()) await expect(conversationTab(page, task.conversationId)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await screenshot(page, info, "main-bot-asks-for-task-input");
   await editor.fill("用发行签名证书。");
   await editor.press("Enter");
@@ -1981,6 +2003,37 @@ test("keeps cached model choices available during background refresh and retries
   } finally {
     finishRefresh.resolve();
   }
+});
+
+test("shows one live sent notice for a private reply and opens it after reload", async ({ page, request }, info) => {
+  const create = async (name: string) => {
+    const response = await request.post("/api/agents", { data: { name, providerId: "codex-app-server" } });
+    await expect(response).toBeOK();
+    const { agent } = await response.json();
+    const chat = await request.post("/api/conversations", { data: { agentId: agent.id, title: name } });
+    await expect(chat).toBeOK();
+    return (await chat.json()).conversation.id;
+  };
+  const sender = await create("签名提问助手");
+  const recipient = await create("签名回复助手");
+  await page.goto(`/#chat/${recipient}`);
+  await expect(composer(page).getByRole("textbox")).toBeVisible();
+  const sent = page.locator(".transcript").getByRole("button", { name: /已发消息给.*签名提问助手/u });
+  await expect(await request.post(`/api/conversations/${sender}/prompt`, {
+    data: { content: "请让「签名回复助手」检查安装包签名。" },
+  })).toBeOK();
+  await expect(sent).toBeVisible({ timeout: 15_000 });
+  await screenshot(page, info, "private-reply-sent");
+  await page.reload();
+  await expect(sent).toHaveCount(1);
+  await sent.click();
+  const history = page.getByRole("region", { name: "Bot 私聊记录" });
+  await expect(history.getByText("签名检查通过。", { exact: true })).toBeVisible();
+  await expect(history.locator(".assistant-chat-bubble")).toHaveCount(2);
+  await page.goto(`/#chat/${sender}`);
+  await expect(page.locator('.transcript [data-peer-kind="reply"]')).toHaveCount(1);
+  await page.goto(`/#chat/${recipient}`);
+  await expect(sent).toHaveCount(1);
 });
 
 test("opens the two-Bot chat from a private message and returns to its actions", async ({ page, context, request }, info) => {
@@ -2945,13 +2998,26 @@ test("offers only isolated memory models and allows clearing the creation choice
   await expect(choice).toContainText("关闭");
 });
 
-test("system alerts report delivery separately from reads and open the originating conversation @fresh-daemon", async ({page,request})=>{
+for (const scenario of ["initial load", "live update", "reconnect", "active mode"]) test(`system alerts report the selected private message once on ${scenario} and open the originating conversation @fresh-daemon`, async ({page,request})=>{
   const create=async(name:string)=>(await (await request.post("/api/agents",{data:{name,providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN"}})).json()).conversation.id;
   const main=await create("当前会话");
   const other=await create("需要关注的助手");
   const outcomes:string[]=[];
-  await page.addInitScript(()=>{
-    localStorage.setItem("entra.notificationMode","standard");
+  const reconnect = scenario === "reconnect";
+  const mode = scenario === "active mode" ? "active" : "standard";
+  let pending = scenario === "initial load" || mode === "active";
+  const initial = Promise.withResolvers<WebSocketRoute>();
+  const resumed = Promise.withResolvers<WebSocketRoute>();
+  let disconnected = false;
+  if (reconnect) await page.routeWebSocket(/\/ws\?/u, socket => {
+    if (disconnected) return resumed.resolve(socket);
+    socket.connectToServer().onMessage(message => {
+      socket.send(message);
+      if (JSON.parse(String(message)).type === "journal") initial.resolve(socket);
+    });
+  });
+  await page.addInitScript(mode=>{
+    localStorage.setItem("entra.notificationMode",mode);
     localStorage.setItem("entra.quietNight","1");
     Object.defineProperty(window,"Notification",{value:class {
       static permission="granted";
@@ -2962,25 +3028,46 @@ test("system alerts report delivery separately from reads and open the originati
       }
       close(){document.documentElement.dataset.closed="yes"}
     }});
-  });
+  }, mode);
   await page.route("**/api/conversations?replies=1**",async route=>{
     const response=await route.fetch();
-    await route.fulfill({response,json:{...await response.json(),notifications:{
-      [other]:{seq:100,messageId:"fixture-private",intent:"attention",version:1,read:false},
-    }}});
+    await route.fulfill({response,json:{...await response.json(),notifications:pending ? {
+      [other]:{seq:101,messageId:"later-progress",intent:"progress",version:1,read:false,candidates:{
+        standard:{seq:100,messageId:"fixture-private",version:1},
+        active:{seq:101,messageId:"later-progress",version:1},
+      }},
+    } : {}}});
   });
   await page.route("**/notifications/delivery",route=>{
     const data=route.request().postDataJSON();
-    expect(data).toMatchObject({start:1320,end:480,mode:"standard",messageId:"fixture-private"});
+    expect(data).toMatchObject({start:1320,end:480,mode,messageId:mode === "active" ? "later-progress" : "fixture-private"});
     outcomes.push(data.result??"claimed");
     return route.fulfill({json:{decision:data.result??"deliver"}});
   });
   await page.goto("/#chat/"+main);
+  if (reconnect) {
+    const socket = await initial.promise;
+    disconnected = true;
+    await socket.close({code:1012,reason:"Interrupted journal"});
+    const next = await resumed.promise;
+    expect(outcomes).toEqual([]);
+    pending = true;
+    next.connectToServer();
+  } else if (scenario === "live update") {
+    await composer(page).locator("textarea").fill("Trigger journal refresh");
+    pending = true;
+    await composer(page).getByRole("button", {name:"发送", exact:true}).click();
+    await expect(page.locator("article[data-message-id]").getByText("Trigger journal refresh", {exact:true})).toBeVisible();
+  }
   await expect.poll(()=>outcomes).toEqual(["claimed","shown"]);
   await expect(page.locator("html")).toHaveAttribute("data-alert",JSON.stringify(["ENTRA","有新的助手消息"]));
+  await page.goto("/#channels");
+  await expect(page.locator(".channels-page")).toBeVisible();
   await page.evaluate(()=>window.dispatchEvent(new Event("open-fixture-alert")));
+  await expect(page).toHaveURL(new RegExp("#chat/" + other + "$"));
   await expect(page.locator("html")).toHaveAttribute("data-closed","yes");
   await expect(detailsButton(page)).toHaveAccessibleName(/需要关注的助手/);
+  expect(outcomes).toEqual(["claimed","shown"]);
   await page.unrouteAll({behavior:"wait"});
 });
 
@@ -3142,4 +3229,194 @@ test("isolates draft workspace reasoning effort and shows workspace defaults whe
   await page.keyboard.press("Escape");
   expect((await getConversation(plain.id)).runtimeOverride.reasoningEffort).toBeNull();
   expect((await getConversation(manualHigh.id)).runtimeOverride.reasoningEffort).toBe("high");
+});
+
+for (const mode of ["standard", "active"]) test(`counts channel replies once and reads them only in the focused room (${mode}) @fresh-daemon`, async ({page, request}, info) => {
+  test.slow();
+  const post = async (path: string, data: object) => {
+    const response = await request.post("/api/" + path, {data});
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const {agent, conversation} = await post("agents", {name:"群提醒", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"收件群", memberIds:[agent.id]});
+  await page.addInitScript(mode => {
+    localStorage.setItem("entra.notificationMode", mode);
+    Object.defineProperty(window, "Notification", {value: class {
+      static permission = "granted";
+      onclick?: () => void;
+      constructor(title: string, options: NotificationOptions) {
+        sessionStorage.alerts = String(Number(sessionStorage.alerts ?? 0) + 1);
+        document.documentElement.dataset.notice = JSON.stringify([title,options.body]);
+        window.addEventListener("open-notice-" + sessionStorage.alerts, () => this.onclick?.(), {once:true});
+      }
+      close() {}
+    }});
+  }, mode);
+  await page.goto("/#chat/" + conversation.id);
+  const row = page.locator('[data-channel-id="' + channel.id + '"]');
+  const badge = row.locator(".channel-unread-count");
+  await expect(row).toBeVisible();
+  const send = (content: string) => post("channels/" + channel.id + "/messages", {content});
+  const alerts = () => page.evaluate(() => Number(sessionStorage.alerts ?? 0));
+  await send("第一条");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(1);
+  await send("@群提醒 第二条");
+  await expect(badge).toHaveText("2");
+  await expect.poll(alerts).toBe(2);
+  await expect(page.locator("html")).toHaveAttribute("data-notice", JSON.stringify(["ENTRA","有新的助手消息"]));
+  await screenshot(page, info, "channel-unread");
+  if (mode === "active") {
+    // GTK activated the window, but the first click reaches JS only after
+    // the second banner has replaced it in the same unread room.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("open-notice-1"));
+    });
+    await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+    await expect(badge).toHaveCount(0);
+    await page.goto("/#chat/" + conversation.id);
+    await page.evaluate(() => window.dispatchEvent(new Event("open-notice-2")));
+    await expect(page).toHaveURL(new RegExp("#chat/" + conversation.id + "$"));
+    return;
+  }
+  // Activation may be refused by the window manager. Navigation must still
+  // succeed, without marking an unfocused room as read.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", {value: () => false, configurable: true});
+    window.dispatchEvent(new Event("blur"));
+    window.focus = () => { throw new Error("Activation denied"); };
+    window.dispatchEvent(new Event("open-notice-2"));
+  });
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+  await expect(page.locator(".channel-feed")).toContainText("第二条");
+  await expect(badge).toHaveText("2");
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(badge).toHaveCount(0);
+  await page.goto("/#chat/" + conversation.id);
+  await expect(row).not.toHaveAttribute("aria-current", "true");
+  await send("刷新前");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(3);
+  await page.reload();
+  await expect(badge).toHaveText("1");
+  await row.click();
+  await expect(badge).toHaveCount(0);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", {value: () => false, configurable:true});
+    window.dispatchEvent(new Event("blur"));
+  });
+  await send("失焦");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(4);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(badge).toHaveCount(0);
+  const read = page.waitForResponse(response => response.url().endsWith("/notifications/read") && response.ok());
+  await send("前台");
+  await read;
+  await expect(page.getByRole("log", {name:"群聊消息"}).getByText("Codex fixture reply.")).toHaveCount(5);
+  await expect.poll(alerts).toBe(4);
+  const reply = page.locator(".channel-message").filter({hasText:"Codex fixture reply."}).last();
+  await reply.getByRole("button", {name:"消息操作"}).click();
+  await page.getByRole("menuitem", {name:"标为未读"}).click();
+  await expect(row.locator(".unread-dot")).toBeVisible();
+  await page.locator(".message-unread").getByRole("button", {name:"标为已读"}).click();
+  await expect(row.locator(".unread-dot")).toHaveCount(0);
+  await page.goto("/#chat/" + conversation.id);
+  await expect(row).not.toHaveAttribute("aria-current", "true");
+  await page.evaluate(() => Object.defineProperty(Notification, "permission", { value:"denied" }));
+  const denied = page.waitForRequest(req => req.url().endsWith("/notifications/delivery") && req.postDataJSON().result === "denied");
+  await send("无授权");
+  await denied;
+  await expect(badge).toHaveText("1");
+  expect(await alerts()).toBe(4);
+});
+
+test("channel catch-up alerts follow the selected mode while reads cover the latest ack @fresh-daemon", async ({page, request}) => {
+  const post = async (path: string, data: object) => {
+    const response = await request.post("/api/" + path, {data});
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const {agent, conversation} = await post("agents", {name:"提醒", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"离线消息", memberIds:[agent.id]});
+  const path = "/api/channels/" + channel.id;
+  const first = Promise.withResolvers<WebSocketRoute>();
+  const reconnect = Promise.withResolvers<WebSocketRoute>();
+  let disconnected = false;
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    if (disconnected) return reconnect.resolve(socket);
+    socket.connectToServer().onMessage(message => {
+      socket.send(message);
+      if (JSON.parse(String(message)).type === "journal") first.resolve(socket);
+    });
+  });
+  const replies: {messageId: string; seq: number; version: number}[] = [];
+  await page.route("**/api/channels?previews=1", async route => {
+    const response = await route.fetch();
+    const index = await response.json();
+    const notice = index.notifications[channel.id];
+    if (notice) Object.assign(notice, {intent:"ack", candidates:{standard:replies[0], active:replies[1]}});
+    await route.fulfill({response, json:index});
+  });
+  const claims: string[] = [];
+  await page.route("**/notifications/delivery", route => {
+    const {messageId, result} = route.request().postDataJSON();
+    const duplicate = claims.includes(messageId);
+    if (!result) claims.push(messageId);
+    return route.fulfill({json:{decision:result ?? (duplicate ? "duplicate" : "deliver")}});
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("entra.notificationMode", sessionStorage.mode ?? "standard");
+    Object.defineProperty(window, "Notification", {value: class {
+      static permission = "granted";
+      onclick?: () => void;
+      constructor() {
+        sessionStorage.alerts = String(Number(sessionStorage.alerts ?? 0) + 1);
+        window.addEventListener("open-notice", () => this.onclick?.(), {once:true});
+      }
+      close() {}
+    }});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const initial = await first.promise;
+  await expect(page.locator(".sidebar-channel")).toBeVisible();
+  disconnected = true;
+  await initial.close({code:1012, reason:"Interrupted journal"});
+  const resumed = await reconnect.promise;
+  for (const content of ["结果", "进度", "确认"]) {
+    await post("channels/" + channel.id + "/messages", {content});
+    await expect.poll(async () => (await (await request.get(path)).json()).pending).toBe(0);
+    const message = (await (await request.get(path)).json()).messages.at(-1);
+    replies.push({messageId:message.id, seq:message.seq, version:1});
+  }
+
+  const [result, progress, ack] = replies;
+  expect(claims).toEqual([]);
+  disconnected = false;
+  resumed.connectToServer();
+  const badge = page.locator(".channel-unread-count");
+  await expect(badge).toHaveText("3");
+  await expect.poll(() => claims).toEqual([result.messageId]);
+  const alerts = () => page.evaluate(() => Number(sessionStorage.alerts));
+  await expect.poll(alerts).toBe(1);
+  await page.reload();
+  await expect.poll(() => claims).toEqual([result.messageId, result.messageId]);
+  await page.evaluate(() => { sessionStorage.mode = "active"; });
+  await page.reload();
+  await expect.poll(alerts).toBe(2);
+  expect(claims.at(-1)).toBe(progress.messageId);
+  const read = page.waitForRequest(req => req.url().endsWith(path + "/notifications/read"));
+  await page.evaluate(() => window.dispatchEvent(new Event("open-notice")));
+  expect((await read).postDataJSON()).toEqual({messageId:ack.messageId});
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+  await expect(badge).toHaveCount(0);
+  await page.unrouteAll({behavior:"wait"});
 });

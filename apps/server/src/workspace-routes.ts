@@ -54,7 +54,7 @@ const getRoutes = [
 ];
 const postRoutes = [
   /^conversations\/usage$/u,
-  /^conversations\/[\w.-]+\/notifications\/(?:read|delivery)$/u,
+  /^(?:conversations|channels)\/[\w.-]+\/notifications\/(?:read|delivery)$/u,
   /^message-files$/u,
   /^conversations\/[\w.-]+\/replies\/[\w.-]+\/retry$/u,
   /^channels\/[\w.-]+\/(?:messages|retry|stop|continue)$/u,

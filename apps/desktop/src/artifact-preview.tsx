@@ -6,7 +6,9 @@ import { Markdown } from "./markdown";
 import { t } from "./preferences";
 import { IconButton, Modal } from "./ui";
 
-export type PreviewArtifact = Pick<ArtifactRef, "id" | "name" | "mimeType"> & { displayName?: string };
+export type PreviewArtifact = Pick<ArtifactRef, "name" | "mimeType"> & { displayName?: string } & (
+  { id: string; content?: never } | { id?: never; content: string }
+);
 
 const mimeType = (type: string) => type.split(";", 1)[0].toLowerCase();
 const imageType = (type: string) => /^image\/(?:png|jpeg|gif|webp|avif)$/u.test(type);
@@ -14,7 +16,10 @@ export const isPreviewImage = (type: string) => imageType(mimeType(type));
 const videoType = (type: string) => /^video\/(?:mp4|webm|ogg|quicktime)$/u.test(type);
 const audioType = (type: string) => /^audio\/(?:mpeg|mp4|ogg|wav|x-wav|webm|aac)$/u.test(type);
 const asDataUrl = (type: string, data: string) => `data:${type};base64,${data}`;
-const requestArtifact = (id: string) => api<{ content: string }>(`artifacts/${encodeURIComponent(id)}?encoding=base64`);
+async function requestArtifact(item: PreviewArtifact) {
+  if (item.content !== undefined) return { content: item.content };
+  return api<{ content: string }>(`artifacts/${encodeURIComponent(item.id)}?encoding=base64`);
+}
 
 function attachmentSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -24,10 +29,10 @@ function attachmentSize(bytes: number) {
 
 function createThumbnail(item: () => PreviewArtifact & { sizeBytes: number }) {
   const [visible, setVisible] = createSignal(false);
-  const [source] = createResource(() => visible() && item().sizeBytes <= 4 * 1024 * 1024 && item().id, async (id) => {
+  const [source] = createResource(() => visible() && item().sizeBytes <= 4 * 1024 * 1024 && item(), async (artifact) => {
     const mime = mimeType(item().mimeType);
     try {
-      return asDataUrl(mime, (await requestArtifact(id)).content);
+      return asDataUrl(mime, (await requestArtifact(artifact)).content);
     } catch {
       return undefined;
     }
@@ -127,7 +132,7 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
   const [source] = createResource(item, async (image) => {
     try {
       const url = image instanceof File ? await readDraftImage(image)
-        : asDataUrl(mimeType(image.mimeType), (await requestArtifact(image.id)).content);
+        : asDataUrl(mimeType(image.mimeType), (await requestArtifact(image)).content);
       return { url };
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
@@ -264,9 +269,9 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
 }
 
 function FilePreview(p: { item: PreviewArtifact; close(): void }) {
-  const [data] = createResource(() => p.item.id, async (id) => {
+  const [data] = createResource(() => p.item, async (item) => {
     try {
-      return await requestArtifact(id);
+      return await requestArtifact(item);
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -321,7 +326,7 @@ function FilePreview(p: { item: PreviewArtifact; close(): void }) {
 function ArtifactDownload(p: { item: GalleryImage; url: string }) {
   const [saving, setSaving] = createSignal(false);
   const [status, setStatus] = createSignal<{ saved: boolean; error?: string }>();
-  async function save(item: PreviewArtifact) {
+  async function save(item: PreviewArtifact & { id: string }) {
     setStatus(undefined);
     setSaving(true);
     try {
@@ -332,7 +337,7 @@ function ArtifactDownload(p: { item: GalleryImage; url: string }) {
       setSaving(false);
     }
   }
-  return <Show when={native && !(p.item instanceof File) && p.item} fallback={
+  return <Show when={native && !(p.item instanceof File) && p.item.id !== undefined && p.item} fallback={
     <a class="artifact-save" href={p.url} download={p.item.name}>
       <Download size={15} aria-hidden="true" />
       {t("下载", "Download")}

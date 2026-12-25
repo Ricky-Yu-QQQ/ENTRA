@@ -5,6 +5,8 @@ mod daemon_launch;
 mod desktop_updates;
 #[cfg(target_os = "linux")]
 mod linux_launcher;
+#[cfg(any(target_os = "linux", test))]
+mod linux_notifications;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux_paint;
 #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
@@ -95,7 +97,7 @@ fn main() {
     let context = tauri::generate_context!();
     #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
     let context = native_ui::isolated_context(context);
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -121,6 +123,11 @@ fn main() {
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 linux_paint::watch(&window)?;
+                let grant = app.path().app_config_dir()?.join("notification-grant");
+                app.manage(NotificationGrant(grant.clone()));
+                window.with_webview(move |platform| {
+                    linux_notifications::install(&platform.inner(), grant);
+                })?;
             }
             #[cfg(target_os = "linux")]
             if let Err(error) = linux_launcher::refresh(app.handle()) {
@@ -142,22 +149,43 @@ fn main() {
         })
         .invoke_handler(desktop_commands())
         .build(context)
-        .expect("Could not start ENTRA desktop")
-        .run(|app, event| {
-            if let RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-                quit_desktop(app);
-            }
-        });
+        .expect("Could not start ENTRA desktop");
+    #[cfg(target_os = "linux")]
+    if let Ok(dir) = app.path().app_config_dir() {
+        linux_notifications::before_run(dir.join("notification-grant"));
+    }
+    app.run(|app, event| {
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+            quit_desktop(app);
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct NotificationGrant(std::path::PathBuf);
+
+// WebKitGTK reports default for a saved denial until the first permission request.
+#[tauri::command]
+fn notification_denied<R: tauri::Runtime>(webview: tauri::Webview<R>) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("Main window required".into());
+    }
+    #[cfg(any(target_os = "linux", test))]
+    if let Some(grant) = webview.try_state::<NotificationGrant>() {
+        return Ok(linux_notifications::saved_permission(&grant.0) == Some(false));
+    }
+    Ok(false)
 }
 
 fn desktop_commands<R: tauri::Runtime>(
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         daemon::notify_background,
+        notification_denied,
         daemon::connection_info,
         daemon::connect,
         daemon::restart_daemon,

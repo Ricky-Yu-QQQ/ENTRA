@@ -1,9 +1,10 @@
+import { deliverOnce } from "./tool-delivery.js";
 import { firstReceipt } from "./first-receipt.js";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryAccessError, MemoryUserPrecedenceError, MemoryVersionConflictError, type MemoryService,
   type SkillEngine } from "@entra/cognition";
 import { executionInputs, fieldSchema, TaskStatusSchema, type Skill } from "@entra/contracts";
-import { ServiceError, type SendAssistantMessage } from "@entra/core";
+import { mainDelegationRule, ServiceError, type SendAssistantMessage } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -42,7 +43,7 @@ export const runSchemas = {
 // Bump the revision for incompatible descriptions or tools registered outside
 // these schemas. Runtime credentials and transient connection state stay out.
 export const localCatalogVersion = createHash("sha256").update(JSON.stringify({
-  revision: 3,
+  revision: 4,
   inputs: Object.entries({...runSchemas,...executionInputs}).map(([name,schema])=>
     [name,zodToJsonSchema(schema)]),
 })).digest("hex");
@@ -417,13 +418,13 @@ export function createRunToolServer(
       return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
     }));
     if (!worker) mcp.registerTool("send_to_agent",{
-      description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for urgent corrections. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
+      description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for queue priority only, without interrupting active work. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({
         priority:z.boolean().optional(),deliveryMode:z.enum(["note","normal","immediate"]).optional(),
         target:z.object({type:z.enum(["agent","channel"]),id:z.string().trim().min(1).max(193)}).strict(),
         recipients:z.array(id).min(1).max(8).optional(),
       }).strict(),
-    },raw=>reply(async()=>{
+    },(raw,extra)=>reply(async()=>{
       if (raw.deliveryMode && raw.urgency && raw.deliveryMode!==raw.urgency)
         throw new ServiceError(400,"Conflicting delivery modes");
       const urgency=raw.deliveryMode??raw.urgency;
@@ -439,40 +440,49 @@ export function createRunToolServer(
           throw new ServiceError(400,"Only address current channel members");
         return context.channelTools.assign(input.recipients,input.message);
       }
-      if(input.replyTo) {
-        if(!collaboration || input.target.type!=="agent" || !input.priority)
-          throw new ServiceError(400,"A reply requires an agent target, priority and text");
-        return collaboration.reply(
-          run,
-          input.replyTo,
-          input.message,
-          input.target.id,
-          input.artifactIds,
-          historyAfterSeq,
-          () => context.authorize(true),
-        );
-      }
       if(input.target.type==="channel") {
+        if(input.replyTo) throw new ServiceError(400,"A reply requires an agent target");
         if(input.artifactIds?.length) throw new ServiceError(400,"Cross-channel attachments are not authorized");
         return publishOnce(input.requestId,["channel",input.target.id,input.message],
           ()=>context.publishChannel!(input.target.id,input.message));
       }
-      const message:SendAssistantMessage = {
-        targetAgentId:input.target.id, message:input.message, priority:input.priority, urgency:input.urgency,
-        route:"message",artifactIds:input.artifactIds,requestId:input.requestId,
-        expectsReply:input.priority,manual:true,
-      };
-      const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
-        : assistantTools.send(message);
-      return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
-        requestId:"requestId" in receipt ? receipt.requestId : input.requestId,status:"status" in receipt ? receipt.status : "delivered"};
+      const target=input.target.id;
+      const files=[...new Set(input.artifactIds)].sort();
+      return deliverOnce(database.sqlite,{conversation:run.conversationId,run:run.id,call:extra.requestId},input.requestId,
+        [target,input.replyTo,input.message,files,input.urgency??(input.priority?"normal":"note")],async requestId=>{
+          if (!context.authorize(true)) throw new ServiceError(403,"Tool access revoked");
+          if(input.replyTo) {
+            if(!collaboration || !input.priority) throw new ServiceError(400,"A reply requires an agent target, priority and text");
+            const result=await collaboration.reply(run,input.replyTo,input.message,target,input.artifactIds,historyAfterSeq,()=>context.authorize(true));
+            if(result.status==="duplicate" || (result.reason==="reply_content_conflict" && result.existingStatus==="delivered"))
+              throw new ServiceError(409,JSON.stringify({...result,code:"ALREADY_REPLIED",status:"rejected",delivered:false,
+                existingStatus:"delivered"}));
+            return {...result,clientRequestId:requestId};
+          }
+          const message:SendAssistantMessage = {
+            targetAgentId:target, message:input.message, priority:input.priority, urgency:input.urgency,
+            route:"message",artifactIds:input.artifactIds,requestId,
+            expectsReply:input.priority,manual:true,
+          };
+          const receipt=collaboration ? await collaboration.sendMessage(run,message,historyAfterSeq,()=>context.authorize(true),()=>assistantTools.send(message))
+            : assistantTools.send(message);
+          return {...receipt,accepted:"accepted" in receipt ? receipt.accepted : receipt.delivered,
+            requestId,status:"status" in receipt ? receipt.status : "delivered"};
+        }, saved=>{
+          if ("deliveryId" in saved && typeof saved.deliveryId==="string" && collaboration?.receipts.has(saved.deliveryId))
+            collaboration.getDelivery(run,saved.deliveryId,historyAfterSeq);
+          if ("taskId" in saved && typeof saved.taskId==="string" && database.getTask(saved.taskId)?.status==="CANCELLED")
+            throw new ServiceError(409,"Delivery cancelled");
+        });
     }));
 
     const { startTask, updateTask, createWorkspace, listWorkspaces } = assistantTools;
     const mutation = { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true };
 
     if (startTask) mcp.registerTool("start_task", {
-      description: taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically and takes precedence over newWorkspace. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
+      description: (kind === "main" ? mainDelegationRule +
+        " Check list_tasks and list_workspaces first. Prefer update_task for rework. Group by independent deliverable as requested. Include the request, authorization, constraints, prior actions and results, findings and remaining work. " : "") +
+        taskExample + " Create a task with a short outcome title and a Markdown description, or dispatch an existing draft by taskId. Start with a plain one-sentence summary, then list details and link files by descriptive labels. Omit both destinations to save a draft only. Supply threadId for an open workspace OR newWorkspace for a new temporary workspace name. For a follow-up, supply completed sourceTaskId and its threadId. The original workspace reopens automatically only with its threadId. newWorkspace always starts fresh, even with sourceTaskId. Multiple tasks can share a workspace. A handoff needs a new brief summarizing evidence, remaining work and sourceTaskId. dependsOn waits for successful prerequisites. Use key to distinguish identical briefs.",
       inputSchema: runSchemas.start_task,
       annotations: mutation,
     }, input => {
@@ -480,16 +490,35 @@ export function createRunToolServer(
       return result.success ? action(() => startTask(result.data)) : toolFailure(result.error.issues[0].message + " " + taskExample);
     });
 
-    const deliveryHint=" Set deliveryMode to normal to queue or immediate to prioritize (default for targeted updates when possible). Use a new UUID requestId per request and reuse it on retry.";
+    const deliveryHint=" Set deliveryMode to normal to queue or immediate to prioritize without interrupting active work. Use a new UUID requestId per request and reuse it on retry.";
     const deliveryFields={requestId:z.string().uuid().optional(),deliveryMode:z.enum(["normal","immediate"]).optional(),urgency:z.enum(["normal","immediate"]).optional()};
     function deliveryMode(input:{urgency?:"normal"|"immediate",deliveryMode?:"normal"|"immediate"}){
       if(input.urgency && input.deliveryMode && input.deliveryMode!==input.urgency) throw new ServiceError(400,"Conflicting delivery modes");
       return input.deliveryMode??input.urgency;
     }
+    function workspaceDelivery(
+      tool: "update_task" | "message_workspace", call: string | number,
+      input: {requestId?:string; taskId?:string; threadId?:string; message:string; artifactIds?:string[];
+        urgency?:"normal"|"immediate"; deliveryMode?:"normal"|"immediate"},
+      send: (key:string, mode:"normal"|"immediate") => Promise<{taskId?:string; executionId?:string; threadId?:string}>,
+    ) {
+      const mode=deliveryMode(input) ?? "normal";
+      return deliverOnce(database.sqlite, {conversation:run.conversationId,run:run.id,call}, input.requestId,
+        [tool,input.threadId,input.taskId,input.message,[...new Set(input.artifactIds)].sort(),mode], async requestId=>{
+          if (!context.authorize(true)) throw new ServiceError(403,"Tool access revoked");
+          const receipt=await send(requestId,mode);
+          return {...receipt,requestId,status:"accepted"};
+        }, saved=>{
+          const id=saved.executionId ?? saved.taskId;
+          if ((id && database.getTask(id)?.status==="CANCELLED") || (saved.threadId && database.getThread(saved.threadId)?.archivedAt))
+            throw new ServiceError(409,"Delivery unavailable");
+        });
+    }
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links." + deliveryHint,
       inputSchema: z.object({ taskId: id, ...deliveryFields, message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
-    }, input => action(() => updateTask(input.taskId,input.message,input.artifactIds,deliveryMode(input),input.requestId)));
+    }, (input,extra) => action(() => workspaceDelivery("update_task",extra.requestId,input,
+      (key,mode)=>updateTask(input.taskId,input.message,input.artifactIds,mode,key))));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -500,8 +529,8 @@ export function createRunToolServer(
     }));
 
     if (createWorkspace) mcp.registerTool("create_workspace", {
-      description: "Create an empty workspace. Set autoArchive for temporary work. Keep it open for ongoing work or when requested.",
-      inputSchema: z.object({ title, autoArchive: z.boolean().default(false) }).strict(), annotations: mutation,
+      description: "Create a temporary workspace. Only the user can retain it. Legacy autoArchive is ignored.",
+      inputSchema: z.object({ title, autoArchive: z.boolean().optional() }).strict(), annotations: mutation,
     }, ({ title, autoArchive }) => action(() => createWorkspace(title, autoArchive)));
 
     const messageWorkspace = assistantTools.messageWorkspace;
@@ -509,14 +538,13 @@ export function createRunToolServer(
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending." + deliveryHint,
       inputSchema: z.object({ threadId: id, ...deliveryFields, message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, input => action(async () => {
-      const {threadId,message,taskId,artifactIds,requestId}=input;
-      const mode=deliveryMode(input);
+    }, (input,extra) => action(() => workspaceDelivery("message_workspace",extra.requestId,input,async (requestId,mode) => {
+      const {threadId,message,taskId,artifactIds}=input;
       if(!taskId)return messageWorkspace(threadId,message,artifactIds,mode,requestId);
       if(!updateTask)throw new ServiceError(403,"Task updates unavailable");
       const result=await updateTask(taskId,message,artifactIds,mode,requestId,threadId);
       return {...result,taskId:result.executionId,trackedTaskId:taskId};
-    }));
+    })));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {
@@ -583,10 +611,20 @@ export function createRunToolServer(
     }));
 
     mcp.registerTool("task_status", {
-      description: worker ? "Check this workspace assignment by task ID." : "Read the current status and attempt count of a task started or delegated from this thread. Use a task ID from start_task, send_to_agent, or list_tasks.",
+      description: worker ? "Check this workspace assignment by task ID." : "Read status and attempts. For private tasks, git reports the managed base, current source HEAD and tracked/untracked counts relative to base. Null means unknown. Use a task ID from start_task, send_to_agent, or list_tasks.",
       inputSchema: z.object({ taskId: id }).strict(),
       annotations: readOnly,
-    }, ({ taskId }) => reply(() => context.workspace?.taskStatus(run, taskId, historyAfterSeq) ?? assistantTools.taskStatus(taskId)));
+    }, ({ taskId }) => reply(async () => {
+      const remote = context.workspace?.taskStatus(run, taskId, historyAfterSeq);
+      if (remote) return remote;
+      const status = assistantTools.taskStatus(taskId);
+      const evidence = status.task.executionContext;
+      if (!evidence || kind !== "main") return status;
+      const repository = database.getConversation(run.conversationId)?.workspacePath;
+      const git = repository && artifacts ? await artifacts.workspaceChanges(repository, evidence.workspacePath) : null;
+      if (!context.authorize(true)) throw new ServiceError(403, "Tool access changed");
+      return { task: { ...status.task, executionContext: { ...evidence, git } } };
+    }));
   }
 
   const channelTools = context.channelTools;

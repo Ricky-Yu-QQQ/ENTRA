@@ -58,7 +58,7 @@ const requestId = z.string().uuid();
 export const workspaceCall = z.object({
   hostId: WorkspaceHostIdSchema,
   originHostId: WorkspaceHostIdSchema.optional(),
-  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "channel_status", "channel_sync", "mail", "result_file", "bot_presence", "status", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
+  action: z.enum(["agents", "api", "events", "directory", "select", "rename_host", "channel_status", "channel_sync", "mail", "result_file", "bot_presence", "wake_sync", "status", "cancel", "retry", "leave", "ping", "mesh_sync", "connector_sync"]),
   data: z.unknown(),
 }).strict();
 export type WorkspaceCall = z.infer<typeof workspaceCall>;

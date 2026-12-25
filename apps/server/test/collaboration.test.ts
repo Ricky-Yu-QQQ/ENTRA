@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -181,6 +182,54 @@ it("routes a channel mention and broadcast through separate reusable member thre
       expect(replies.map(({ authorAgentId }: ChannelMessage) => authorAgentId).sort()).toEqual([lead.id, checker.id].sort());
       expect(room.members.map(({ threadId }: { threadId: string }) => threadId)).toEqual(memberIds);
     }, { timeout: 6000 });
+    const notices = async () => (await api("GET", "/api/channels?previews=1")).notifications?.[channel.id];
+    const replies = (await api("GET", path)).messages.filter((m: ChannelMessage) => m.authorAgentId);
+    const last = replies.at(-1);
+    expect(await notices()).toMatchObject({ count: 3, messageId: last.id, seq: last.seq, intent: "result" });
+    const attempt = { messageId: last.id, version: 1, client: crypto.randomUUID(), mode: "standard", zone: "UTC" };
+    const claim = (extra = {}) => api("POST", path + "/notifications/delivery", { ...attempt, ...extra });
+    // Model a single catch-up snapshot containing a result, progress and acknowledgement.
+    const db = new DatabaseSync(join(dataDir, "entra.sqlite"));
+    try {
+      const intent = db.prepare("UPDATE channel_notifications SET intent=? WHERE message_id=?");
+      intent.run("progress", replies[1].id);
+      intent.run("ack", last.id);
+      const standard = { messageId: replies[0].id, client: crypto.randomUUID() };
+      const active = { mode: "active", messageId: replies[1].id, client: crypto.randomUUID() };
+      expect.soft(await claim(standard)).toEqual({ decision: "deliver" });
+      expect.soft(await claim(active)).toEqual({ decision: "deliver" });
+      expect(await notices()).toMatchObject({
+        count: 3, messageId: last.id, candidates: {
+          standard: { messageId: replies[0].id }, active: { messageId: replies[1].id },
+        },
+      });
+      expect(await claim(standard)).toEqual({ decision: "duplicate" });
+      expect(await claim({ ...standard, client: crypto.randomUUID(), mode: "active" })).toEqual({ decision: "superseded" });
+      expect(await claim({ ...standard, client: crypto.randomUUID(), foreground: true })).toEqual({ decision: "foreground" });
+      expect(await claim({ ...standard, client: crypto.randomUUID(), start: 0, end: 1440 })).toEqual({ decision: "dnd" });
+      intent.run("attention", replies[1].id);
+      expect((await notices()).candidates.standard.messageId).toBe(replies[1].id);
+      expect(await claim({ ...standard, client: crypto.randomUUID() })).toEqual({ decision: "superseded" });
+      intent.run("result", replies[1].id);
+      intent.run("result", last.id);
+    } finally {
+      db.close();
+    }
+    expect(await claim({ foreground: true, client: crypto.randomUUID() })).toEqual({ decision: "foreground" });
+    expect(await claim({ start: 0, end: 1440, client: crypto.randomUUID() })).toEqual({ decision: "dnd" });
+    expect(await claim()).toEqual({ decision: "deliver" });
+    expect(await claim()).toEqual({ decision: "duplicate" });
+    const read = (messageId: string, status = 200) => api("POST", path + "/notifications/read", { messageId }, status);
+    await read(crypto.randomUUID(), 404);
+    await read(replies[0].id);
+    await read(replies[0].id);
+    expect(await notices()).toMatchObject({ count: 2 });
+    await read(last.id);
+    expect(await notices()).toBeUndefined();
+    expect(await claim()).toEqual({ decision: "stale" });
+    const privateIndex = (await api("GET", "/api/conversations?replies=1")).notifications;
+    for (const id of memberIds) expect(privateIndex[id]).toBeUndefined();
+    expect(privateIndex[priv.conversation.id]).toMatchObject({ intent: "result", read: false });
     const summary = lastUserPrompt();
     const context = JSON.parse(/<channel_context>\n([^\n]+)\n<\/channel_context>/u.exec(summary ?? "")![1]);
     expect(context.request.id).toBe(request.message.id);

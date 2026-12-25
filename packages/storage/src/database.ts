@@ -1169,14 +1169,18 @@ export class EntraDatabase {
       ORDER BY ${tasks.createdAt}, ${tasks.id}
     `);
   }
-  queuedTurns({agentId, conversationId}: Pick<TaskFilter, "agentId" | "conversationId">): Task[] {
-    if (!this.unified) return this.listTasks({agentId,conversationId,status:"QUEUED"});
+  queuedTurns({agentId, conversationId}: Pick<TaskFilter, "agentId" | "conversationId">, readyOnly = false): Task[] {
+    if (!this.unified && !readyOnly) return this.listTasks({agentId,conversationId,status:"QUEUED"});
     // Unassigned work acquires a thread when claimed. Once bound only turns can admit it.
-    const rows = this.sqlite.prepare(`SELECT m.id FROM turns t JOIN turn_metadata m ON t.id='turn:'||m.id
-        WHERE t.state='QUEUED' AND (:filterAgent IS NULL OR t.agent_id=:filterAgent) AND (:filterConversation IS NULL OR t.conversation_id=:filterConversation)
-      UNION ALL SELECT m.id FROM turn_metadata m WHERE pending_state='QUEUED'
+    const eligible = readyOnly ? " AND NOT EXISTS(SELECT 1 FROM automatic_dispatches d WHERE d.dispatch_id=m.id AND d.paused=1)" : "";
+    const rows = this.sqlite.prepare(this.unified ? `SELECT m.id FROM turns t JOIN turn_metadata m ON t.id='turn:'||m.id
+        WHERE t.state='QUEUED' ${eligible} AND (:filterAgent IS NULL OR t.agent_id=:filterAgent) AND (:filterConversation IS NULL OR t.conversation_id=:filterConversation)
+      UNION ALL SELECT m.id FROM turn_metadata m WHERE pending_state='QUEUED' ${eligible}
         AND (:filterAgent IS NULL OR m.agent_id=:filterAgent) AND (:filterConversation IS NULL OR m.conversation_id=:filterConversation)
-        AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||m.id)`)
+        AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.id='turn:'||m.id)` :
+      `SELECT m.id FROM tasks m WHERE m.status='QUEUED' ${eligible}
+        AND (:filterAgent IS NULL OR m.agent_id=:filterAgent) AND (:filterConversation IS NULL OR m.conversation_id=:filterConversation)
+        ORDER BY m.updated_at DESC, m.id`)
       .all({":filterAgent":agentId ?? null,":filterConversation":conversationId ?? null});
     return rows.map(({id})=>this.getTask(String(id))!);
   }

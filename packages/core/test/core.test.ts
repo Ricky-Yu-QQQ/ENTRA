@@ -11,7 +11,7 @@ import { ProviderRegistry, SimulatedProviderDriver, type SessionConfig } from "@
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  AgentService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, type ExecutionCoordinatorOptions,
+  executionLedger, AgentService, ConversationService, EventJournal, ExecutionCoordinator, RunArtifacts, type ExecutionCoordinatorOptions,
 } from "../src/index.js";
 import { ThreadCompactions } from "../src/thread-compactions.js";
 
@@ -792,6 +792,7 @@ describe("ConversationService", () => {
     await mkdir(join(repository, "docs"));
     await writeFile(join(repository, "docs", "ARCHITECTURE.md"), uncommittedRule);
     const { agents, files, driver, journal, conversations } = await setupWithAgents();
+    expect(await new RunArtifacts(files).workspaceChanges(repository, repository)).toBeNull();
     const agent = agents.createAgent({ name: "Git agent", providerId: "simulated", workspacePath: repository });
     const conversation = conversations.createConversation(agent.id, "Git");
     const create = vi.spyOn(driver, "createSession");
@@ -816,6 +817,14 @@ describe("ConversationService", () => {
       ["Workspace changes.diff", "diff"], ["tracked.txt", "file"], ["new.txt", "file"],
     ]);
     const artifacts = new RunArtifacts(files);
+    const path = create.mock.lastCall![0].worktreePath!;
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    expect(await artifacts.workspaceChanges(repository, path)).toEqual({
+      base, current: base, tracked: 1, untracked: 3,
+    });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "Next"], { cwd: repository });
+    expect((await artifacts.workspaceChanges(repository, path))?.current).not.toEqual(base);
+    expect(await readFile(join(repository, "docs", "ARCHITECTURE.md"), "utf8")).toBe(uncommittedRule);
     expect(artifacts.read(refs[0].id).content.toString()).toContain("+changed");
     expect(artifacts.read(refs[2].id).content.toString()).toBe("new file\n");
     const next = conversations.startPromptRun(conversation.id, "Review again");
@@ -1167,7 +1176,19 @@ it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async ()
   const commit = execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
   for (const variant of ["A","B","C"]) for (const memoryEnabled of [false,true]) {
     const skipReason = variant==="C" ? "Simulated provider cannot trigger native compaction" : null;
-    const usage=(requests:number|null)=>({requests,input:null,cachedInput:null,uncachedInput:null,output:null,coverage:null,gap:"no token telemetry"});
+    const usage=(requests:number|null, samples: Parameters<typeof executionLedger>[0]=[], unreported=0)=>{
+      const ledger = executionLedger(samples);
+      const known = ledger.reportedRuns > 0;
+      return {
+        requests, input:known ? ledger.inputTokens : null, cachedInput:ledger.cachedInput,
+        uncachedInput:ledger.uncachedInput, output:known ? ledger.outputTokens : null,
+        coverage:known ? ledger.coveredInput : null, cacheRate:ledger.cacheRate,
+        gap:requests===null ? "not run" : unreported ? "background token telemetry unavailable" :
+          ledger.partial ? "partial telemetry" : null,
+        runs:ledger.runs.map(({input,cachedInput,uncachedInput,output,partial}) =>
+          ({input,cachedInput,uncachedInput,output,partial})),
+      };
+    };
     const id = "fixture-0";
     const row = {schemaVersion:1,commit,fixtureId:"long-history-v1",seed:1,mode:"simulated",driver:"simulated",driverVersion:"fixture-v1",
       scenario:"idle-compaction",caseId:variant+(memoryEnabled?"-memory":"-plain"),variant,memoryEnabled,skipReason,
@@ -1216,7 +1237,15 @@ it.runIf(process.env.ENTRA_RESIDENT_REPORT)("resident idle-compaction", async ()
     const injected=fault==="missing-evidence" ? prompt.mock.calls[0][1].text.replaceAll(evidence,"[removed]") : prompt.mock.calls[0][1].text;
     row.injectedBytes=Buffer.byteLength(injected);
     row.runCount=prompt.mock.calls.length;
-    row.background=usage(calls);row.nextTurn=usage(row.runCount);row.total=usage(calls+row.runCount);
+    const turn = db.getTaskRun(runId)!;
+    // Count observed fixture callbacks only. Native model request counts
+    // cannot be inferred from the number of runs or prompt submissions.
+    row.background=usage(calls,[],calls);
+    row.nextTurn=usage(row.runCount,[turn]);
+    row.total=usage(calls+row.runCount,[turn],calls);
+    expect(row.nextTurn.input).toBe(db.getTaskRun(runId)?.traceMetrics?.inputTokens);
+    expect(row.total.input).toBe(row.nextTurn.input);
+    expect(row.total.gap).toBe(calls ? "background token telemetry unavailable" : null);
     // Simulate duplicate receipts inside the replay trace, never execute a real write.
     const writes=db.listExternalActions().map(action=>action.id);
     if(fault==="duplicate-write")writes.push("fixture-write","fixture-write");

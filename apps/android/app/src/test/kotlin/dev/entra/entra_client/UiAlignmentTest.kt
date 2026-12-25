@@ -83,6 +83,7 @@ class UiAlignmentTest {
     }
 
     @Test fun connectorLabelsAndTraceActionLabelsMatchDesktop() {
+        assertEquals("已停用", connectorPermissionSummary("outlook", "write", true))
         assertEquals("只读", connectorPermissionSummary("github", "read", false))
         assertEquals("读写 · 每次审批", connectorPermissionSummary("github", "write", false))
         assertEquals("发送邮件 · 免审批", connectorPermissionSummary("gmail", "write", true))
@@ -143,6 +144,27 @@ class UiAlignmentTest {
         assertEquals("完成任务", taskActivityLabel("completed", delivery = "reported"))
         assertEquals("已交付", taskActivityLabel("completed", delivery = "reported", reportId = "message"))
         assertEquals("派发任务", taskActivityLabel("started", delivery = "queued"))
+    }
+
+    @Test fun workspaceListsKeepUserChoicesAcrossIndexReloads() {
+        fun side(id: String, origin: String?, auto: Boolean?, archived: Boolean = false) = Thread(
+            JSONObject().put("id", id).put("agentId", "bot").put("title", id),
+            JSONObject().put("kind", "side").put("workspaceOrigin", origin).put("autoArchive", auto)
+                .put("archivedAt", if (archived) "2026-12-21" else null),
+            cached = true,
+        )
+        val kept = side("keep", "bot", false)
+        val manual = side("manual", "user", false)
+        val old = side("old", null, null)
+        val temporary = side("scratch", "bot", true)
+        val archived = kept.copy(archived = true)
+        val others = listOf(temporary, side("done", "bot", true, true), side("unknown", "bot", null),
+            kept.copy(botId = "other"), manual.copy(kind = "main"))
+        val choices = (others + listOf(manual, old, archived)).listedWorkspaces("bot")
+        assertEquals(listOf(manual, old), choices.filterNot(Thread::archived))
+        assertEquals(listOf(archived), choices.filter(Thread::archived))
+        assertEquals(listOf(kept), (others + kept).listedWorkspaces("bot"))
+        assertTrue(temporary.temporary)
     }
 
     @Test fun threadParsesRuntimeOverrideAndTranscriptParsesRoundTwoFields() {

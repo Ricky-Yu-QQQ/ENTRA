@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, test } from "./fixtures.js";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jQZkAAAAASUVORK5CYII=";
@@ -1303,7 +1307,7 @@ test("previews file URLs with spaces and balanced parentheses", async ({page}, i
   const editor = page.getByRole("textbox",{name:"消息",exact:true});
   const base = "file:///example/";
   const calls:string[]=[];
-  await page.route("**/api/message-files",route=>{
+  await page.route("**/api/message-files*",route=>{
     const {url,inline} = route.request().postDataJSON();
     calls.push(url);
     return route.fulfill({json:inline ? {src:"data:image/png;base64,"+png} :
@@ -1397,4 +1401,116 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
   await expect.poll(()=>posts).toBe(2);
   await page.unrouteAll({behavior:"wait"});
   expect(probes).toEqual(["/api/runtime/capabilities"]);
+});
+
+test("expires chat errors five seconds after the latest failure including repeats and dismissals", async ({page},info) => {
+  await page.route("**/api/message-files*", route => route.fulfill({status:403, json:{
+    message:route.request().postDataJSON().url.endsWith(".txt") ? "Other error" : "File access denied",
+  }}));
+  const editor = page.locator(".composer textarea");
+  await editor.fill("Fixture reply: [报告](file:///example/report.md) [视频](file:///example/demo.mp4) [其他](file:///example/other.txt)");
+  await editor.press("Enter");
+  const reply = page.locator("article.message-turn.assistant").last();
+  await expect(reply.getByRole("button",{name:"视频"})).toBeEnabled();
+  const toast = page.locator(".toast.workspace-alert");
+  const now = Date.now();
+  await page.clock.install({time:now});
+  await page.clock.pauseAt(now + 1000);
+  async function fail(name:string) {
+    const button = reply.getByRole("button",{name,exact:true});
+    await button.click();
+    await expect(button).toBeEnabled();
+    await expect(toast).toHaveText(name === "其他" ? "Other error" : "File access denied");
+  }
+  async function expire() {
+    await page.clock.fastForward(4999);
+    await expect(toast).toBeVisible();
+    await page.clock.fastForward(1);
+    await expect(toast).toHaveCount(0);
+  }
+  await fail("报告");
+  await page.screenshot({path:info.outputPath("error-visible.png")});
+  await expire();
+  await page.screenshot({path:info.outputPath("error-expired.png")});
+  await fail("视频");
+  await expire();
+  for (const next of ["其他","报告","dismiss"]) {
+    await fail("报告");
+    await page.clock.fastForward(2000);
+    if (next === "dismiss") {
+      await toast.getByRole("button",{name:"关闭提示"}).click();
+      await expect(toast).toHaveCount(0);
+    }
+    await page.clock.fastForward(1000);
+    await fail(next === "dismiss" ? "报告" : next);
+    await expire();
+  }
+});
+
+test("opens only the clicked local absolute reference without granting inline access", async ({page},info) => {
+  const root = await mkdtemp(join(tmpdir(),"entra-click-"));
+  try {
+    const file = join(root,"报告 test.md").replaceAll("\\","/");
+    const image = join(root,"private.png");
+    await writeFile(file,"# Click preview");
+    await writeFile(image,Buffer.from(png,"base64"));
+    const requests:boolean[] = [];
+    page.on("response", response => {
+      if (response.url().includes("/api/message-files")) requests.push(response.request().postDataJSON().inline);
+    });
+    const editor = page.locator(".composer textarea");
+    await editor.fill("Fixture reply: [路径](<"+file+">) [文件]("+pathToFileURL(file)+") ![图片]("+pathToFileURL(image)+") [缺失]("+file+".missing)");
+    await editor.press("Enter");
+    const reply = page.locator("article.message-turn.assistant").last();
+    const photo = reply.getByRole("button",{name:"图片"});
+    await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
+    expect(requests).toEqual([true]);
+    for (const name of ["路径","文件"]) {
+      await reply.getByRole("button",{name,exact:true}).click();
+      await expect(page.locator(".artifact-dialog h1")).toHaveText("Click preview");
+      await page.screenshot({path:info.outputPath(name+".png")});
+      await page.keyboard.press("Escape");
+    }
+    await photo.click();
+    await expect(page.getByRole("dialog",{name:"private.png"}).locator("img")).toHaveJSProperty("naturalWidth",1);
+    await page.reload();
+    await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
+    await reply.getByRole("button",{name:"缺失"}).click();
+    await expect(page.locator(".toast.workspace-alert")).toHaveText("File not found");
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("never retries remote message files locally on denial, absence or disconnect", async ({page}) => {
+  const host = "a".repeat(64);
+  const messageId = crypto.randomUUID();
+  const url = pathToFileURL(import.meta.filename).href;
+  const conversationId = page.url().split("/").at(-1);
+  await page.route("**/api/conversations/*/messages?*", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.messages.push({ id:host+"~"+messageId, role:"assistant", conversationId, artifacts:[],
+      content:"[远端文件]("+url+")", createdAt:new Date().toISOString() });
+    await route.fulfill({response,json:data});
+  });
+  const local:string[] = [];
+  page.on("request",req => {
+    if (req.url().includes("/api/message-files")) local.push(req.url());
+  });
+  const relay = "/api/workspace/hosts/"+host+"/relay";
+  let status = 403;
+  await page.route("**"+relay, async route => {
+    if (route.request().postDataJSON().resource !== "message-files") return route.continue();
+    await route.fulfill({status,json:{message:status === 503 ? "The target host is offline" : "File unavailable"}});
+  });
+  await page.reload();
+  const button = page.getByRole("button",{name:"远端文件",exact:true});
+  for (status of [403,404,503]) {
+    const response = page.waitForResponse(r => r.url().endsWith(relay) && r.status() === status);
+    await button.click();
+    expect((await response).request().postDataJSON()).toEqual({
+      method:"POST",resource:"message-files",body:{messageId,url,inline:false},
+    });
+    await expect(button).toBeEnabled();
+    expect(local).toEqual([]);
+  }
 });

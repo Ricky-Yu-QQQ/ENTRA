@@ -1,4 +1,5 @@
-import {deliveryDecision,deliveryInput} from "./notification-delivery.js";
+import { WakeSettingsSchema, WakeControlSchema } from "@entra/contracts";
+import {conversationNotifications,deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
@@ -662,9 +663,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             ? { outcomes, tasks, routines, journal, messaging: assistantMessaging } : undefined,
           waits, workspace: workspaceDelegations,
           assistantTools: assistantMessaging.tools(context.run, context.historyAfterSeq, conversations, tasks,
-            (...args) => execution!.steerTask(...args),
             () => execution!.beforeDispatch(context.run),
-            () => execution!.endHandoff(context.run.id)),
+            () => execution!.endHandoff(context.run.id),
+            id => !privacy.hidden(id) && context.readThreadHistory?.(id) === 0),
           channelTools: channels.tools(context.run),
         }),
         onConversationReleased: (conversationId) => tasks.drainQueued(conversationId),
@@ -1825,6 +1826,40 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         input.modelName === undefined ? undefined : input), false) };
     });
 
+    const visibleWakeChain = (chain: string) => !privacy.hidden(chain) && !database!.sqlite
+      .prepare("SELECT dispatch_id FROM automatic_dispatches WHERE causal_chain_id=?")
+      .all(chain).some(row => privacy.hidden(String(row.dispatch_id)));
+    const wakeSummary = (limit?:number) => {
+      const result = tasks.automaticWakes(limit);
+      const paused=result.paused.filter(row=>visibleWakeChain(String(row.chain))).map(row=>{
+        const db=database!.sqlite;
+        const summary=db.prepare(`SELECT t.title FROM automatic_dispatches d JOIN tasks t ON d.dispatch_id=t.id
+          WHERE d.causal_chain_id=? AND d.cycle=? AND d.claimed=0 AND t.status='QUEUED' ORDER BY d.rowid LIMIT 8`)
+          .all(row.chain,row.cycle).map(r=>String(r.title).slice(0,120));
+        const history=db.prepare(`SELECT d.cycle,t.title,t.status FROM automatic_dispatches d JOIN tasks t ON d.dispatch_id=t.id
+          WHERE d.causal_chain_id=? AND d.claimed=1 ORDER BY d.rowid DESC LIMIT 128`).all(row.chain)
+          .map(r=>[r.cycle,String(r.title).slice(0,120),r.status].join(" · "));
+        return {...row,summary,history};
+      });
+      const late=database!.sqlite.prepare(`SELECT d.causal_chain_id,d.cycle,d.dispatch_id,d.parent_event_id
+        FROM automatic_dispatches d JOIN wake_cycles c ON c.chain=d.causal_chain_id
+        WHERE d.paused=1 AND d.claimed=0 AND d.cycle<c.cycle ORDER BY d.rowid DESC LIMIT 128`).all()
+        .filter(r=>visibleWakeChain(String(r.causal_chain_id)) && !privacy.hidden(String(r.parent_event_id)))
+        .map(r=>({cycle:r.cycle,event:r.dispatch_id,parent:r.parent_event_id}));
+      return {...result,paused,...(late.length ? {late} : {})};
+    };
+    // The same authenticated owner and paired-device boundary as task actions.
+    routes.get("/api/automatic-wakes", () => wakeSummary());
+    routes.post("/api/automatic-wakes", request => {
+      const {limit} = parseBody(WakeSettingsSchema,request.body);
+      return wakeSummary(limit);
+    });
+    routes.post("/api/automatic-wakes/control", request => {
+      const input = parseBody(WakeControlSchema,request.body);
+      if (!visibleWakeChain(input.chain)) throw new ServiceError(409,"Stale automatic chain control");
+      return tasks.controlWake(input.chain,input.cycle,input.action,input.requestId);
+    });
+
     routes.get("/api/tasks", (request) => {
       const { view, ...filter } = parseBody(taskQuery, request.query);
       if (filter.status === "FOR_REVIEW") {
@@ -1848,7 +1883,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const messages = assistantMessaging.taskMessages(task);
       const externalActions = work.filter(item=>!privacy.hidden(item.id)).flatMap(item=>
         database!.listExternalActions(item.id).filter(row=>row.idempotencyKey.startsWith("connector:")).map(actionSummary));
-      return { task, externalActions, peerUsage: workspaceDelegations.usageFor(id), usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
+      return { task, externalActions, peerUsage: workspaceDelegations.usageFor(id, key=>privacy.hidden(key)), usage: taskLedger(database!, id, runId => privacy.hidden(runId)), input: messages.input, dispatch: messages.dispatch, reports: messages.reports,
         sourceTaskId: database!.taskSource(id), dependsOn: database!.taskDependencies(id),
         workspaceTitle: task.conversationId ? database!.getConversation(task.conversationId)?.title : undefined,
         canUpdate: tasks.isTrackedTask(task) && assistantMessaging.canUpdateTask(task),
@@ -2149,11 +2184,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           conversations: conversations.listConversations().filter(c=>!internal.has(c.id) && !privacy.hidden(c.id)),
           ...(query.threads === "1" ? { threads: database!.listThreads().filter(t=>!internal.has(t.id) && !privacy.hidden(t.id)), waitingConversationIds: tasks.workspacesWaitingForInput().filter(id=>!privacy.hidden(id)) } : {}),
           ...(query.replies === "1" ? {
-            notifications: Object.fromEntries(database!.sqlite.prepare(`SELECT m.conversation_id AS thread,
-              n.message_id AS messageId,n.intent,n.version,n.read_at AS readAt,max(m.seq) AS seq
-              FROM message_notifications n JOIN messages m ON m.id=n.message_id GROUP BY m.conversation_id`).all()
-              .filter(row=>!internal.has(row.thread) && !privacy.hidden(String(row.thread)))
-              .map(row=>[row.thread,{messageId:row.messageId,seq:row.seq,version:row.version,intent:row.intent,read:!!row.readAt}])),
+            notifications: conversationNotifications(database!.sqlite, id => !internal.has(id) && !privacy.hidden(id)),
             replySeqs: Object.fromEntries(Object.entries(database!.latestAssistantReplies(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.previews === "1" ? { previews: Object.fromEntries(Object.entries(database!.latestConversationPreviews(privacy.hiddenMessageSources())).filter(([id])=>!privacy.hidden(id))) } : {}),
           ...(query.cursor === "1" ? journal.snapshot() : {}),
@@ -2226,6 +2257,31 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
     routes.get<{ Querystring: { previews?: string } }>("/api/channels", ({ query, headers }) =>
       peers.index(query.previews === "1", headers["x-entra-receipt"] === "1"));
+    routes.post("/api/channels/:id/notifications/delivery", request => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(deliveryInput, request.body);
+      const remote = peers.remote(id, "POST", "/notifications/delivery", input);
+      if (remote) return remote;
+      if (database!.getChannel(id)?.archivedAt) return { decision: "stale" };
+      const actor = request.authPrincipal?.kind === "device" ? request.authPrincipal.deviceId : "user";
+      return deliveryDecision(database!.sqlite, id, actor, input, new Date(), "channel");
+    });
+    routes.post("/api/channels/:id/notifications/read", request => {
+      const { id } = parseBody(idParams, request.params);
+      const input = parseBody(z.object({ messageId: z.string().min(1).max(200) }).strict(), request.body);
+      const remote = peers.remote(id, "POST", "/notifications/read", input);
+      if (remote) return remote;
+      const message = database!.getChannelMessage(input.messageId);
+      if (message?.channelId !== id) throw new ServiceError(404, "Message unavailable");
+      return journal.commit(append => {
+        const now = new Date().toISOString();
+        const updated = database!.sqlite.prepare(`UPDATE channel_notifications SET read_at=?,version=version+1
+          WHERE read_at IS NULL AND message_id IN (SELECT id FROM channel_messages WHERE channel_id=? AND seq<=?)`)
+          .run(now, id, message.seq);
+        if (updated.changes) append({ id: randomUUID(), type: "workspace_updated", createdAt: now, payload: {} });
+        return { read: true };
+      });
+    });
     routes.post("/api/channels", async (request, reply) => {
       const input = parseBody(channelBody,request.body);
       await peers.resolve(input.memberIds);
@@ -2322,7 +2378,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
         if (query.replyParts !== "1") return response;
         return {
           ...response, replyParts, replyPositions,
-          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id),
+          canReplyToParts: true, queuedPrompts: conversations.queuedChatPrompts(params.id, visibleIds),
           promptFailures: await promptFailures(params.id, messages),
         };
       },
@@ -2412,7 +2468,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!run) throw new ServiceError(404, "Run not found");
       return { run: { id: run.id, taskId: run.taskId } };
     });
-    routes.post("/api/message-files", async (request,reply) => {
+    routes.post<{ Querystring: { open?: string } }>("/api/message-files", async (request,reply) => {
       requireAdmin(request);
       const {messageId,url,inline} = parseBody(z.object({
         messageId:z.string().uuid(), url:z.string().max(4096), inline:z.boolean(),
@@ -2428,9 +2484,13 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const roots = (process.env.ENTRA_MESSAGE_FILE_ROOTS ?? "").split(delimiter);
       const workspace = run.worktreePath || database!.getConversation(run.conversationId)?.workspacePath;
       if (workspace && !request.headers["x-entra-receipt"]) roots.push(workspace);
-      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline);
+      const localOpen = !inline && request.query.open === "local" && !request.headers["x-entra-receipt"]
+        && isLocalDebugRequest(request, app.server.address()) && (localDebug || await canDebugLocally(getPort()));
+      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline,localOpen);
       reply.header("Cache-Control","no-store");
       if (inline) return {src:"data:"+file.mime+";base64,"+file.buffer.toString("base64")};
+      // A local selection is private to this response, never a shareable artifact.
+      if (file.privatePreview) return {name:file.name,mimeType:file.mime,content:file.buffer.toString("base64")};
       return artifacts.importArtifact(file.name,"file",file.buffer,file.mime,maxChatAttachmentBytes);
     });
     routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {

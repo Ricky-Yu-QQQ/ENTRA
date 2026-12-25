@@ -153,6 +153,15 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(reports()).toHaveLength(0);
       const pendingReview = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
+        if (mode === "wait_for all") {
+          const sources = pendingReview.sqlite.prepare(`SELECT source,chain,cycle,result FROM wake_sources WHERE wait_id=?`).all(fanIn.waitId);
+          expect(sources).toHaveLength(2);
+          for (const item of parallel) {
+            const source = sources.find(row => row.source === item.taskId);
+            expect(source).toMatchObject({cycle:1,chain:pendingReview.getTaskRun(origin)!.taskId,result:expect.any(String)});
+            expect(pendingReview.getMessage(String(source!.result))?.assistantInteraction?.taskId).toBe(item.taskId);
+          }
+        }
         const receipt = pendingReview.sqlite.prepare(`SELECT state,attempts,accepted_at,first_action_at FROM first_receipts
           WHERE id='ack:'||(SELECT task_id FROM task_runs WHERE id=?)`).get(origin);
         expect(receipt).toMatchObject({state:"accepted",attempts:1});
@@ -241,6 +250,20 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
         expect(item.messageId).toBeTruthy();
       }
       expect(combined).not.toContain("internal process only");
+      const inventory = (await api("GET","/api/tasks/"+taskId)).usage;
+      const worker = inventory.runs.find((run:{id:string})=>run.id===sideRun());
+      expect(worker.waits).toContainEqual({id:stage.waitId,state:"finished"});
+      if(mode==="automatic") expect(worker.catalogBytes).toBeGreaterThan(0);
+      const reviews = await Promise.all(parallel.map(async ({taskId}) => {
+        const {usage} = await api("GET","/api/tasks/"+taskId);
+        expect(JSON.stringify(usage)).not.toContain("Parallel check");
+        const review = usage.runs.filter((run:{role:string}) => run.role.includes("review"));
+        expect(review).toHaveLength(1);
+        expect(review[0].sources.map((s:{taskId:string})=>s.taskId).sort()).toEqual(results.map((p:{taskId:string})=>p.taskId).sort());
+        expect(review[0].wakeInputs).toBeGreaterThanOrEqual(2);
+        return review[0].id;
+      }));
+      expect(new Set(reviews).size).toBe(1);
       await app.close();
       const db = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
@@ -517,3 +540,19 @@ it("isolates timer and all resume prompts from user messages, history search, pr
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("ignores late waits from an earlier cycle in the due scan",async()=>{
+  const { BackgroundWaits }=await import("../src/background-waits.js");
+  const { DispatchChain }=await import("@entra/core");
+  const db=new EntraDatabase();
+  try {
+    const waits=new BackgroundWaits(db,{} as never,{} as never,{} as never,{} as never,{} as never);
+    const chain=new DispatchChain(db.sqlite,1);
+    for(const id of ["first","next"]){chain.link(id,"root","normal");chain.claim(id)}
+    chain.control("root",1,"continue","request");
+    chain.link("late","first","normal");
+    db.sqlite.exec("PRAGMA foreign_keys=OFF; INSERT INTO background_waits VALUES('late','chat','run','{}',0,0,'waiting',NULL); PRAGMA foreign_keys=ON");
+    waits.tick();
+    expect(db.sqlite.prepare("SELECT next_check FROM background_waits WHERE id='late'").get()?.next_check).toBe(0);
+  } finally {db.close()}
+});

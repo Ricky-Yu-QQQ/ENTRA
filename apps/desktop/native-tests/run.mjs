@@ -782,13 +782,28 @@ test("macOS shows workspace approval without a progress report", async (t) => {
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("bundled daemon", () => host.api("health"));
-  const { agent, conversation } = await host.api("agents", { body: {
+  await verifyCandidateWindow(win, host);
+  const { agent } = await host.api("agents", { body: {
     name: "Progress Bot", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN",
   } });
-  await prompt(host, conversation, "Fixture start a workspace", "COMPLETED");
   await win.click(agent.name, { root: ".chat-list" });
+  await win.click(null, { selector: composer });
+  await win.replaceText(composer, "Fixture start a workspace");
+  await win.key("\r", 36);
+  await win.text(".task-approval-notice", "批准");
+  const dispatch = ".transcript .message-activity button.timeline-summary:not(:disabled):has(.timeline-task-name)";
+  await win.text(dispatch, "安装包验收");
   await win.click("会话列表");
-  await win.click("安装包验收", { root: ".workspace-popover-panel" });
+  await win.text(".workspace-popover-panel", agent.name);
+  assert.equal(await win.evaluate(() => !!document.querySelector('.workspace-popover-panel [aria-label="安装包验收"]')), false);
+  await win.key("\u001b", 53);
+  await waitFor("workspace picker to close", async () => !await win.read(".workspace-popover-panel", "visible"));
+  await win.evaluate(selector => {
+    document.querySelector(selector).scrollIntoView({ block: "center", behavior: "instant" });
+    return true;
+  }, dispatch);
+  await win.click(null, { selector: dispatch });
+  await win.text(".chat-workspace-title", "安装包验收");
   await win.text(".chat-approval", "批准");
   assert.equal(await win.evaluate(() => document.querySelector(".transcript").innerText.includes("上报任务进度")), false);
   assert.equal(await win.evaluate(() => document.querySelectorAll(".transcript .workspace-delivery").length), 0);

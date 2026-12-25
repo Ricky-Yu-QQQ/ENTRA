@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AgentCloudIdentitySchema, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, GitHubDeliverySchema, GitHubRuleSchema,
+import { ActiveConnectorKindSchema, AgentCloudIdentitySchema, ConnectorAccountSchema, ConnectorGrantSchema, ConnectorKindSchema, GitHubDeliverySchema, GitHubRuleSchema,
   WorkspaceHostIdSchema, WorkspaceItemIdSchema, parseWorkspaceItemId, workspaceItemId, type ConnectorBotInfo } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 import { z } from "zod";
@@ -127,7 +127,7 @@ export class ConnectorReplica<T extends State> {
   private values(state: T, id: string) {
     const result = new Map<string, Item>();
     const account = state.accounts.find(a => a.id === id);
-    if (!account) return result;
+    if (!account || account.kind === "outlook") return result;
     const app = account.oauth ? state.applications[account.kind] ?? this.application(account.kind) : undefined;
     result.set("account", { kind: "account", account, app,
       webhook: account.kind === "github" && (this.webhook() || !!state.replica?.webhooks.includes(id)) });
@@ -144,7 +144,7 @@ export class ConnectorReplica<T extends State> {
   track(before: T, after: T) {
     if (!after.replica) return;
     const m = after.replica = structuredClone(after.replica);
-    for (const kind of ConnectorKindSchema.options) {
+    for (const kind of ActiveConnectorKindSchema.options) {
       if (before.applications[kind] !== after.applications[kind]) {
         m.importedApps = m.importedApps.filter(k => k !== kind);
         m.appVersions[kind] = this.next().stamp;
@@ -152,6 +152,7 @@ export class ConnectorReplica<T extends State> {
     }
     for (const id of new Set([...before.accounts, ...after.accounts].map(a => a.id))) {
       const old = this.values(before, id), current = this.values(after, id);
+      if (!current.size && !old.size) continue;
       if (!current.size && old.size) {
         m.tickets = m.tickets.filter(t => t.connectionId !== id);
         m.imported = m.imported.filter(v => v !== id);
@@ -224,13 +225,13 @@ export class ConnectorReplica<T extends State> {
     if (!m || workspace !== m.workspace || workspace !== this.hosts.connectorDirectory().workspace) {
       throw new ServiceError(403, "Connector workspace changed");
     }
-    const accounts = state.accounts.filter(a => !this.blocked(a.id, peer)).map(a => ConnectorAccountSchema.parse(a));
+    const accounts = state.accounts.filter(a => a.kind !== "outlook" && !this.blocked(a.id, peer)).map(a => ConnectorAccountSchema.parse(a));
     const result: Sync = { workspace, accounts, member: { id: this.self, accounts: accounts.map(a => a.id), bots: this.bots() },
       updates: [], removed: [], blocked: [] };
     // Only saved workspace settings go in the encrypted reply. Environment
     // defaults and account tokens are never published in the app directory.
     result.applications = {};
-    if (knownApps) for (const kind of ConnectorKindSchema.options) {
+    if (knownApps) for (const kind of ActiveConnectorKindSchema.options) {
       const stamp = m.appVersions[kind];
       if (stamp && stamp > (knownApps[kind] ?? "")) result.applications[kind] = { stamp, app: state.applications[kind] };
     }
@@ -269,7 +270,7 @@ export class ConnectorReplica<T extends State> {
     }
     // Seed pre-upgrade settings once, below any explicit change or deletion.
     const saved = this.read();
-    const missing = ConnectorKindSchema.options.filter(kind => saved.applications[kind] &&
+    const missing = ActiveConnectorKindSchema.options.filter(kind => saved.applications[kind] &&
       !saved.replica!.appVersions[kind] && !saved.replica!.importedApps.includes(kind));
     if (missing.length) {
       const replica = structuredClone(saved.replica!);
@@ -295,6 +296,7 @@ export class ConnectorReplica<T extends State> {
 
   setBlocked(id: string, host: string, blocked: boolean) {
     const state = this.read();
+    if (state.accounts.some(a => a.id === id && a.kind === "outlook")) throw new ServiceError(410, "Outlook is retired.");
     if (!state.replica?.versions[id] || !this.hosts.connectorDirectory().peers.some(p => p.id === host)) {
       throw new ServiceError(404, "Unknown connector or host");
     }
@@ -324,7 +326,9 @@ export class ConnectorReplica<T extends State> {
   }
 
   async join(id: string) {
-    if (this.read().accounts.some(a => a.id === id)) return;
+    const local = this.read().accounts.find(a => a.id === id);
+    if (local?.kind === "outlook") throw new ServiceError(410, "Outlook is retired.");
+    if (local) return;
     const { peers } = this.hosts.connectorDirectory();
     for (const peer of peers) if (peer.online && this.catalogs.get(peer.id)?.some(a => a.id === id)) {
       try { await this.pull(peer, id); } catch (error) {
@@ -338,7 +342,7 @@ export class ConnectorReplica<T extends State> {
   private async pull(peer: Peer, join?: string) {
     const generation = this.generation;
     const state = this.read(), m = state.replica!;
-    const wanted = Object.fromEntries(state.accounts.filter(a => !this.blocked(a.id, peer.id)).map(a => [a.id, this.digest(m, a.id)]));
+    const wanted = Object.fromEntries(state.accounts.filter(a => a.kind !== "outlook" && !this.blocked(a.id, peer.id)).map(a => [a.id, this.digest(m, a.id)]));
     if (join) wanted[join] = "";
     // Older peers strictly validate requests. Discover support with the old
     // request shape before asking for changed app versions on this link.
@@ -362,12 +366,15 @@ export class ConnectorReplica<T extends State> {
       this.appPeers.delete(peer.id);
       throw error;
     }
+    const retired = new Set(reply.accounts.filter(a => a.kind === "outlook").map(a => a.id));
+    reply.accounts = reply.accounts.filter(a => !retired.has(a.id));
+    reply.member.accounts = reply.member.accounts.filter(id => !retired.has(id));
     const catalogChanged = JSON.stringify(this.catalogs.get(peer.id) ?? []) !== JSON.stringify(reply.accounts);
     this.catalogs.set(peer.id, reply.accounts);
     const current = this.read();
     const previous = current.replica!.members.find(v => v.id === peer.id);
     let changed = JSON.stringify(previous) !== JSON.stringify(reply.member);
-    const newer = ConnectorKindSchema.options.filter(kind =>
+    const newer = ActiveConnectorKindSchema.options.filter(kind =>
       (reply.applications?.[kind]?.stamp ?? "") > (current.replica!.appVersions[kind] ?? ""));
     if (!changed && !newer.length && !reply.removed.length && !reply.blocked.length && !reply.updates.length) {
       if (catalogChanged) this.changed();
@@ -411,6 +418,8 @@ export class ConnectorReplica<T extends State> {
         if (r.key === "account") {
           if (r.value?.kind !== "account" || r.value.account.id !== id) throw new Error("Invalid shared account");
           const { account, app, webhook } = r.value;
+          if (account.kind === "outlook") throw new Error("Outlook is retired");
+          if (app) validateApplication(account.kind, app);
           const local = next.accounts.find(a => a.id === id);
           if (local && (local.kind !== account.kind || local.subject !== account.subject)) throw new Error("Account changed");
           if (next.accounts.some(a => a.id !== id && a.kind === account.kind && a.subject === account.subject)) {

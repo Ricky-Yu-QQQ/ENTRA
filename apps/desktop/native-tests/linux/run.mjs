@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 const { values } = parseArgs({ options: { app: { type: "string" }, case: { type: "string" } } });
 assert.equal(process.platform, "linux", "Use a Linux X11 session for the screen regression");
 assert.ok(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, "X11 and a D-Bus session are required");
-assert.ok(values.case === undefined || ["new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "trace-load", "trace-reader", "usage-selection"].includes(values.case),
+assert.ok(values.case === undefined || ["draft-undo", "new-agent", "remote-profile", "clipboard-chat", "local-stream-scroll", "trace-load", "trace-reader", "usage-selection"].includes(values.case),
   "Unknown Linux window case");
 
 const desktop = resolve(import.meta.dirname, "../..");
@@ -86,7 +86,14 @@ async function runScreen(caseName, { url, dataDir }, ...args) {
   const { port } = new URL(url);
   const python = fileURLToPath(new URL("./screen.py", import.meta.url));
   const check = spawn("/usr/bin/python3", [python, caseName, binary, screenshots, ...args], {
-    cwd: repository, env: { ...env, ENTRA_DESKTOP_PORT: port, ...(dataDir ? { ENTRA_DATA_DIR: dataDir } : {}) },
+    cwd: repository,
+    env: {
+      ...env,
+      // WebKitGTK persists the channel cost acknowledgement across windows.
+      XDG_DATA_HOME: join(temporary, "data", caseName),
+      ENTRA_DESKTOP_PORT: port,
+      ...(dataDir ? { ENTRA_DATA_DIR: dataDir } : {}),
+    },
     stdio: "inherit",
   });
   const [code] = await once(check, "exit");
@@ -130,13 +137,14 @@ try {
     await request(local, `conversations/${side.id}/prompt`, { content: "Fixture reply: Reader history\n\n" + "Earlier message.\n\n".repeat(36) });
     await runScreen("trace-reader", local, name, side.id);
   }
-  if (!values.case || values.case === "local-stream-scroll") {
+  for (const scenario of ["local-stream-scroll", "draft-undo"]) {
+    if (values.case && values.case !== scenario) continue;
     const local = { url: await startFixture("server") };
     const name = "Linux Local Scroll Bot";
     const { conversation, agent } = await (await request(local, "agents", {
       name, providerId: "codex-app-server", greetingLanguage: "zh-CN",
     })).json();
-    await request(local, `conversations/${conversation.id}/prompt`, {
+    if (scenario === "local-stream-scroll") await request(local, `conversations/${conversation.id}/prompt`, {
       content: "Fixture reply: History seeded\n\n" + "Earlier message for scroll history.\n\n".repeat(32),
     });
     const second = await (await request(local, "agents", {
@@ -145,7 +153,8 @@ try {
     const { channel } = await (await request(local, "channels", {
       title: "Linux Scroll Room", memberIds: [agent.id, second.agent.id],
     })).json();
-    await runScreen("local-stream-scroll", local, name, conversation.id, channel.id);
+    if (scenario === "draft-undo") await runScreen(scenario, local, name);
+    else await runScreen(scenario, local, name, conversation.id, channel.id);
   }
   if (!values.case || values.case === "remote-profile") {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);

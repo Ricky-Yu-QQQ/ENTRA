@@ -1154,10 +1154,9 @@ internal class Workbench(
         it.botId == botId && it.kind == "main" && !it.archived
     }.maxByOrNull(Thread::updated)
 
-    fun workspaces(botId: String): List<Thread> = threads.filter { it.botId == botId && it.kind == "side" }
-        .sortedByDescending(Thread::updated)
+    fun workspaces(botId: String): List<Thread> = threads.listedWorkspaces(botId)
 
-    private fun visibleThreads(botId: String) = threads.filter { it.botId == botId && it.kind != "channel" && !it.archived }
+    private fun visibleThreads(botId: String) = threads.filter { it.botId == botId && it.kind != "channel" && !it.archived && !it.temporary }
 
     fun sidebarThread(botId: String): Thread? {
         val choices = visibleThreads(botId)

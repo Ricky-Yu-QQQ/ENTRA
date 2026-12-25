@@ -849,6 +849,73 @@ it("creates a Bot and its main chat on a peer exactly once across a lost respons
   }
 });
 
+it("recovers a quoted queue entry and its attachment after the paired sender reconnects", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-chat-assets-"));
+  const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
+  let first = createEntraServer({ ...options, dataDir: join(root, "sender") });
+  const second = createEntraServer({ ...options, dataDir: join(root, "owner") });
+  async function api(app: FastifyInstance, url: string, method: "GET" | "POST" = "GET", payload?: object, status = 200) {
+    const response = await app.inject({ method, url: "/api/" + url, payload, headers: { authorization: `Bearer ${app.authToken}` } });
+    expect(response.statusCode, response.body).toBe(status);
+    return response.body ? response.json() : undefined;
+  }
+  try {
+    const [, endpoint] = await Promise.all([first.listen({ host: "127.0.0.1", port: 0 }), second.listen({ host: "127.0.0.1", port: 0 })]);
+    const peer = await api(second, "agents", "POST", { name: "Attachment Bot", providerId: "simulated", greetingLanguage: "en" }, 201);
+    const { invite } = await api(second, "workspace/invites", "POST", { endpoint }, 201);
+    await api(first, "workspace/join", "POST", invite, 204);
+    const { hostId } = await api(second, "workspace");
+    await vi.waitFor(async () => expect((await api(first, "workspace")).hosts)
+      .toContainEqual(expect.objectContaining({ id: hostId, online: true })), { timeout: 6_000 });
+    const relay = `workspace/hosts/${hostId}/relay`;
+    const chat = peer.conversation.id;
+
+    const call = (resource: string, body?: object, status = 200) =>
+      api(first, relay, "POST", { method: body ? "POST" : "GET", resource, body }, status);
+    const path = `conversations/${chat}`;
+    const history = () => call(path + "/messages?replyParts=1&limit=30&historyVersion=0");
+    const active = await call(path + "/prompt", { content: "Request approval for the fixture inspection" });
+    const trace = () => call(`runs/${active.runId}/trace`);
+    const pending = await vi.waitFor(async () => {
+      expect((await trace()).run.status).toBe("WAITING_APPROVAL");
+      return history();
+    }, { timeout: 5000 });
+    const quote = pending.messages.find((m: { role: string }) => m.role === "user");
+    const file = { name: "fixture.txt", mimeType: "text/plain", bytes: Buffer.from("original bytes").toString("base64") };
+    const body = { runId: randomUUID(), content: "Review this", allowFollowUp: true,
+      replyToMessageId: quote.id, attachments: [file] };
+    const receipt = await call(path + "/prompt", body);
+    expect(receipt).toMatchObject({ delivery: "queued", requestId: body.runId });
+    await first.close();
+    first = createEntraServer({ ...options, dataDir: join(root, "sender") });
+    await first.listen({ host: "127.0.0.1", port: 0 });
+    await vi.waitFor(async () => expect((await api(first, "workspace")).hosts)
+      .toContainEqual(expect.objectContaining({ id: hostId, online: true })), { timeout: 6000 });
+    const recovered = await history();
+    expect((await trace()).run.status).toBe("WAITING_APPROVAL");
+    expect(recovered.queuedPrompts).toMatchObject([{ id: body.runId, replyToMessageId: quote.id,
+      artifacts: [{ name: file.name }] }]);
+    expect(recovered.queuedPrompts[0]).not.toHaveProperty("replyToContent");
+    const delta = await call(path + "/messages?replyParts=1&limit=30&historyVersion=" + recovered.historyVersion);
+    expect(delta.messages).toEqual([]);
+    expect(delta.queuedPrompts).toEqual(recovered.queuedPrompts);
+    expect(await call(path + "/prompt", body)).toEqual(receipt);
+    await call(path + "/prompt", { ...body, replyToMessageId: undefined }, 409);
+    const asset = recovered.queuedPrompts[0].artifacts[0];
+    expect(await call(`artifacts/${asset.id}?encoding=base64`)).toEqual({ content: file.bytes });
+    await call(path + "/cancel", { runId: active.runId });
+    await vi.waitFor(async () => {
+      const view = await history();
+      expect(view.queuedPrompts).toEqual([]);
+      expect(view.messages.filter((m: { content: string }) => m.content === body.content))
+        .toMatchObject([{ replyToMessageId: quote.id, artifacts: [{ id: asset.id }] }]);
+    }, { timeout: 5000 });
+  } finally {
+    await Promise.allSettled([first.close(), second.close()]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("writes chat attachments on the owning host and keeps them through a remote edit", async () => {
   const root = await mkdtemp(join(tmpdir(), "entra-chat-assets-"));
   const options = { simulatedProviders: true, worktrees: false, dreamIntervalMs: 0, routinePollIntervalMs: 0 };
@@ -922,6 +989,7 @@ it("writes chat attachments on the owning host and keeps them through a remote e
     const read = {method:"POST",resource:"message-files",body};
     vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS","");
     await api(first,relay,"POST",read,403);
+    await api(first,relay,"POST",{...read,resource:"message-files?open=local",body:{...body,inline:false}},403);
     vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",root);
     expect(await api(first,relay,"POST",read)).toEqual({src:"data:image/png;base64,"+bytes.toString("base64")});
     await api(first,"message-files","POST",body,403);

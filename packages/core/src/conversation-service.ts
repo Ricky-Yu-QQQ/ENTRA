@@ -24,7 +24,7 @@ import { archiveCompletedThread, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { RunHistory } from "./run-history.js";
 import { loadProjectPromptRules, prepareRunPromptSkills, promptAgentProfile, sessionPromptBudget, sessionPromptSections,
-  withSideConversationContext, type RunPromptSkills } from "./run-prompt.js";
+  withDelegationReminder, withSideConversationContext, type RunPromptSkills } from "./run-prompt.js";
 import { openWorktree, RunArtifacts, type RunWorktree } from "./run-workspace.js";
 import { ServiceError } from "./service-error.js";
 import { ThreadCompactions, type ThreadSummarizer, type ThreadSummary } from "./thread-compactions.js";
@@ -177,6 +177,7 @@ type RunBoundary =
   | { kind: "user"; messageId: string; stepEnd: number };
 
 interface Execution {
+  newUserRequest?: boolean;
   run: TaskRun;
   replyTo?: ReplyContext;
   attachments?: ArtifactRef[];
@@ -188,7 +189,7 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   backgroundInput?: boolean;
-  preempted?: "preempted_by_user" | "preempted_by_immediate";
+  preempted?: "preempted_by_user";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -387,21 +388,25 @@ export class ConversationService {
       () => this.promptContext(conversationId, replyToMessageId, replyToPartIndex), options);
   }
 
-  queuedChatPrompts(conversationId: string): QueuedChatPrompt[] {
+  queuedChatPrompts(conversationId: string, visibleIds: ReadonlySet<string>): QueuedChatPrompt[] {
     const steerRunId = this.execution.steerableRunId(conversationId);
     return this.database.listTasks({ conversationId }).sort((left, right) => left.createdAt.localeCompare(right.createdAt))
       .flatMap((task): QueuedChatPrompt[] => {
       const queued = queuedPrompt(task);
       if (!queued || queued.withdrawn) return [];
       const { id, description: content, status } = task;
+      // A saved quote can outlive the visible history. Never expose checkpoint text.
+      const quote = queued.replyToMessageId && visibleIds.has(queued.replyToMessageId)
+        ? { replyToMessageId: queued.replyToMessageId, replyToPartIndex: queued.replyToPart?.index }
+        : {};
       if (queued.pendingSteer && status === "FAILED")
-        return [{id, content, artifacts:queued.artifacts, status:"failed", deliveryUnknown:true}];
+        return [{ ...quote, id, content, artifacts:queued.artifacts, status:"failed", deliveryUnknown:true}];
       if (status === "QUEUED") return [{
-        id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
+        ...quote, id, content, artifacts: queued.artifacts, status: "queued", steerUnsupported: queued.steerUnsupported,
         steerRunId: queued.artifacts.every(isSteerImage) ? steerRunId : undefined,
       }];
       if ((status === "FAILED" || status === "CANCELLED") && !this.database.getMessage(id)) {
-        return [{ id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
+        return [{ ...quote, id, content, artifacts: queued.artifacts, status: status === "FAILED" ? "failed" : "cancelled" }];
       }
       return [];
     });
@@ -448,10 +453,6 @@ export class ConversationService {
 
   expireTaskRun(runId: string, leaseOwner: string, status: "FAILED" | "CANCELLED"): void {
     this.execution.expireTaskRun(runId, leaseOwner, status);
-  }
-
-  yieldForImmediate(runId:string) {
-    return this.execution.yieldForImmediate(runId);
   }
 
   cancelTaskRun(runId: string): Promise<boolean> {
@@ -656,6 +657,7 @@ export class ExecutionCoordinator {
       this.userInputs.bind(task.id,inputScope(this.database,current.id));
       const { running: savedTask, run } = claimThread(this.database, task, current, provider.id, now, runId);
       const execution: Execution = { run, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(), replyTo };
+      execution.newUserRequest = !replacement || replacement.content !== content;
       execution.attachments = replacement?.artifacts ?? options.attachments?.map(({ name, content, mimeType }) =>
         this.artifacts.importArtifact(name, "file", content, mimeType, maxChatAttachmentBytes));
       let message: MessageRecord;
@@ -998,6 +1000,7 @@ export class ExecutionCoordinator {
       const channelDelivery = this.options.channels?.getTurn(run, conversation);
       const { agent, workspacePath, accessKey, provider, home } = this.prepareExecution(conversation, content);
       const execution: Execution = {
+        newUserRequest: !!queued && current.attemptCount === 1 && !this.database.getMessage(task.id),
         run, leaseOwner: task.leaseOwner, provider, home, workspacePath, replies: new Map(), boundaries: [], surfaces: new Map(),
         settled: resolve, assistantRequest, channelDelivery, replyTo, attachments: channelDelivery ? this.database.getChannelMessage(channelDelivery.promptMessageId)?.artifacts : queued?.artifacts,
       };
@@ -1195,53 +1198,6 @@ export class ExecutionCoordinator {
       throw new ServiceError(409, "No task created. Review the incoming user input before dispatching: " +
         encodePromptData({ id: message?.id, content: message?.content }));
     }
-  }
-
-  // Different senders must never share a steer payload or a pending approval.
-  async yieldForImmediate(runId:string) {
-    const active=this.active.get(runId);
-    if(!active || active.preempted || active.acceptedMainInput || active.channelDelivery ||
-      active.formal?.final || active.cancellation || active.completion) return;
-    const {run}=active;
-    const task=this.database.getTask(run.taskId);
-    const current=this.database.getTaskRun(runId);
-    if(!task || task.attemptCount>=task.maxAttempts || current?.status!=="RUNNING" ||
-      current.traceSteps?.some(step=>step.kind==="tool" || step.kind==="command") ||
-      this.database.hasUserPrompt(run) || this.database.listExternalActions(run.taskId).length ||
-      this.database.queuedTurns({conversationId:run.conversationId}).some(item=>queuedPrompt(item)) ||
-      (!active.assistantRequest && this.options.workspaceInteraction?.(run)?.kind!=="received")) return;
-    active.preempted="preempted_by_immediate";
-    await this.cancelRun(run.id);
-  }
-
-  async steerTask(taskId: string, requestId: string, message: string, immediate = false): Promise<string | undefined> {
-    const execution = [...this.active.values()].find(({ run }) => run.taskId === taskId);
-    if (!execution) return;
-    const canInterrupt = () => execution.backgroundInput && !execution.acceptedMainInput &&
-      !execution.formal?.final && !execution.cancellation && !execution.completion &&
-      !this.database.hasUserPrompt(execution.run) &&
-      !this.database.queuedTurns({conversationId:execution.run.conversationId}).some(item => queuedPrompt(item));
-    const preempt = async () => {
-      if (immediate && canInterrupt()) {
-        execution.preempted = "preempted_by_immediate";
-        await this.cancelRun(execution.run.id);
-      }
-      return undefined;
-    };
-    if (immediate && !canInterrupt()) return;
-    if (!execution.handle || execution.handle.supportsSteer === false || !execution.provider.steer) return preempt();
-    if (!execution.historyScope ||
-        !this.canUseRun(execution, execution.historyScope.key, true)) return;
-    try {
-      await execution.provider.steer(execution.handle.id, {
-      runId: execution.run.id,
-      text: `Update to the active task. Before the next affected action, apply the new constraint and acknowledge what changed. Report actions already completed. Do not repeat work.\n${encodePromptData({ requestId, message })}`,
-      });
-    } catch (error) {
-      if (immediate && error instanceof SteerUnavailableError) return preempt();
-      throw error;
-    }
-    return execution.run.id;
   }
 
   getMemoryApprovalPreview(id: string) {
@@ -1649,8 +1605,14 @@ export class ExecutionCoordinator {
       const delivered = resumed && this.database.sqlite.prepare(
         "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
       const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
+      const reminder = this.options.assistantMessaging?.wakeReminder(run.taskId);
+      // Decorate only the initial provider input, never stored history, tool
+      // results, workspace forks or automatic continuations.
+      const requestText = withSideConversationContext(thread, [reminder, inbox?.text ?? userInput].filter(Boolean).join("\n"));
       const prompt = (this.options.promptComposer ?? new PromptComposer()).compose({
-        ...composeInput, preferenceDelta, userInput: withSideConversationContext(thread, inbox?.text ?? userInput), compactionEpoch: epoch, memories,
+        ...composeInput, preferenceDelta, compactionEpoch: epoch, memories,
+        userInput: execution.newUserRequest && thread?.kind === "main" && bindLocalTools
+          ? withDelegationReminder(requestText, provider.id) : requestText,
         previousMemories, relatedMemories, skills: promptSkills.references,
         status: execution.leaseOwner && routineIdForTask(this.database, run.taskId) ? { source: "routine" } : undefined,
       });
@@ -1738,7 +1700,7 @@ export class ExecutionCoordinator {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
       const message = this.journal.commit(append=>{
-        const sent=tools.post(content,kind==="final");
+        const sent=tools.post(content, kind === "final", kind === "ack" ? "ack" : intent);
         if(notice) this.options.assistantMessaging!.recordReport(notice.id,{
           ...sent,role:"assistant",conversationId:run.conversationId,replyToMessageId:notice.id,
           traceSteps:[],a2uiSurfaces:[],
@@ -2111,6 +2073,12 @@ export class ExecutionCoordinator {
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
       });
+      if (status === "COMPLETED" && lastReply && finalContent.trim() && !execution.formal?.final &&
+          !execution.channelDelivery && !execution.assistantRequest && !execution.privateReview &&
+          this.database.hasUserPrompt(run) && this.database.getThread(run.conversationId)?.kind !== "task") {
+        this.database.sqlite.prepare("INSERT OR IGNORE INTO message_notifications(message_id,intent) VALUES(?, 'result')")
+          .run(message.id);
+      }
       if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append, execution.inboxReplyIds);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;

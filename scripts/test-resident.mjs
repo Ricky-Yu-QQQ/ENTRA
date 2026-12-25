@@ -44,14 +44,19 @@ writeFileSync(
   [
     "# Simulated idle-compaction",
     "",
-    "|Case|Status|Background calls|Next calls|Injected bytes|Evidence|Reason|",
-    "|---|---|---|---|---|---|---|",
+    "|Case|Status|Background calls|Next calls|Reported input|Uncached|Covered input|Output|Telemetry gap|Injected bytes|Evidence|Reason|",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ...rows.map((r) =>
       [
         r.caseId,
         r.status,
         r.background.requests,
         r.nextTurn.requests,
+        r.total.input,
+        r.total.uncachedInput,
+        r.total.coverage,
+        r.total.output,
+        r.total.gap ?? "",
         r.injectedBytes,
         r.matchedEvidenceIds.join(","),
         r.skipReason ?? r.firstDivergence,

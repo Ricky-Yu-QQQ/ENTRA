@@ -133,7 +133,10 @@ type TaskDetails = {
   externalActions?: import("@entra/contracts").ExternalActionSummary[];
   peerUsage?: TaskDetails["usage"];
   usage?: { inputTokens: number; outputTokens: number; cacheRate: number | null; partial: boolean;
-    coveredInput: number; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
+    coveredInput: number; reportedRuns?: number; coveredRuns?: number; uncachedInput?: number | null; runs: {id: string; startedAt: string; role: string; providerId: string; attempt: number;
+      host?: string; agentId?: string; turnId?: string; status?:string;
+      sources?: {taskId?:string;dispatchId?:string;causalChainId?:string;parentEventId?:string}[];
+      catalogBytes?:number; wakeInputs?:number; waits?:{id:string;state:string}[]; preemption?:string; toolCalls?:number;
       input: number | null; output: number | null; cachedInput: number | null}[] };
   task: Task; input?: TaskMessage; dispatch?: TaskMessage; workspaceTitle?: string; waitingForWorkspaceInput?: boolean;
   progress?: string[]; reports?: TaskUpdate[]; updates: TaskUpdate[]; results: (TaskResult & { status?: TaskStatus })[];
@@ -299,13 +302,22 @@ export function AgentTasks(p: AgentSectionProps) {
                   )}</For>
                   <For each={["usage","peerUsage"] as const}>{key => (
                   <Show when={current()?.[key]}>{usage => (
-                    <Show when={usage().runs.length}>
+                    <Show when={usage().runs.length || usage().partial}>
                       <details class="detail-meta">
-                        <summary>{key==="peerUsage"?t("远端用量", "Remote usage"):t("本机用量", "Local usage")} · {usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().outputTokens.toLocaleString()} {t("输出", "out")}
+                        <summary>{key==="peerUsage"?t("远端用量", "Remote usage"):t("本机用量", "Local usage")} · {usage().reportedRuns===0 ? "—" : usage().inputTokens.toLocaleString()} {t("输入", "in")} · {usage().reportedRuns===0 ? "—" : usage().outputTokens.toLocaleString()} {t("输出", "out")}
                           {usage().partial ? t("（部分数据）", " (partial)") : ""}</summary>
-                        <p>{t("缓存命中率", "Cache hit rate")} {usage().cacheRate == null ? "—" : (usage().cacheRate! * 100).toFixed(1) + "%"} · {t("覆盖输入", "Covered input")} {usage().coveredInput.toLocaleString()}</p>
+                        <p>{t("缓存命中率", "Cache hit rate")} {usage().cacheRate == null ? "—" : (usage().cacheRate! * 100).toFixed(1) + "%"} · {t("覆盖输入", "Covered input")} {usage().coveredInput.toLocaleString()}
+                          <Show when={usage().coveredRuns != null}> · {t("覆盖运行", "Covered runs")} {usage().coveredRuns}/{usage().runs.length} · {t("非缓存输入", "Uncached input")} {usage().uncachedInput ?? "—"}</Show>
+                        </p>
                         <For each={usage().runs}>{run => <p>
-                          {new Date(run.startedAt).toLocaleString()} · {run.providerId} · {run.role} #{run.attempt}
+                          {new Date(run.startedAt).toLocaleString()} · {run.providerId} · {run.role} #{run.attempt} {run.status}
+                          <br />{[run.host,run.agentId,run.turnId,run.id].filter(Boolean).join(" · ")}
+                          <For each={run.sources}>{source => <><br />{t("来源","Source")} {[source.taskId,source.causalChainId,source.parentEventId,source.dispatchId].filter(Boolean).join(" → ")}</>}</For>
+                          <For each={run.waits}>{wait => <><br />{t("等待","Wait")} {wait.id} · {wait.state}</>}</For>
+                          <Show when={run.wakeInputs}><br />{t("唤醒输入","Wake inputs")} {run.wakeInputs}</Show>
+                          <Show when={run.preemption}><br />{t("抢占","Preemption")} {run.preemption}</Show>
+                          <Show when={run.catalogBytes != null}><br />{t("工具目录","Tool catalog")} {run.catalogBytes} B</Show>
+                          <Show when={run.toolCalls}><br />{t("工具调用","Tool calls")} {run.toolCalls}</Show>
                           <br />{t("输入 / 缓存 / 输出", "Input / cached / output")} {run.input ?? "—"} / {run.cachedInput ?? "—"} / {run.output ?? "—"}
                         </p>}</For>
                       </details>
@@ -316,6 +328,11 @@ export function AgentTasks(p: AgentSectionProps) {
                     <p class="error">{task().errorMessage}</p>
                   </Show>
                   <div class="detail-actions">
+                    <Show when={task().conversationId && p.w.temporaryWorkspace(task().conversationId!)}>
+                      <button disabled={disabled()} onClick={() => p.act(() => p.w.keepWorkspace(task().conversationId!))}>
+                        {t("保留工作区", "Keep workspace open")}
+                      </button>
+                    </Show>
                     <Show when={task().status === "WAITING_APPROVAL" && task().conversationId}>
                       {(id) => <button onClick={() => p.openChat(id())}>{t("处理审批", "Review approval")}</button>}
                     </Show>

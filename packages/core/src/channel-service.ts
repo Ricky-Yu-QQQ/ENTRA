@@ -25,9 +25,11 @@ import { EventJournal, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
 import type { TaskEngine } from "./task-engine.js";
 
+type ChannelIntent = "ack" | "progress" | "attention" | "result";
+
 export interface ChannelToolset {
   history(limit: number, before?: number): { messages: ChannelMessage[]; nextBefore: number | null };
-  post(content: string, final?: boolean): ChannelMessage;
+  post(content: string, final?: boolean, intent?: ChannelIntent): ChannelMessage;
   assign(agentIds: string[], message: string): { messageId: string; assignedAgentIds: string[] };
 }
 
@@ -72,7 +74,18 @@ export class ChannelService {
     private readonly journal: EventJournal,
     private readonly scheduler: () => RoomTasks,
     private readonly artifacts: RunArtifacts,
-  ) {}
+  ) {
+    // Channel messages have their own sequence and never belong to a member's private history.
+    database.sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS channel_notifications(
+        message_id TEXT PRIMARY KEY REFERENCES channel_messages(id) ON DELETE CASCADE,
+        intent TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, read_at TEXT);
+      CREATE INDEX IF NOT EXISTS channel_unread ON channel_notifications(message_id) WHERE read_at IS NULL;
+      CREATE TABLE IF NOT EXISTS channel_notification_attempts(
+        message_id TEXT NOT NULL REFERENCES channel_notifications(message_id) ON DELETE CASCADE,
+        device TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(message_id,device));
+    `);
+  }
 
   appendToMember?: (taskId: string, threadId: string, text: string) => Promise<void> | undefined;
 
@@ -285,6 +298,8 @@ export class ChannelService {
         undefined,
         artifacts,
         "keep-text",
+        false,
+        options.ongoing ? "progress" : "result",
       );
     } else this.changed(append, channel.id);
     if(options.ongoing) return;
@@ -852,7 +867,7 @@ export class ChannelService {
           .map(({ content, runId: _runId, ...row }) => ({ ...row, content: content.slice(0, 16000) }));
         return { messages, nextBefore: page.length > limit ? messages[0].seq : null };
       },
-      post: (content, final = true) => this.post(run, content, undefined, final),
+      post: (content, final = true, intent) => this.post(run, content, undefined, final, intent),
       assign: (ids, content) => {
         const message = this.post(run, content, ids);
         return { messageId: message.id, assignedAgentIds: message.audience!.targets.map((m) => m.id) };
@@ -908,7 +923,7 @@ export class ChannelService {
     });
   }
 
-  private post(run: TaskRun, content: string, ids?: string[], final = true) {
+  private post(run: TaskRun, content: string, ids?: string[], final = true, intent?: ChannelIntent) {
     return this.journal.commit((append) => {
       const { delivery, channel } = this.authorize(run);
       const message = this.contribute(
@@ -922,6 +937,7 @@ export class ChannelService {
         [],
         "reject",
         !!delivery.reviewNoticeId,
+        intent ?? (final ? "result" : "progress"),
       );
       if (final) this.database.markChannelPosted(run.taskId, message.id);
       return message;
@@ -1210,6 +1226,7 @@ export class ChannelService {
     artifacts: ArtifactRef[] = [],
     invalidMention: "reject" | "keep-text" = "reject",
     acceptance = false,
+    intent: ChannelIntent = "result",
   ) {
     const root = prompt.audience?.root ?? prompt.id;
     const depth = (prompt.audience?.depth ?? 0) + 1;
@@ -1236,6 +1253,7 @@ export class ChannelService {
       runId,
       artifacts,
       audience: { ...audience, root, depth },
+      intent,
     });
     if (this.isRoundStopped(root)) return message;
     if (this.discussionLimitReached(channel, root)) {
@@ -1860,7 +1878,8 @@ export class ChannelService {
       runId,
       artifacts = [],
       audience,
-    }: { audience?: ChannelMessage["audience"]; id?: string; runId?: string; artifacts?: ArtifactRef[] } = {},
+      intent = "result",
+    }: { intent?: ChannelIntent; audience?: ChannelMessage["audience"]; id?: string; runId?: string; artifacts?: ArtifactRef[] } = {},
   ) {
     const now = new Date().toISOString();
     const message = this.database.appendChannelMessage({
@@ -1874,6 +1893,10 @@ export class ChannelService {
       replyToMessageId,
       createdAt: now,
     });
+    if (authorAgentId) {
+      this.database.sqlite.prepare("INSERT INTO channel_notifications(message_id,intent) VALUES(?,?)")
+        .run(message.id, intent);
+    }
     if (this.remote?.record) for (const member of this.database.channelMemberThreads(channel.id)) {
       if (parseWorkspaceItemId(member.agentId)) this.remote.record(member.threadId, member.agentId, message,
         !!message.audience?.targets.some(t => t.id === member.agentId));

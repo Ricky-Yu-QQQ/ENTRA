@@ -1,9 +1,10 @@
 {
   "identifier": "linux-window",
-  "description": "Linux main window controls and edge resizing.",
+  "description": "Linux main window controls, edge resizing and notification denial status.",
   "windows": ["main"],
   "platforms": ["linux"],
   "permissions": [
+    "allow-notification-denied",
     "core:window:allow-minimize",
     "core:window:allow-is-maximized",
     "core:window:allow-close",

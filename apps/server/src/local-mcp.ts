@@ -92,7 +92,7 @@ export class LocalRunMcp {
         await client.connect(peer);
         const {tools} = await client.listTools();
         if (!this.runs.has(token)) throw Error("Tool access expired");
-        const connectors = tools.filter(t => /^(connector_|github_|gmail_|outlook_)/.test(t.name));
+        const connectors = tools.filter(t => /^(connector_|github_|gmail_)/.test(t.name));
         return {
           version: metrics.catalog(tools).toolCatalogVersion,
           connectors: new RunToolMetrics().catalog(connectors).toolCatalogVersion,

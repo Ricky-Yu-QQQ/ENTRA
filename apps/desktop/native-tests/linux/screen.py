@@ -373,6 +373,8 @@ def clipboard_owner(kind):
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     if kind == "text":
         clipboard.set_text("Clipboard text across hosts", -1)
+    elif kind == "undo":
+        clipboard.set_text("中文测试", -1)
     elif kind == "long-prompt":
         clipboard.set_text(long_prompt, -1)
     else:
@@ -629,6 +631,51 @@ def trace_reader(desktop, bot, conversation_id):
     desktop.frame().image.save(desktop.output / "saved-reader.png")
 
 
+def draft_undo(desktop, bot):
+    def keys(*names):
+        command("xdotool", "key", "--clearmodifiers", "--delay", "55", *names)
+
+    desktop.click(desktop.control(bot))
+    for label in ("消息", "群聊消息"):
+        if label == "群聊消息":
+            desktop.click(desktop.control("Linux Scroll Room"))
+            desktop.click(desktop.control("知道了"))
+        editor = desktop.control(label, Atspi.Role.ENTRY)
+        desktop.click(editor)
+
+        def check(expected):
+            desktop.wait_for(f"{label} focused with {expected!r}", lambda:
+                             has_state(editor, Atspi.StateType.FOCUSED) and read_text(editor) == expected)
+
+        for text in ("abcd", "中文测试"):
+            for sequence, after in [
+                (["BackSpace"], text[:-1]),
+                (["Home", "Delete"], text[1:]),
+                (["shift+Left", "shift+Left", "BackSpace"], text[:2]),
+                (["BackSpace"] * 3, text[:1]),
+                (["ctrl+a", "Delete"], ""),
+            ]:
+                if text == "abcd":
+                    command("xdotool", "type", "--clearmodifiers", "--delay", "45", text)
+                else:
+                    with owned_clipboard("undo"):
+                        keys("ctrl+v")
+                        check(text)
+                check(text)
+                keys(*sequence)
+                check(after)
+                for _ in range(3 if len(after) == 1 else 1):
+                    previous = read_text(editor)
+                    keys("ctrl+z")
+                    desktop.wait_for("undo input", lambda: read_text(editor) != previous)
+                    if read_text(editor) == text:
+                        break
+                check(text)
+                keys("ctrl+a", "Delete")
+                check("")
+        desktop.frame().image.save(desktop.output / f"{label}-undo.png")
+
+
 def local_stream_scroll(desktop, bot, conversation_id, channel_id):
     desktop.click(desktop.control(bot))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
@@ -728,7 +775,7 @@ def wait_for_latest_reply(desktop, editor, final_phrase, screenshot):
 
 def main():
     case, binary, directory, *args = sys.argv[1:]
-    test = {"new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
+    test = {"draft-undo": draft_undo, "new-agent": new_agent_paints, "remote-profile": remote_profile_paints, "clipboard-chat": clipboard_chat,
             "trace-load": trace_load, "trace-reader": trace_reader, "local-stream-scroll": local_stream_scroll, "usage-selection": usage_selection}[case]
     output = Path(directory)
     Gdk.init([])

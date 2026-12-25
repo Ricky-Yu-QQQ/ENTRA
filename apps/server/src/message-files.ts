@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { open, realpath, stat as pathStat } from "node:fs/promises";
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { maxChatAttachmentBytes } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
@@ -25,20 +25,27 @@ function imageSignature(mime: string, bytes: Buffer) {
   }
 }
 
-export async function readMessageFile(content:string, url:string, roots:string[], inline:boolean) {
-  if (!content.includes("]("+url+")") || !/^file:\/\/\/(?!\/)/iu.test(url) || /[?#\\]|%2f|%5c/iu.test(url)) throw denied();
+export async function readMessageFile(content:string, url:string, roots:string[], inline:boolean, localOpen = false) {
+  const selected = localOpen && !inline;
+  if (!content.includes("]("+url+")") && !content.includes("](<"+url+">)")) throw denied();
+  const destination = /^\/(?!\/)/u.test(url) ? "file://" + url
+    : /^[a-z]:\//iu.test(url) && process.platform === "win32" ? "file:///" + url : url;
+  if (!/^file:\/\/\/(?!\/)/iu.test(destination) || /[?#\\]|%2f|%5c/iu.test(url)) throw denied();
   let path: string;
   try {
     if (decodeURIComponent(url).split("/").some(p => p === ".." || p === "." || /[\p{Cc}]/u.test(p))) throw denied();
-    path = fileURLToPath(url);
+    path = fileURLToPath(destination);
   } catch { throw denied(); }
   const name = basename(path);
   const extension = extname(name).slice(1).toLowerCase();
   const mime = Object.hasOwn(types,extension) ? types[extension] : "application/octet-stream";
   if (inline && !mime.startsWith("image/")) throw denied();
-  for (const root of roots.filter(isAbsolute)) {
+  // Only this read may use the selected file's parent. Never add it to the session roots.
+  const allowed = roots.filter(isAbsolute);
+  for (const [index,root] of (selected ? [...allowed,dirname(path)] : allowed).entries()) {
+    const privatePreview = index === allowed.length;
     const part = relative(root,path);
-    if (!part || isAbsolute(part) || part.split(sep).some(p => p.startsWith("."))) continue;
+    if (!part || isAbsolute(part) || (!privatePreview && part.split(sep).some(p => p.startsWith(".")))) continue;
     try {
       const expected = resolve(await realpath(root),part);
       if (await realpath(path) !== expected) throw denied();
@@ -57,7 +64,7 @@ export async function readMessageFile(content:string, url:string, roots:string[]
           offset += bytesRead;
         }
         if (inline && !imageSignature(mime,buffer)) throw denied();
-        return {name,mime,buffer};
+        return {name,mime,buffer,privatePreview};
       } finally { await file.close(); }
     } catch (error) {
       if (error instanceof ServiceError) throw error;

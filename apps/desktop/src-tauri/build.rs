@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons");
     const COMMANDS: &[&str] = &[
         "notify_background",
+        "notification_denied",
         "connection_info",
         "connect",
         "restart_daemon",

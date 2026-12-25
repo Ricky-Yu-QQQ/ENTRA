@@ -2,12 +2,23 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PeerMail } from "./peer-mail.js";
 import type { RunArtifacts } from "@entra/core";
+import { includeCandidate } from "./notification-delivery.js";
 import { ChannelCopies } from "./channel-copies.js";
 import { ChannelMessageSchema, ChannelSchema, parseWorkspaceItemId, workspaceItemId, WorkspaceItemIdSchema, type ChannelMessage } from "@entra/contracts";
 import { dotProviderId, ServiceError, type ChannelService, type ConversationService } from "@entra/core";
 import type { EntraDatabase } from "@entra/storage";
 import { z } from "zod";
 import type { WorkspaceHosts } from "./workspace-hosts.js";
+
+const candidate = z.object({
+  messageId: z.string().min(1).max(200), seq: z.number().int().positive(),
+  version: z.number().int().positive(),
+});
+const channelNotice = candidate.extend({
+  count: z.number().int().positive(),
+  candidates: z.object({ standard: candidate.optional(), active: candidate.optional() }).optional(),
+  intent: z.enum(["ack", "progress", "attention", "result"]),
+});
 
 const request = z
   .object({
@@ -87,6 +98,24 @@ export class WorkspaceChannels {
     const latest = previews ? this.db.latestChannelPreviews() : {};
     const visible: Record<string, string> = {};
     for (const { id } of channels) if (latest[id] !== undefined) visible[id] = latest[id];
+    const notifications: Record<string, z.infer<typeof channelNotice>> = {};
+    if (previews) {
+      const visibleIds = new Set(channels.filter(c => !c.archivedAt).map(c => c.id));
+      // The first row is the read boundary. SQLite takes the message fields from
+      // the unique maximum sequence per intent, at most four rows per room.
+      for (const row of this.db.sqlite.prepare(`SELECT m.channel_id AS room, n.message_id AS messageId,
+          n.intent, n.version, count(*) AS count, max(m.seq) AS seq
+          FROM channel_notifications n JOIN channel_messages m ON m.id=n.message_id
+          WHERE n.read_at IS NULL GROUP BY m.channel_id, n.intent ORDER BY seq DESC`).all()) {
+        const id = String(row.room);
+        if (!visibleIds.has(id)) continue;
+        const item = channelNotice.parse(row);
+        const latest = notifications[id];
+        if (latest) latest.count += item.count;
+        else notifications[id] = item;
+        includeCandidate(notifications[id].candidates ??= {}, item);
+      }
+    }
     let unavailableHosts: string[] = [];
     if (!localOnly) {
       const directory = this.hosts.connectorDirectory();
@@ -94,10 +123,11 @@ export class WorkspaceChannels {
       for (const peer of directory.peers) if (!peer.online) unavailableHosts.push(peer.id);
       const results = await Promise.allSettled(peers.map(async ({ id }) => {
         const data = await this.hosts.relay(id, { method: "GET", resource: previews ? "channels?previews=1" : "channels", admin: false });
-        const page = z.object({ channels: z.array(ChannelSchema), previews: z.record(z.string(), z.string()).optional() }).parse(data);
+        const page = z.object({ channels: z.array(ChannelSchema), previews: z.record(z.string(), z.string()).optional(), notifications: z.record(z.string(), channelNotice).optional() }).parse(data);
         return page.channels.map(channel => ({
           channel: ChannelSchema.parse(channelView(channel, id, this.hosts.id, "channel")),
           preview: page.previews?.[channel.id],
+          notice: page.notifications?.[channel.id],
         }));
       }));
       const current = this.hosts.connectorDirectory();
@@ -111,16 +141,17 @@ export class WorkspaceChannels {
             unavailableHosts.push(host);
           continue;
         }
-        for (const { channel, preview } of result.value) {
+        for (const { channel, preview, notice } of result.value) {
           this.copies.remember(channel);
           channels.push(channel);
+          if (notice && !channel.archivedAt) notifications[channel.id] = notice;
           if (preview !== undefined) visible[channel.id] = preview;
         }
       }
       channels.push(...this.copies.unavailable(unavailableHosts, latest, visible));
       channels.sort((a,b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     }
-    return { channels, ...(previews ? { previews: visible } : {}), ...(unavailableHosts.length ? { unavailableHosts } : {}) };
+    return { channels, ...(previews ? { previews: visible, notifications } : {}), ...(unavailableHosts.length ? { unavailableHosts } : {}) };
   }
 
   remote(id: string, method: "GET" | "POST" | "PATCH", suffix = "", body?: unknown, send?: Parameters<ChannelService["send"]>[1]) {

@@ -21,7 +21,7 @@ const app = createEntraServer({
   runnerFetch: async () => new Response(null, { status: 404 }),
   connectors: {
     githubAppId: "123", githubPrivateKeyPath: join(root, "unused-test-key"), githubAppSlug: "entra-fixture",
-    githubWebhookSecret: "fixture-webhook-secret", githubClientId: undefined, gmailClientId: undefined, outlookClientId: undefined,
+    githubWebhookSecret: "fixture-webhook-secret", githubClientId: undefined, gmailClientId: undefined,
     fetch: async (input, init) => {
       const url = new URL(String(input));
       switch (url.hostname + url.pathname) {
