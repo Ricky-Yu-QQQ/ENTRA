@@ -177,6 +177,9 @@ pub fn install(view: &webkit2gtk::WebView, grant: std::path::PathBuf) {
     view.connect_show_notification(|view, notification| {
         let view = view.downgrade();
         notification.connect_clicked(move |_| {
+            if std::env::var("ENTRA_NOTIFICATION_TRACE").as_deref() == Ok("1") {
+                eprintln!("ENTRA notification: GTK clicked");
+            }
             if let Some(parent) = view
                 .upgrade()
                 .and_then(|v| v.toplevel())

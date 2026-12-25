@@ -2998,13 +2998,14 @@ test("offers only isolated memory models and allows clearing the creation choice
   await expect(choice).toContainText("关闭");
 });
 
-for (const scenario of ["initial load", "live update", "reconnect"]) test(`system alerts report a private result behind progress once on ${scenario} and open the originating conversation @fresh-daemon`, async ({page,request})=>{
+for (const scenario of ["initial load", "live update", "reconnect", "active mode"]) test(`system alerts report the selected private message once on ${scenario} and open the originating conversation @fresh-daemon`, async ({page,request})=>{
   const create=async(name:string)=>(await (await request.post("/api/agents",{data:{name,providerId:"codex-app-server",modelName:"codex-fast",greetingLanguage:"zh-CN"}})).json()).conversation.id;
   const main=await create("当前会话");
   const other=await create("需要关注的助手");
   const outcomes:string[]=[];
   const reconnect = scenario === "reconnect";
-  let pending = scenario === "initial load";
+  const mode = scenario === "active mode" ? "active" : "standard";
+  let pending = scenario === "initial load" || mode === "active";
   const initial = Promise.withResolvers<WebSocketRoute>();
   const resumed = Promise.withResolvers<WebSocketRoute>();
   let disconnected = false;
@@ -3015,8 +3016,8 @@ for (const scenario of ["initial load", "live update", "reconnect"]) test(`syste
       if (JSON.parse(String(message)).type === "journal") initial.resolve(socket);
     });
   });
-  await page.addInitScript(()=>{
-    localStorage.setItem("entra.notificationMode","standard");
+  await page.addInitScript(mode=>{
+    localStorage.setItem("entra.notificationMode",mode);
     localStorage.setItem("entra.quietNight","1");
     Object.defineProperty(window,"Notification",{value:class {
       static permission="granted";
@@ -3027,7 +3028,7 @@ for (const scenario of ["initial load", "live update", "reconnect"]) test(`syste
       }
       close(){document.documentElement.dataset.closed="yes"}
     }});
-  });
+  }, mode);
   await page.route("**/api/conversations?replies=1**",async route=>{
     const response=await route.fetch();
     await route.fulfill({response,json:{...await response.json(),notifications:pending ? {
@@ -3039,7 +3040,7 @@ for (const scenario of ["initial load", "live update", "reconnect"]) test(`syste
   });
   await page.route("**/notifications/delivery",route=>{
     const data=route.request().postDataJSON();
-    expect(data).toMatchObject({start:1320,end:480,mode:"standard",messageId:"fixture-private"});
+    expect(data).toMatchObject({start:1320,end:480,mode,messageId:mode === "active" ? "later-progress" : "fixture-private"});
     outcomes.push(data.result??"claimed");
     return route.fulfill({json:{decision:data.result??"deliver"}});
   });
@@ -3230,7 +3231,7 @@ test("isolates draft workspace reasoning effort and shows workspace defaults whe
   expect((await getConversation(manualHigh.id)).runtimeOverride.reasoningEffort).toBe("high");
 });
 
-test("counts channel replies once and reads them only in the focused room @fresh-daemon", async ({page, request}, info) => {
+for (const mode of ["standard", "active"]) test(`counts channel replies once and reads them only in the focused room (${mode}) @fresh-daemon`, async ({page, request}, info) => {
   test.slow();
   const post = async (path: string, data: object) => {
     const response = await request.post("/api/" + path, {data});
@@ -3239,19 +3240,19 @@ test("counts channel replies once and reads them only in the focused room @fresh
   };
   const {agent, conversation} = await post("agents", {name:"群提醒", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
   const {channel} = await post("channels", {title:"收件群", memberIds:[agent.id]});
-  await page.addInitScript(() => {
-    localStorage.setItem("entra.notificationMode", "standard");
+  await page.addInitScript(mode => {
+    localStorage.setItem("entra.notificationMode", mode);
     Object.defineProperty(window, "Notification", {value: class {
       static permission = "granted";
       onclick?: () => void;
       constructor(title: string, options: NotificationOptions) {
         sessionStorage.alerts = String(Number(sessionStorage.alerts ?? 0) + 1);
         document.documentElement.dataset.notice = JSON.stringify([title,options.body]);
-        window.addEventListener("open-notice", () => this.onclick?.(), {once:true});
+        window.addEventListener("open-notice-" + sessionStorage.alerts, () => this.onclick?.(), {once:true});
       }
       close() {}
     }});
-  });
+  }, mode);
   await page.goto("/#chat/" + conversation.id);
   const row = page.locator('[data-channel-id="' + channel.id + '"]');
   const badge = row.locator(".channel-unread-count");
@@ -3266,13 +3267,27 @@ test("counts channel replies once and reads them only in the focused room @fresh
   await expect.poll(alerts).toBe(2);
   await expect(page.locator("html")).toHaveAttribute("data-notice", JSON.stringify(["ENTRA","有新的助手消息"]));
   await screenshot(page, info, "channel-unread");
+  if (mode === "active") {
+    // GTK activated the window, but the first click reaches JS only after
+    // the second banner has replaced it in the same unread room.
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("open-notice-1"));
+    });
+    await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+    await expect(badge).toHaveCount(0);
+    await page.goto("/#chat/" + conversation.id);
+    await page.evaluate(() => window.dispatchEvent(new Event("open-notice-2")));
+    await expect(page).toHaveURL(new RegExp("#chat/" + conversation.id + "$"));
+    return;
+  }
   // Activation may be refused by the window manager. Navigation must still
   // succeed, without marking an unfocused room as read.
   await page.evaluate(() => {
     Object.defineProperty(document, "hasFocus", {value: () => false, configurable: true});
     window.dispatchEvent(new Event("blur"));
     window.focus = () => { throw new Error("Activation denied"); };
-    window.dispatchEvent(new Event("open-notice"));
+    window.dispatchEvent(new Event("open-notice-2"));
   });
   await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
   await expect(page.locator(".channel-feed")).toContainText("第二条");

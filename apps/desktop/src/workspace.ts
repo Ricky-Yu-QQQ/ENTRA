@@ -102,7 +102,9 @@ function readReplyMarks(key: string): Record<string, number> | undefined {
 }
 
 export function createAlerts(source: "channels" | "conversations", active: () => string | undefined, select: (id: string) => void) {
-  const alerts = new Map<string, Notification>();
+  // A click may already be queued when the OS replaces a banner. Keep the
+  // target stable only while the same thread stays continuously unread.
+  const alerts = new Map<string, { banner: Notification }>();
   const tried = new Map<string,string>();
   const client = read("notificationClient") ?? requestId();
   save("notificationClient",client);
@@ -110,7 +112,7 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
   let closed = false;
   onCleanup(() => {
     closed = true;
-    for (const alert of alerts.values()) alert.close();
+    for (const target of alerts.values()) target.banner.close();
   });
   return (index: Record<string, Notice>) => {
     const mode = notificationMode();
@@ -123,10 +125,10 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
         : notice;
       if (item && !notice.read) notifications[thread] = item;
     }
-    for (const [thread,alert] of alerts) {
+    for (const [thread,target] of alerts) {
       if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
-        alert.close();
         alerts.delete(thread);
+        target.banner.close();
       }
     }
     for (const [thread,item] of Object.entries(notifications)) {
@@ -144,19 +146,28 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
           if (typeof Notification==="undefined") result="unsupported";
           else if (savedNotificationDenial() || Notification.permission!=="granted") result="denied";
           else try {
-            alerts.get(thread)?.close();
+            const previous = alerts.get(thread);
+            previous?.banner.close();
             const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:source+"/"+thread});
-            alerts.set(thread,alert);
+            const target = previous ?? { banner: alert };
+            target.banner = alert;
+            alerts.set(thread, target);
             alert.onclick = () => {
-              if (!closed && alerts.get(thread) === alert && notifications[thread] && !notifications[thread].read) {
+              const valid = !closed && alerts.get(thread) === target && !!notifications[thread] && !notifications[thread].read;
+              const trace = linuxNative && read("notificationTrace") === "1";
+              if (trace) console.debug("Notification click", {valid, replaced: target.banner !== alert, focused: document.hasFocus()});
+              if (valid) {
+                alerts.delete(thread);
                 select(thread);
+                target.banner.close();
                 // GTK presents the window with the timestamp of the native click.
                 if (!linuxNative) {
                   try { window.focus(); } catch { /* The window manager may refuse activation. */ }
                 }
-                alerts.delete(thread);
+                if (trace) requestAnimationFrame(() => console.debug("Notification navigation", {
+                  selected: active() === thread, focused: document.hasFocus(),
+                }));
               }
-              alert.close();
             };
             result="shown";
           } catch {result="failed";}
