@@ -998,7 +998,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     }
   }
 
-  app.addHook("onRequest", async (request, reply) => {
+  async function authenticateRequest(request: FastifyRequest, reply: FastifyReply) {
     auth.guard(request, getPort());
     if (localDebug && !isLocalDebugRequest(request, app.server.address()))
       throw new ServiceError(403, "Local debug requires a loopback connection to this port");
@@ -1032,7 +1032,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!principal) throw new ServiceError(401, "Local access or device token required");
       request.authPrincipal = principal;
     }
-  });
+  }
 
   app.register(websocket, {
     options: { maxPayload: workspacePayloadLimit },
@@ -1042,6 +1042,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       for (const client of server.clients) client.terminate();
       server.close(done);
     },
+  });
+  // The WebSocket plugin must mark upgrades before auth can reject them. Its
+  // onResponse hook uses that marker to destroy the socket after an HTTP error.
+  app.after((error) => {
+    if (error) throw error;
+    app.addHook("onRequest", authenticateRequest);
   });
   app.register(cors, { origin: true, credentials: true });
   app.register(async (routes) => {
