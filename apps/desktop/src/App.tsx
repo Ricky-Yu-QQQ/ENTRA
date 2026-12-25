@@ -62,7 +62,8 @@ function cleanPreviewText(raw: string) {
 
 type Route = { page: Page; agentId?: string; id?: string; draftAgentId?: string; detail?: DetailSelection };
 function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: DesktopUpdates }) {
-  const w = createWorkspace(p.scope, p.desktopUpdates.restartingDaemon);
+  const w = createWorkspace(p.scope, p.desktopUpdates.restartingDaemon, openChat,
+    () => !panelOpen() && chatActive());
   const parse = (): Route => {
     const [name, raw, section, record] = location.hash.slice(1).split("/");
     const page = Object.hasOwn(pages, name) && (name !== "desktop-updates" || native) ? (name as Page) : "chat";

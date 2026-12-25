@@ -3031,7 +3031,10 @@ test("system alerts report delivery separately from reads and open the originati
   await page.goto("/#chat/"+main);
   await expect.poll(()=>outcomes).toEqual(["claimed","shown"]);
   await expect(page.locator("html")).toHaveAttribute("data-alert",JSON.stringify(["ENTRA","有新的助手消息"]));
+  await page.goto("/#channels");
+  await expect(page.locator(".channels-page")).toBeVisible();
   await page.evaluate(()=>window.dispatchEvent(new Event("open-fixture-alert")));
+  await expect(page).toHaveURL(new RegExp("#chat/" + other + "$"));
   await expect(page.locator("html")).toHaveAttribute("data-closed","yes");
   await expect(detailsButton(page)).toHaveAccessibleName(/需要关注的助手/);
   await page.unrouteAll({behavior:"wait"});
@@ -3233,8 +3236,16 @@ test("counts channel replies once and reads them only in the focused room @fresh
   await expect.poll(alerts).toBe(2);
   await expect(page.locator("html")).toHaveAttribute("data-notice", JSON.stringify(["ENTRA","有新的助手消息"]));
   await screenshot(page, info, "channel-unread");
+  await page.evaluate(() => window.dispatchEvent(new Event("open-notice")));
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+  await expect(badge).toHaveCount(0);
+  await page.goto("/#chat/" + conversation.id);
+  await expect(row).not.toHaveAttribute("aria-current", "true");
+  await send("刷新前");
+  await expect(badge).toHaveText("1");
+  await expect.poll(alerts).toBe(3);
   await page.reload();
-  await expect(badge).toHaveText("2");
+  await expect(badge).toHaveText("1");
   await row.click();
   await expect(badge).toHaveCount(0);
   await page.evaluate(() => {
@@ -3243,7 +3254,7 @@ test("counts channel replies once and reads them only in the focused room @fresh
   });
   await send("失焦");
   await expect(badge).toHaveText("1");
-  await expect.poll(alerts).toBe(3);
+  await expect.poll(alerts).toBe(4);
   await page.evaluate(() => {
     Reflect.deleteProperty(document, "hasFocus");
     window.dispatchEvent(new Event("focus"));
@@ -3252,8 +3263,8 @@ test("counts channel replies once and reads them only in the focused room @fresh
   const read = page.waitForResponse(response => response.url().endsWith("/notifications/read") && response.ok());
   await send("前台");
   await read;
-  await expect(page.getByRole("log", {name:"群聊消息"}).getByText("Codex fixture reply.")).toHaveCount(4);
-  await expect.poll(alerts).toBe(3);
+  await expect(page.getByRole("log", {name:"群聊消息"}).getByText("Codex fixture reply.")).toHaveCount(5);
+  await expect.poll(alerts).toBe(4);
   const reply = page.locator(".channel-message").filter({hasText:"Codex fixture reply."}).last();
   await reply.getByRole("button", {name:"消息操作"}).click();
   await page.getByRole("menuitem", {name:"标为未读"}).click();
@@ -3267,5 +3278,5 @@ test("counts channel replies once and reads them only in the focused room @fresh
   await send("无授权");
   await denied;
   await expect(badge).toHaveText("1");
-  expect(await alerts()).toBe(3);
+  expect(await alerts()).toBe(4);
 });

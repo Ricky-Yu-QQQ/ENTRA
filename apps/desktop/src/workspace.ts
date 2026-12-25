@@ -148,7 +148,8 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
   }
 }
 
-export function createWorkspace(scope: string, restartingDaemon: () => boolean) {
+export function createWorkspace(scope: string, restartingDaemon: () => boolean,
+  openChat: (id: string) => void, viewingChat: () => boolean) {
   const [directory, setDirectory] = createSignal<WorkspaceDirectory>();
   const [remoteIndexes, setRemoteIndexes] = createSignal(new Map<string, ChatIndex>());
   // Keep acknowledged creations visible while the peer's cached roster and chat index catch up.
@@ -417,7 +418,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean) 
     });
   }
   let notifications: NonNullable<ChatIndex["notifications"]> = {};
-  const syncAlerts = createAlerts("conversations", () => id(), select);
+  const syncAlerts = createAlerts("conversations", () => viewingChat() ? id() : undefined, openChat);
   const reading = new Set<string>();
   function markRead(conversationId: string, seq: number) {
     const notification = notifications[conversationId];

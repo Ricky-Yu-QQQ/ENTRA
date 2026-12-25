@@ -5,6 +5,8 @@ mod daemon_launch;
 mod desktop_updates;
 #[cfg(target_os = "linux")]
 mod linux_launcher;
+#[cfg(any(target_os = "linux", test))]
+mod linux_notifications;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux_paint;
 #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
@@ -121,6 +123,10 @@ fn main() {
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
                 linux_paint::watch(&window)?;
+                let grant = app.path().app_config_dir()?.join("notification-grant");
+                window.with_webview(move |platform| {
+                    linux_notifications::install(&platform.inner(), grant);
+                })?;
             }
             #[cfg(target_os = "linux")]
             if let Err(error) = linux_launcher::refresh(app.handle()) {
