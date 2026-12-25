@@ -995,6 +995,7 @@ dependencies = [
  "dunce",
  "ed25519-dalek",
  "futures-util",
+ "gdkx11",
  "gtk",
  "libc",
  "objc2",

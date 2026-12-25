@@ -97,7 +97,7 @@ fn main() {
     let context = tauri::generate_context!();
     #[cfg(all(target_os = "macos", feature = "native-ui-tests"))]
     let context = native_ui::isolated_context(context);
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -148,16 +148,20 @@ fn main() {
         })
         .invoke_handler(desktop_commands())
         .build(context)
-        .expect("Could not start ENTRA desktop")
-        .run(|app, event| {
-            if let RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-                quit_desktop(app);
-            }
-        });
+        .expect("Could not start ENTRA desktop");
+    #[cfg(target_os = "linux")]
+    if let Ok(dir) = app.path().app_config_dir() {
+        linux_notifications::before_run(dir.join("notification-grant"));
+    }
+    app.run(|app, event| {
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+            quit_desktop(app);
+        }
+    });
 }
 
 fn desktop_commands<R: tauri::Runtime>(

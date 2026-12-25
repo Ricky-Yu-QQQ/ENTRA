@@ -3236,8 +3236,21 @@ test("counts channel replies once and reads them only in the focused room @fresh
   await expect.poll(alerts).toBe(2);
   await expect(page.locator("html")).toHaveAttribute("data-notice", JSON.stringify(["ENTRA","有新的助手消息"]));
   await screenshot(page, info, "channel-unread");
-  await page.evaluate(() => window.dispatchEvent(new Event("open-notice")));
+  // Activation may be refused by the window manager. Navigation must still
+  // succeed, without marking an unfocused room as read.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", {value: () => false, configurable: true});
+    window.dispatchEvent(new Event("blur"));
+    window.focus = () => { throw new Error("Activation denied"); };
+    window.dispatchEvent(new Event("open-notice"));
+  });
   await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+  await expect(page.locator(".channel-feed")).toContainText("第二条");
+  await expect(badge).toHaveText("2");
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hasFocus");
+    window.dispatchEvent(new Event("focus"));
+  });
   await expect(badge).toHaveCount(0);
   await page.goto("/#chat/" + conversation.id);
   await expect(row).not.toHaveAttribute("aria-current", "true");

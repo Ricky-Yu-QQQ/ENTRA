@@ -29,7 +29,7 @@ import {
   type TraceStep,
 } from "@entra/contracts";
 import { createStore, reconcile } from "solid-js/store";
-import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, notifyBackground, requestId, type Cursor } from "./api";
+import { ApiError, RemoteHostConnectionError, api, apiAt, submissionProtocol, followJournal, linuxNative, notifyBackground, requestId, type Cursor } from "./api";
 import { createMessageMarks } from "./message-marks";
 import { notificationMode, quietNight, read, save, t } from "./preferences";
 import { createRemoteChatCache, type ChatHistory } from "./remote-chat-cache";
@@ -147,7 +147,17 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
             alerts.get(thread)?.close();
             const alert=new Notification("ENTRA",{body:t("有新的助手消息","New assistant message"),tag:source+"/"+thread});
             alerts.set(thread,alert);
-            alert.onclick=()=>{if(current()){window.focus();select(thread);}alert.close();};
+            alert.onclick = () => {
+              if (!closed && alerts.get(thread) === alert && notifications[thread] && !notifications[thread].read) {
+                select(thread);
+                // GTK presents the window with the timestamp of the native click.
+                if (!linuxNative) {
+                  try { window.focus(); } catch { /* The window manager may refuse activation. */ }
+                }
+                alerts.delete(thread);
+              }
+              alert.close();
+            };
             result="shown";
           } catch {result="failed";}
         }
