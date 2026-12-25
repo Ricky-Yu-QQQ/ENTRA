@@ -73,9 +73,11 @@ export function deliveryDecision(
     db
       .prepare(
         `SELECT 1 FROM ${messages} m JOIN ${notifications} n ON n.message_id=m.id
- WHERE m.${owner}=? AND m.seq>? AND n.read_at IS NULL LIMIT 1`,
+ WHERE m.${owner}=? AND m.seq>? AND n.read_at IS NULL
+   AND (? = 'conversation' OR n.intent IN ('attention','result') OR (? = 'active' AND n.intent = 'progress'))
+ LIMIT 1`,
       )
-      .get(thread, item.seq)
+      .get(thread, item.seq, source, input.mode)
   )
     return { decision: "superseded" };
   const { start, end, zone } = input;

@@ -9,9 +9,13 @@ import type { EntraDatabase } from "@entra/storage";
 import { z } from "zod";
 import type { WorkspaceHosts } from "./workspace-hosts.js";
 
-const channelNotice = z.object({
+const candidate = z.object({
   messageId: z.string().min(1).max(200), seq: z.number().int().positive(),
-  count: z.number().int().positive(), version: z.number().int().positive(),
+  version: z.number().int().positive(),
+});
+const channelNotice = candidate.extend({
+  count: z.number().int().positive(),
+  candidates: z.object({ standard: candidate.optional(), active: candidate.optional() }).optional(),
   intent: z.enum(["ack", "progress", "attention", "result"]),
 });
 
@@ -96,13 +100,23 @@ export class WorkspaceChannels {
     const notifications: Record<string, z.infer<typeof channelNotice>> = {};
     if (previews) {
       const visibleIds = new Set(channels.filter(c => !c.archivedAt).map(c => c.id));
-      // SQLite takes bare columns from the row containing the unique maximum sequence.
+      // The first row is the read boundary. SQLite takes the message fields from
+      // the unique maximum sequence per intent, at most four rows per room.
       for (const row of this.db.sqlite.prepare(`SELECT m.channel_id AS room, n.message_id AS messageId,
           n.intent, n.version, count(*) AS count, max(m.seq) AS seq
           FROM channel_notifications n JOIN channel_messages m ON m.id=n.message_id
-          WHERE n.read_at IS NULL GROUP BY m.channel_id`).all()) {
+          WHERE n.read_at IS NULL GROUP BY m.channel_id, n.intent ORDER BY seq DESC`).all()) {
         const id = String(row.room);
-        if (visibleIds.has(id)) notifications[id] = channelNotice.parse(row);
+        if (!visibleIds.has(id)) continue;
+        const item = channelNotice.parse(row);
+        const latest = notifications[id];
+        if (latest) latest.count += item.count;
+        else notifications[id] = item;
+        const candidates = notifications[id].candidates ??= {};
+        if (item.intent === "ack") continue;
+        const target = candidate.parse(item);
+        candidates.active ??= target;
+        if (item.intent !== "progress") candidates.standard ??= target;
       }
     }
     let unavailableHosts: string[] = [];

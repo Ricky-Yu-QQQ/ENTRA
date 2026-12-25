@@ -1,4 +1,4 @@
-import type { APIRequestContext, Locator, Page, TestInfo } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, TestInfo, WebSocketRoute } from "@playwright/test";
 import { chatPicker, expect, openChatPicker, test } from "./fixtures.js";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "主导航" });
@@ -3279,4 +3279,86 @@ test("counts channel replies once and reads them only in the focused room @fresh
   await denied;
   await expect(badge).toHaveText("1");
   expect(await alerts()).toBe(4);
+});
+
+test("channel catch-up alerts follow the selected mode while reads cover the latest ack @fresh-daemon", async ({page, request}) => {
+  const post = async (path: string, data: object) => {
+    const response = await request.post("/api/" + path, {data});
+    expect(response.ok()).toBeTruthy();
+    return response.json();
+  };
+  const {agent, conversation} = await post("agents", {name:"提醒", providerId:"codex-app-server", greetingLanguage:"zh-CN"});
+  const {channel} = await post("channels", {title:"离线消息", memberIds:[agent.id]});
+  const path = "/api/channels/" + channel.id;
+  const first = Promise.withResolvers<WebSocketRoute>();
+  const reconnect = Promise.withResolvers<WebSocketRoute>();
+  let disconnected = false;
+  await page.routeWebSocket(/\/ws\?/u, socket => {
+    if (disconnected) return reconnect.resolve(socket);
+    socket.connectToServer().onMessage(message => {
+      socket.send(message);
+      if (JSON.parse(String(message)).type === "journal") first.resolve(socket);
+    });
+  });
+  const replies: {messageId: string; seq: number; version: number}[] = [];
+  await page.route("**/api/channels?previews=1", async route => {
+    const response = await route.fetch();
+    const index = await response.json();
+    const notice = index.notifications[channel.id];
+    if (notice) Object.assign(notice, {intent:"ack", candidates:{standard:replies[0], active:replies[1]}});
+    await route.fulfill({response, json:index});
+  });
+  const claims: string[] = [];
+  await page.route("**/notifications/delivery", route => {
+    const {messageId, result} = route.request().postDataJSON();
+    const duplicate = claims.includes(messageId);
+    if (!result) claims.push(messageId);
+    return route.fulfill({json:{decision:result ?? (duplicate ? "duplicate" : "deliver")}});
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("entra.notificationMode", sessionStorage.mode ?? "standard");
+    Object.defineProperty(window, "Notification", {value: class {
+      static permission = "granted";
+      onclick?: () => void;
+      constructor() {
+        sessionStorage.alerts = String(Number(sessionStorage.alerts ?? 0) + 1);
+        window.addEventListener("open-notice", () => this.onclick?.(), {once:true});
+      }
+      close() {}
+    }});
+  });
+  await page.goto("/#chat/" + conversation.id);
+  const initial = await first.promise;
+  await expect(page.locator(".sidebar-channel")).toBeVisible();
+  disconnected = true;
+  await initial.close({code:1012, reason:"Interrupted journal"});
+  const resumed = await reconnect.promise;
+  for (const content of ["结果", "进度", "确认"]) {
+    await post("channels/" + channel.id + "/messages", {content});
+    await expect.poll(async () => (await (await request.get(path)).json()).pending).toBe(0);
+    const message = (await (await request.get(path)).json()).messages.at(-1);
+    replies.push({messageId:message.id, seq:message.seq, version:1});
+  }
+
+  const [result, progress, ack] = replies;
+  expect(claims).toEqual([]);
+  disconnected = false;
+  resumed.connectToServer();
+  const badge = page.locator(".channel-unread-count");
+  await expect(badge).toHaveText("3");
+  await expect.poll(() => claims).toEqual([result.messageId]);
+  const alerts = () => page.evaluate(() => Number(sessionStorage.alerts));
+  await expect.poll(alerts).toBe(1);
+  await page.reload();
+  await expect.poll(() => claims).toEqual([result.messageId, result.messageId]);
+  await page.evaluate(() => { sessionStorage.mode = "active"; });
+  await page.reload();
+  await expect.poll(alerts).toBe(2);
+  expect(claims.at(-1)).toBe(progress.messageId);
+  const read = page.waitForRequest(req => req.url().endsWith(path + "/notifications/read"));
+  await page.evaluate(() => window.dispatchEvent(new Event("open-notice")));
+  expect((await read).postDataJSON()).toEqual({messageId:ack.messageId});
+  await expect(page).toHaveURL(new RegExp("#channels/" + channel.id + "$"));
+  await expect(badge).toHaveCount(0);
+  await page.unrouteAll({behavior:"wait"});
 });

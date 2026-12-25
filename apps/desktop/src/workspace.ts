@@ -67,7 +67,8 @@ const positiveSeq = (value: unknown) => Number.isSafeInteger(value) && (value as
 const latestVisibleSeq = (messages: readonly Message[]) =>
   messages.reduce((max, item) => Math.max(max, positiveSeq(item.seq)), 0);
 type ChatPreview = { seq?: number; content: string; attachmentCount: number };
-export type Notice = {messageId: string; seq: number; read?: boolean; version: number};
+type AlertTarget = {messageId: string; seq: number; version: number};
+export type Notice = AlertTarget & { read?: boolean; candidates?: {standard?: AlertTarget; active?: AlertTarget} };
 type ChatIndex = {
   notifications?: Record<string, Notice>;
   conversations: Conversation[]; threads?: ConversationThread[]; waitingConversationIds?: string[]; replySeqs?: Record<string, number>;
@@ -112,7 +113,16 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
     for (const alert of alerts.values()) alert.close();
   });
   return (index: Record<string, Notice>) => {
-    notifications = index;
+    const mode = notificationMode();
+    // Keep the index intact for badge counts and read receipts. Older hosts
+    // expose only the latest message, without per-mode targets.
+    notifications = {};
+    for (const [thread, notice] of Object.entries(index)) {
+      const item = notice.candidates
+        ? mode === "active" ? notice.candidates.active : notice.candidates.standard
+        : notice;
+      if (item && !notice.read) notifications[thread] = item;
+    }
     for (const [thread,alert] of alerts) {
       if (!notifications[thread] || notifications[thread].read || notificationMode()==="quiet") {
         alert.close();
@@ -120,7 +130,6 @@ export function createAlerts(source: "channels" | "conversations", active: () =>
       }
     }
     for (const [thread,item] of Object.entries(notifications)) {
-      const mode=notificationMode();
       if (mode==="quiet" || item.read || tried.get(thread)===item.messageId) continue;
       tried.set(thread,item.messageId);
       const path=source+"/"+encodeURIComponent(thread)+"/notifications/delivery";
