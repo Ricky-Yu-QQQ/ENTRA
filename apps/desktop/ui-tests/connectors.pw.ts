@@ -682,3 +682,31 @@ test("renders distinct unverified Dot reasons and groups capability-enabled Dot 
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect.poll(() => savedGrants[0]).toMatchObject({ connectionId: account.id, agentId: remoteDotId });
 });
+
+test("offers separate Microsoft revocation and local cleanup for legacy accounts", async ({ page }, info) => {
+  const id = "22ba65e3-7b53-49aa-9829-7a86b37ab6b8";
+  let removed = false;
+  await page.route("**/api/connectors", async route => {
+    const settings = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...settings, accounts: removed ? [] :
+      [{ id, kind: "outlook", label: "legacy", canWrite: true, needsSignIn: false }] } });
+  });
+  await page.route("**/api/connectors/accounts/" + id, async route => {
+    expect(route.request().method()).toBe("DELETE");
+    removed = true;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/");
+  await page.locator(".workspace-account").getByRole("button", { name: "连接器", exact: true }).click();
+  const legacy = page.getByText("Outlook (已停用) · legacy");
+  await expect(legacy).toBeVisible();
+  await expect(page.getByRole("link", { name: /个人账号撤权/ })).toHaveAttribute("href", "https://account.live.com/consent/Manage");
+  await expect(page.getByRole("link", { name: /工作或学校账号撤权/ })).toHaveAttribute("href", "https://myapps.microsoft.com/");
+  await page.screenshot({ path: info.outputPath("retired.png") });
+  await page.getByRole("button", { name: "断开旧账号" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Microsoft 端的授权需另行撤销");
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(legacy).toHaveCount(0);
+  expect(removed).toBe(true);
+});

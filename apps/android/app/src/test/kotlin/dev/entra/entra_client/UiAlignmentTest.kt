@@ -83,6 +83,7 @@ class UiAlignmentTest {
     }
 
     @Test fun connectorLabelsAndTraceActionLabelsMatchDesktop() {
+        assertEquals("已停用", connectorPermissionSummary("outlook", "write", true))
         assertEquals("只读", connectorPermissionSummary("github", "read", false))
         assertEquals("读写 · 每次审批", connectorPermissionSummary("github", "write", false))
         assertEquals("发送邮件 · 免审批", connectorPermissionSummary("gmail", "write", true))

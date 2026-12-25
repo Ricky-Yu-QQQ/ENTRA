@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { workspaceItemId, type ConnectorSettings } from "@entra/contracts";
+import { supportsConnectorCapability, workspaceItemId, type ConnectorSettings } from "@entra/contracts";
 import { LocalFileStore } from "@entra/storage";
 import { ConnectorOAuth, validateApplication } from "../src/connector-auth.js";
 import { ConnectorService } from "../src/connectors.js";
@@ -254,4 +254,69 @@ it("retains retired mailbox labels without active grants and removes credentials
     expect(open().settings().accounts).toEqual([]);
     expect(transport).not.toHaveBeenCalled();
   } finally {await rm(root,{recursive:true,force:true});}
+});
+
+it("quarantines legacy peer catalogs, schedules and credentials while allowing cleanup retries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-legacy-peer-"));
+  try {
+    const files = new LocalFileStore(root);
+    const fetch = vi.fn(async () => { throw Error("unexpected network"); });
+    const open = () => new ConnectorService(files, new ConnectorOAuth({ fetch }));
+    const workspace = "a".repeat(64);
+    const peer = { id: "b".repeat(64), name: "peer", online: true };
+    const id = crypto.randomUUID();
+    const account = { id, kind: "outlook" as const, label: "legacy", canWrite: true, needsSignIn: false };
+    const token = { access: "old-fixture", refresh: "secret-fixture", expiresAt: 1 };
+    const service = open();
+    const delivery = { taskId: crypto.randomUUID(), agentId: "bot", connectionId: id, repository: "team/demo",
+      event: "issue.opened" as const, number: 1, receivedAt: new Date().toISOString() };
+    service["save"]({ ...service["state"], accounts: [{ ...account, subject: "legacy", oauth: true, token }],
+      applications: { outlook: { clientId: "old-client", tenant: "common" } },
+      grants: [{ agentId: "bot", connectionId: id, access: "write", repositories: ["team/demo"] }],
+      deliveries: [delivery], audit: [{ at: delivery.receivedAt, agentId: "bot", runId: "old", connectionId: id,
+        tool: "outlook_read", status: "completed" }] });
+    const upgraded = open();
+    const other = { ...account, id: crypto.randomUUID() };
+    const connectorCall = vi.fn(async (_peer: string, _data: unknown) => ({
+      workspace, accounts: [account, other], member: { id: peer.id, accounts: [id, other.id], bots: [] },
+      updates: [], blocked: [], removed: [],
+    }));
+    const hosts = { id: "c".repeat(64), connectorDirectory: () => ({ workspace, peers: [peer] }),
+      revokedConnectorHosts: () => new Set(), connectorCall };
+    upgraded.attachWorkspace(hosts as unknown as import("../src/workspace-hosts.js").WorkspaceHosts,
+      () => [], () => false, () => {});
+    const replica = upgraded.peers!;
+    replica.tick();
+    await vi.waitFor(() => expect(replica["busy"].size).toBe(0));
+    expect.soft(connectorCall.mock.calls[0]?.[1]).toMatchObject({ wanted: {} });
+    expect.soft(JSON.stringify(connectorCall.mock.calls)).not.toContain(id);
+    expect.soft(replica.exchange(peer.id, { workspace, wanted: { [id]: "" } }).accounts).toEqual([]);
+    expect.soft(upgraded.settings().availableAccounts).toEqual([]);
+    expect.soft(upgraded.settings().accounts[0]).toMatchObject({ retired: true, canWrite: false });
+    expect.soft(() => upgraded.rename(id, "changed")).toThrow(/retired/);
+    await expect(upgraded.connect("outlook", token, true, AbortSignal.timeout(1000))).rejects.toMatchObject({ statusCode: 410 });
+    for (const kind of ["outlook", "gmail"] as const) {
+      await expect(upgraded.request("bot", id, kind, true, undefined, "/send", {}, AbortSignal.timeout(1000), () => true))
+        .rejects.toMatchObject({ statusCode: kind === "outlook" ? 410 : 403 });
+    }
+    expect.soft(upgraded.recentActivity()).toContainEqual(expect.objectContaining({ status: "denied", reason: "connector_retired" }));
+    vi.spyOn(files, "write").mockImplementationOnce(() => { throw Error("disk full"); });
+    await expect(upgraded.disconnect(id)).rejects.toThrow("disk full");
+    expect(open().settings().accounts).toHaveLength(1);
+    await upgraded.disconnect(id);
+    const restarted = open();
+    expect(restarted.settings().accounts).toEqual([]);
+    expect.soft(restarted["state"].applications.outlook).toBeUndefined();
+    expect.soft(restarted.settings().github?.deliveries).toEqual([delivery]);
+    expect(restarted.recentActivity()).toContainEqual(expect.objectContaining({ tool: "outlook_read" }));
+    expect(JSON.stringify(restarted["state"])).not.toContain(token.refresh);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("ignores retired capabilities even on old clients", () => {
+  expect(supportsConnectorCapability({}, "outlook")).toBe(false);
+  expect(supportsConnectorCapability({ connectorCapabilities: ["outlook"] }, "outlook")).toBe(false);
 });
