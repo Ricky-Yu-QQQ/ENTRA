@@ -496,10 +496,29 @@ export function createRunToolServer(
       if(input.urgency && input.deliveryMode && input.deliveryMode!==input.urgency) throw new ServiceError(400,"Conflicting delivery modes");
       return input.deliveryMode??input.urgency;
     }
+    function workspaceDelivery(
+      tool: "update_task" | "message_workspace", call: string | number,
+      input: {requestId?:string; taskId?:string; threadId?:string; message:string; artifactIds?:string[];
+        urgency?:"normal"|"immediate"; deliveryMode?:"normal"|"immediate"},
+      send: (key:string, mode:"normal"|"immediate") => Promise<{taskId?:string; executionId?:string; threadId?:string}>,
+    ) {
+      const mode=deliveryMode(input) ?? "normal";
+      return deliverOnce(database.sqlite, {conversation:run.conversationId,run:run.id,call}, input.requestId,
+        [tool,input.threadId,input.taskId,input.message,[...new Set(input.artifactIds)].sort(),mode], async requestId=>{
+          if (!context.authorize(true)) throw new ServiceError(403,"Tool access revoked");
+          const receipt=await send(requestId,mode);
+          return {...receipt,requestId,status:"accepted"};
+        }, saved=>{
+          const id=saved.executionId ?? saved.taskId;
+          if ((id && database.getTask(id)?.status==="CANCELLED") || (saved.threadId && database.getThread(saved.threadId)?.archivedAt))
+            throw new ServiceError(409,"Delivery unavailable");
+        });
+    }
     if (updateTask) mcp.registerTool("update_task", {
       description: "Replace a draft brief or continue an assigned task with an additional instruction in its original workspace. Start with one sentence summarizing the change, then add Markdown details and labeled file links." + deliveryHint,
       inputSchema: z.object({ taskId: id, ...deliveryFields, message, artifactIds:z.array(z.string().uuid()).max(4).optional() }).strict(), annotations: mutation,
-    }, input => action(() => updateTask(input.taskId,input.message,input.artifactIds,deliveryMode(input),input.requestId)));
+    }, (input,extra) => action(() => workspaceDelivery("update_task",extra.requestId,input,
+      (key,mode)=>updateTask(input.taskId,input.message,input.artifactIds,mode,key))));
 
     if (listWorkspaces) mcp.registerTool("list_workspaces", {
       description: "Find compatible private workspaces of this Bot, including archived ones.",
@@ -519,14 +538,13 @@ export function createRunToolServer(
       description: "Send a follow-up to this Bot's open workspace. Include the original taskId to update that assignment, even after its result. When several assignments share a workspace, identify the one the user wants before sending." + deliveryHint,
       inputSchema: z.object({ threadId: id, ...deliveryFields, message: fieldSchema("workspaceMessage").trim(), artifactIds:z.array(z.string().uuid()).max(4).optional(), taskId: id.optional() }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
-    }, input => action(async () => {
-      const {threadId,message,taskId,artifactIds,requestId}=input;
-      const mode=deliveryMode(input);
+    }, (input,extra) => action(() => workspaceDelivery("message_workspace",extra.requestId,input,async (requestId,mode) => {
+      const {threadId,message,taskId,artifactIds}=input;
       if(!taskId)return messageWorkspace(threadId,message,artifactIds,mode,requestId);
       if(!updateTask)throw new ServiceError(403,"Task updates unavailable");
       const result=await updateTask(taskId,message,artifactIds,mode,requestId,threadId);
       return {...result,taskId:result.executionId,trackedTaskId:taskId};
-    }));
+    })));
 
     const reopenWorkspace = assistantTools.reopenWorkspace;
     if (reopenWorkspace) mcp.registerTool("reopen_workspace", {

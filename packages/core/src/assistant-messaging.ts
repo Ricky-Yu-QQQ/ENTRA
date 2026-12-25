@@ -969,9 +969,10 @@ export class AssistantMessaging {
   ) {
     const task = assigned ?? tasks.createTask({ agentId: sender.id, title: tracked?.title ?? target.title, description,
       conversationId: target.id, source: "chat", autoStart: true });
-    if (!taskUpdateByUser) this.chain.link(task.id, run.taskId, urgency ?? "normal");
+    if (!taskUpdateByUser) this.chain.link(task.id, this.chain.runParent(run), urgency ?? "normal");
     const crossConversation = origin.id !== target.id;
     const { id: requestId } = this.recordTaskUpdate(run, sender, task, dedupeKey, crossConversation, tracked?.id, undefined, artifacts.map(a => a.id));
+    this.chain.rememberRequest(origin.id, requestId, task.id);
     const privateDispatch = crossConversation && this.peerOrigin(run.taskId, tracked?.id ?? task.id);
     if (append && !privateDispatch) this.publishMessage(append, origin, {
       requestId, kind: "sent", peerAgentId: sender.id, peerName: sender.name, peerConversationId: target.id, traceRunId: run.id,
@@ -1070,6 +1071,7 @@ export class AssistantMessaging {
         body: message, artifactIds: selected, taskId: task?.id, createdAt: now, route,
         targetTaskId: taskId, expectsReply: expectsReply ?? priority,
       });
+      this.chain.rememberRequest(origin.id, record.id, task?.id ?? this.chain.runParent(run));
       if (manual && !external) this.database.sqlite.prepare("INSERT OR IGNORE INTO manual_messages VALUES (?)").run(record.id);
       this.publishMessage(append, origin, {
         requestId: record.id, kind: "sent", peerAgentId: recipient.id, peerName: recipient.name,
@@ -1078,7 +1080,7 @@ export class AssistantMessaging {
       }, message, now, { artifacts, createdConversation: target });
       if (external && !priority) external.enqueue(record);
       if (target && task) {
-        if (!external) this.chain.link(task.id,run.taskId,urgency==="immediate" ? "immediate" : "normal");
+        if (!external) this.chain.link(task.id,this.chain.runParent(run),urgency==="immediate" ? "immediate" : "normal");
         this.publishMessage(append, target, {
           requestId: record.id, kind: "received", peerAgentId: sender.id, peerName: sender.name, peerConversationId: origin.id,
           peerMessageId: interactionMessageId(origin.id, record.id, "sent"),

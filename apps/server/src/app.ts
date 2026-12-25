@@ -1,3 +1,4 @@
+import { WakeSettingsSchema, WakeControlSchema } from "@entra/contracts";
 import {deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
@@ -1830,23 +1831,26 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       .all(chain).some(row => privacy.hidden(String(row.dispatch_id)));
     const wakeSummary = (limit?:number) => {
       const result = tasks.automaticWakes(limit);
-      return {...result,paused:result.paused.filter(row => visibleWakeChain(String(row.chain)))};
+      const paused=result.paused.filter(row=>visibleWakeChain(String(row.chain))).map(row=>{
+        const db=database!.sqlite;
+        const summary=db.prepare(`SELECT t.title FROM automatic_dispatches d JOIN tasks t ON d.dispatch_id=t.id
+          WHERE d.causal_chain_id=? AND d.cycle=? AND d.claimed=0 AND t.status='QUEUED' ORDER BY d.rowid LIMIT 8`)
+          .all(row.chain,row.cycle).map(r=>String(r.title).slice(0,120));
+        const history=db.prepare(`SELECT d.cycle,t.title,t.status FROM automatic_dispatches d JOIN tasks t ON d.dispatch_id=t.id
+          WHERE d.causal_chain_id=? AND d.claimed=1 ORDER BY d.rowid DESC LIMIT 128`).all(row.chain)
+          .map(r=>[r.cycle,String(r.title).slice(0,120),r.status].join(" · "));
+        return {...row,summary,history};
+      });
+      return {...result,paused};
     };
-    routes.get("/api/automatic-wakes", request => {
-      requireAdmin(request);
-      return wakeSummary();
-    });
+    // The same authenticated owner and paired-device boundary as task actions.
+    routes.get("/api/automatic-wakes", () => wakeSummary());
     routes.post("/api/automatic-wakes", request => {
-      requireAdmin(request);
-      const {limit} = parseBody(z.object({limit:z.number().int().min(1).max(1024)}).strict(),request.body);
+      const {limit} = parseBody(WakeSettingsSchema,request.body);
       return wakeSummary(limit);
     });
     routes.post("/api/automatic-wakes/control", request => {
-      requireAdmin(request);
-      const input = parseBody(z.object({
-        chain:z.string().min(1).max(512), cycle:z.number().int().positive(),
-        action:z.enum(["continue","stop"]), requestId:z.string().uuid(),
-      }).strict(),request.body);
+      const input = parseBody(WakeControlSchema,request.body);
       if (!visibleWakeChain(input.chain)) throw new ServiceError(409,"Stale automatic chain control");
       return tasks.controlWake(input.chain,input.cycle,input.action,input.requestId);
     });

@@ -553,14 +553,15 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       expect(response.statusCode, response.body).toBe(status);
       return response.json();
     }
-    async function callTool(runId: string, name: string, args: object) {
+    let rpc=0;
+    async function callTool(runId: string, name: string, args: object, call=++rpc) {
       const index = mounts.mock.calls.findIndex(([context]) => context.run.id === runId);
       const server = mounts.mock.results[index]?.value?.server;
       if (!server || !("url" in server)) throw new Error("Missing run MCP listener");
       const response = await fetch(server.url, { method: "POST", headers: {
         ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
         "content-type": "application/json", accept: "application/json, text/event-stream",
-      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
+      }, body: JSON.stringify({ jsonrpc: "2.0", id: call, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} }) });
       expect(response.status).toBe(200);
       const { result } = await response.json();
       if (!name) return result.tools.map((tool: { name: string }) => tool.name);
@@ -718,9 +719,10 @@ it.each(["codex-app-server", "grok-acp"] as const)(
       const receipt = await callTool(followUp, "update_task", note);
       try {
         expect(receipt).toMatchObject({ delivery: "queued", guidance: expect.stringContaining("Warn the user") });
-        expect(await callTool(followUp, "update_task", note)).toEqual(receipt);
+        expect(await callTool(followUp, "update_task", note, rpc)).toEqual(receipt);
+        expect(await callTool(followUp, "update_task", note)).toMatchObject({isError:true,content:[{text:expect.stringContaining("DUPLICATE_DELIVERY")}]});
         expect(await callTool(followUp,"message_workspace",{...note,threadId:work.threadId}))
-          .toMatchObject({taskId:receipt.executionId,trackedTaskId:work.taskId});
+          .toMatchObject({isError:true,content:[{text:expect.stringContaining("REQUEST_ID_CONFLICT")}]});
         expect(await callTool(followUp,"message_workspace",{...note,threadId:foreignSide.id})).toMatchObject({isError:true});
         expect(await callTool(followUp,"update_task",{...note,message:"changed"})).toMatchObject({isError:true});
         expect(steering).not.toHaveBeenCalled();
@@ -1020,7 +1022,7 @@ it.each(["codex-app-server", "grok-acp"] as const)(
         title: "Publish report", description: "Await installer", dependsOn: [first.taskId],
       });
       expect(await callTool(maintenance, "update_task", { taskId: dependent.taskId, message: "Prepare the final report" }))
-        .toEqual(dependent);
+        .toEqual({...dependent,requestId:expect.any(String),status:"accepted"});
       expect(await callTool(maintenance, "start_task", { ...dependent, threadId: empty.threadId }))
         .toMatchObject({ ...dependent, threadId: empty.threadId });
       expect(await state(dependent.taskId)).toBe("QUEUED");
@@ -2923,7 +2925,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
       const row=checkRemote.sqlite.prepare("SELECT * FROM automatic_dispatches WHERE dispatch_id=?").get(task);
       expect(row).toMatchObject({immediate:1,claimed:1});
       const incoming=JSON.parse(String(checkRemote.sqlite.prepare("SELECT request FROM workspace_incoming WHERE task_id=?").get(task)!.request));
-      expect(incoming.dispatch).toMatchObject({dispatchId:direct.requestId,urgency:"immediate",parentEventId:resumed,causalChainId:row!.causal_chain_id});
+      expect(incoming.dispatch).toMatchObject({dispatchId:direct.requestId,cycle:1,originHostId:macId,urgency:"immediate",parentEventId:resumed,causalChainId:row!.causal_chain_id});
     } finally {checkRemote.close();}
 
     const handoffKey = '"body":"Investigate handoff"';
@@ -2946,6 +2948,7 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     await peerGuard.workspace!.verifyOrigin(peerGuard.run);
     const sourceState=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
     try {
+      await vi.waitFor(()=>expect(sourceState.sqlite.prepare("SELECT count(*) n FROM remote_claims WHERE host=?").get(hostId)?.n).toBeGreaterThan(0),{timeout:6000});
       const {UserInputs}=await import("@entra/core");
       new UserInputs(sourceState.sqlite).record(source.conversation.id,"fixture-revoke");
     } finally {sourceState.close()}

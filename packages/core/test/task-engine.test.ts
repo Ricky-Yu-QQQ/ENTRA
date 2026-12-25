@@ -755,6 +755,19 @@ it.each(["draft", "dispatch", "message"])(
     expect(query(answer.seq)).toHaveLength(0);
     expect(during).toHaveLength(1);
     expect(immediate).toBe(id);
+    if (mode === "message") {
+      const { UserInputs } = await import("../src/user-inputs.js");
+      const { DispatchChain } = await import("../src/dispatch-chain.js");
+      const inputs = new UserInputs(db.sqlite);
+      const chain = new DispatchChain(db.sqlite);
+      inputs.record(main.id, "followup");
+      const beforeAck = tools.messageWorkspace!(side.id, "Before acknowledgement").taskId;
+      db.upsertMessage({id:"followup",runId:run.id,conversationId:main.id,role:"user",content:"new",createdAt:now});
+      const afterAck = tools.messageWorkspace!(side.id, "After acknowledgement").taskId;
+      expect(chain.lineage(id)).toBe(task.id);
+      expect(chain.lineage(beforeAck)).toBe(task.id);
+      expect(chain.lineage(afterAck)).toBe("followup");
+    }
   },
 );
 
@@ -776,8 +789,51 @@ it("schedules three immediate turns then the oldest normal, and gates manual res
   await waitForStatus(engine,"i4","COMPLETED");
   expect(seen).toEqual(["i1","i2","i3","old","i4"]);
   expect(chain.pending()).toMatchObject([{pending:1}]);
+  expect(db.queuedTurns({},true)).toEqual([]);
+  const load=vi.spyOn(db,"getTask");
+  engine.drainQueued();
+  expect(load).not.toHaveBeenCalledWith("normal");
+  load.mockRestore();
   expect(()=>engine.resumeTask("normal")).toThrow();
   engine.controlWake("root",1,"continue","retry");
   await waitForStatus(engine,"normal","COMPLETED");
   expect(seen.at(-1)).toBe("normal");
+});
+
+it("retains the message result reference on its registered wait without a second wake", async () => {
+  const { DispatchChain } = await import("../src/dispatch-chain.js");
+  const { db, engine } = setup();
+  const thread = db.upsertConversation({id:"chat", agentId:"agent", title:"Chat", workspacePath:"/workspace", compactionEpoch:0, createdAt:now, updatedAt:now}, {kind:"main"});
+  const task = engine.createTask({...request, conversationId:thread.id});
+  engine.startTask(task.id);
+  await waitForStatus(engine, task.id, "COMPLETED");
+  const [run] = db.listTaskRuns(task.id);
+  const chain = new DispatchChain(db.sqlite);
+  chain.link("wait", task.id, "normal");
+  chain.trackSources("wait", ["sent"]);
+  db.sqlite.prepare("INSERT INTO background_waits VALUES(?,?,?,?,0,0,'waiting',NULL)")
+    .run("wait", run.conversationId, run.id, JSON.stringify({requestId:"sent",onComplete:"resume"}));
+  const reply = db.upsertMessage({ id:"result", conversationId:run.conversationId, role:"assistant",
+    content:"done", createdAt:now, assistantInteraction:{kind:"reply",requestId:"sent",peerName:"peer",peerAgentId:"other-agent"} });
+  engine.respondToAssistantReply(reply);
+  expect(db.getTask(reply.id)).toBeUndefined();
+  expect(db.sqlite.prepare("SELECT result FROM wake_sources WHERE wait_id='wait'").get()?.result).toBe(reply.id);
+});
+
+it("merges claims before draining a remote cycle that missed a pause while offline", async () => {
+  const { DispatchChain } = await import("../src/dispatch-chain.js");
+  const { db, engine } = setup();
+  const chain = new DispatchChain(db.sqlite);
+  chain.setLimit(1);
+  const task=engine.createTask({...request,autoStart:true},{deferStart:true});
+  chain.link(task.id,"origin","normal");
+  const update={cycle:2,state:"active" as const,claims:[{host:"A",wake:"a".repeat(64)}]};
+  engine.syncWakeOrigin("origin","B","A",update);
+  engine.syncWakeOrigin("origin","B","A",update);
+  expect(chain.pending()).toMatchObject([{cycle:2,used:1,pending:1}]);
+  expect(db.listTaskRuns(task.id)).toHaveLength(0);
+  engine.syncWakeOrigin("origin","B","A",{...update,state:"stopped"});
+  expect(db.getTask(task.id)?.status).toBe("CANCELLED");
+  engine.syncWakeOrigin("origin","B","A",update);
+  expect(db.getTask(task.id)?.status).toBe("CANCELLED");
 });

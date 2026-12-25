@@ -153,6 +153,15 @@ it.each(["automatic", "wait_for all", "cancel wait"] as const)(
       expect(reports()).toHaveLength(0);
       const pendingReview = new EntraDatabase(join(fixture.dataDir, "entra.sqlite"));
       try {
+        if (mode === "wait_for all") {
+          const sources = pendingReview.sqlite.prepare(`SELECT source,chain,cycle,result FROM wake_sources WHERE wait_id=?`).all(fanIn.waitId);
+          expect(sources).toHaveLength(2);
+          for (const item of parallel) {
+            const source = sources.find(row => row.source === item.taskId);
+            expect(source).toMatchObject({cycle:1,chain:pendingReview.getTaskRun(origin)!.taskId,result:expect.any(String)});
+            expect(pendingReview.getMessage(String(source!.result))?.assistantInteraction?.taskId).toBe(item.taskId);
+          }
+        }
         const receipt = pendingReview.sqlite.prepare(`SELECT state,attempts,accepted_at,first_action_at FROM first_receipts
           WHERE id='ack:'||(SELECT task_id FROM task_runs WHERE id=?)`).get(origin);
         expect(receipt).toMatchObject({state:"accepted",attempts:1});

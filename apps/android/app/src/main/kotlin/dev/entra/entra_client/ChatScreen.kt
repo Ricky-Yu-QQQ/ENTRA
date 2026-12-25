@@ -427,6 +427,9 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                     }
                                 }
                             }
+                            if (!chat.group && workspace == null && model.connected) {
+                                WakeBanner(model, running) { sheet = "wakes" }
+                            }
                             if (!chat.group && running && model.connected) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -785,6 +788,10 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                     moreMenu = !moreMenu
                 }, dismissMenu = { moreMenu = false }) {
                 if (group == null) {
+                    ChatMenuItem("自动唤醒设置", R.drawable.kubai_activity, enabled = model.connected) {
+                        moreMenu = false
+                        sheet = "wakes"
+                    }
                     ChatMenuItem("上下文用量", R.drawable.kubai_activity, enabled = model.connected) {
                         moreMenu = false
                         sheet = "usage"
@@ -830,6 +837,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (membersOpen) GroupMembersOverlay(model, group) { sheet = null }
     }
     when (sheet) {
+        "wakes" -> if (!chat.group) AutomaticWakeSheet(model) { sheet = null }
         "usage" -> if (!chat.group) ChatUsageSheet(model, chat, running) { sheet = null }
         "runtime" -> runtimeBot?.let { RuntimeSheet(model, it, workspace = workspace) { sheet = null } }
         "attachment" -> AttachmentPickerSheet(draftFiles, close = { sheet = null }) { files ->

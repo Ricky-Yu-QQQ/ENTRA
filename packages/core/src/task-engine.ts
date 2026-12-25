@@ -4,7 +4,7 @@ import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
 import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
-import { TaskSchema, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
+import { TaskSchema, type WakeSnapshot, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
@@ -129,11 +129,16 @@ export class TaskEngine {
           SELECT 1 FROM json_each(w.spec,'$.taskIds') WHERE value IN (?,?,?)
         )) ORDER BY w.rowid LIMIT 1`).get(conversation.id, link.requestId, link.taskId ?? null,
           link.workspaceDelegationId ?? null, this.database.getAssistantMessage(link.requestId)?.taskId ?? link.requestId);
-    if (wait && !report) return;
     const sent = link && this.database.getAssistantMessage(link.requestId);
+    if (wait && wait.mode === "resume") {
+      db.prepare("UPDATE wake_sources SET result=? WHERE wait_id=? AND source IN (?,?,?,?) AND result IS NULL")
+        .run(reply.id, wait.id, link?.requestId ?? null, link?.taskId ?? null, link?.workspaceDelegationId ?? null, sent?.taskId ?? null);
+    }
+    if (wait && !report) return;
     const parentRun = sourceRunId ?? link?.traceRunId ?? sent?.senderRunId;
-    const parent = parentRun && this.database.getTaskRun(parentRun);
-    if (thread?.kind !== "channel") this.chain.link(reply.id, parent ? parent.taskId : sent?.taskId ?? reply.id, "normal");
+    const parent = parentRun ? this.database.getTaskRun(parentRun) : undefined;
+    const dispatched = link && this.chain.requestParent(conversation.id, link.requestId);
+    if (thread?.kind !== "channel") this.chain.link(reply.id, dispatched ?? parent?.taskId ?? sent?.taskId ?? reply.id, "normal");
     if (report && !report.peer && !report.direct) {
       // Only queued turns may absorb new mail. A running turn has already taken its snapshot.
       const queued = db.prepare(`SELECT w.wake_id FROM workspace_inbox w JOIN tasks t ON t.id=w.wake_id
@@ -476,6 +481,24 @@ export class TaskEngine {
     return { limit: this.chain.limit, paused: this.chain.pending() };
   }
 
+  // Called only after the workspace transport verifies the original sending
+  // host and delegation. A reconnect can skip the pause notification.
+  syncWakeOrigin(chain: string, self: string, origin: string, update: WakeSnapshot) {
+    return this.database.transaction(() => {
+      const current = this.chain.snapshot(chain, self);
+      if (current.state !== "stopped" && update.cycle === current.cycle + 1) {
+        this.database.sqlite.prepare("UPDATE wake_cycles SET state='paused' WHERE chain=? AND state='active'").run(chain);
+        this.controlWake(chain, current.cycle, "continue", "peer:" + chain + ":" + current.cycle);
+      }
+      const cycle = this.chain.snapshot(chain, self);
+      if (update.state === "stopped" && cycle.state !== "stopped" && update.cycle === cycle.cycle)
+        this.controlWake(chain, cycle.cycle, "stop", "stop:" + chain + ":" + cycle.cycle);
+      // The outer transaction defers queue admission until all claims are present.
+      this.chain.merge(chain, self, update, origin);
+      return this.chain.snapshot(chain, self);
+    });
+  }
+
   controlWake(chain: string, cycle: number, action: "continue" | "stop", requestId: string) {
     return this.journal.commit(append => {
       const db = this.database.sqlite;
@@ -499,8 +522,7 @@ export class TaskEngine {
   drainQueued(conversationId?: string): void {
     if (this.stopped) return;
     const agentId = conversationId ? this.database.getConversation(conversationId)?.agentId : undefined;
-    const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId })
-      .filter(task => !this.chain.paused(task.id))
+    const queued = this.database.queuedTurns(agentId ? { agentId } : { conversationId }, true)
       .map(task => ({task, rank: this.chain.order(task.id, task.conversationId ?? "")}))
       .sort((a,b) => Number(!!queuedPrompt(b.task)) - Number(!!queuedPrompt(a.task)) ||
         a.rank - b.rank || a.task.createdAt.localeCompare(b.task.createdAt))
@@ -584,7 +606,7 @@ export class TaskEngine {
       const task = this.database.getTask(id);
       if (!task || task.status !== "QUEUED") return;
       const pendingUser = !!task.conversationId && !queuedPrompt(task) &&
-        this.database.queuedTurns({conversationId:task.conversationId}).some(candidate => !!queuedPrompt(candidate));
+        this.database.queuedTurns({conversationId:task.conversationId},true).some(candidate => !!queuedPrompt(candidate));
       const prerequisite=this.blocked(task);
       if (continuationGate({
         pendingUser, prerequisite,

@@ -32,3 +32,69 @@ it("replays the transport receipt, separates requests from calls and keeps ident
   expect(send).toHaveBeenCalledTimes(2);
   db.close();
 });
+
+it.each(["message_workspace", "update_task"])(
+  "persists keys and rejects duplicate calls for %s",
+  async (name) => {
+    const { Client } =
+      await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } =
+      await import("@modelcontextprotocol/sdk/inMemory.js");
+    const { createRunToolServer } = await import("../src/local-run-tools.js");
+    const { EntraDatabase } = await import("@entra/storage");
+    const db = new EntraDatabase();
+    const send = vi.fn(() => ({ taskId: "task", threadId: "thread" }));
+    const mcp = createRunToolServer(
+      {
+        run: {
+          id: "run",
+          taskId: "root",
+          agentId: "agent",
+          conversationId: "chat",
+        },
+        userId: "user",
+        historyAfterSeq: 0,
+        authorize: () => true,
+        assistantTools: { messageWorkspace: send, updateTask: send },
+      } as never,
+      db,
+      { authorizedOwners: () => [] } as never,
+      {} as never,
+    );
+    const client = new Client({ name: "test", version: "1" });
+    const [local, peer] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(local);
+      await client.connect(peer);
+      const call = async (message: string, requestId?: string) => {
+        const res = await client.callTool({
+          name,
+          arguments: {
+            message,
+            requestId,
+            ...(name === "update_task"
+              ? { taskId: "task" }
+              : { threadId: "thread" }),
+          },
+        });
+        return (res.content as { text: string }[])[0].text;
+      };
+      const first = JSON.parse(await call("hello"));
+      expect(first.requestId).toBeTruthy();
+      expect(await call("hello", first.requestId)).toContain(
+        "DUPLICATE_DELIVERY",
+      );
+      expect(await call("changed", first.requestId)).toContain(
+        "REQUEST_ID_CONFLICT",
+      );
+      expect(JSON.parse(await call("hello")).requestId).not.toBe(
+        first.requestId,
+      );
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+      await mcp.close();
+      db.close();
+    }
+  },
+);

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { WakeSnapshot } from "@entra/contracts";
 import type { DatabaseSync } from "node:sqlite";
 import { atomic } from "./atomic.js";
 import { ServiceError } from "./service-error.js";
@@ -11,6 +13,12 @@ export class DispatchChain {
       db.exec(`CREATE TABLE IF NOT EXISTS automatic_dispatches(
         dispatch_id TEXT PRIMARY KEY, causal_chain_id TEXT NOT NULL, parent_event_id TEXT NOT NULL,
         immediate INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS remote_pending(chain TEXT,cycle INTEGER,host TEXT,pending INTEGER,PRIMARY KEY(chain,cycle,host));
+        CREATE TABLE IF NOT EXISTS remote_claims(
+          host TEXT NOT NULL,wake TEXT NOT NULL,chain TEXT NOT NULL,cycle INTEGER NOT NULL,PRIMARY KEY(host,wake,chain));
+        CREATE INDEX IF NOT EXISTS remote_cycle ON remote_claims(chain,cycle);
+        CREATE TABLE IF NOT EXISTS wake_requests(conversation TEXT,request TEXT,parent TEXT NOT NULL,PRIMARY KEY(conversation,request));
+        CREATE TABLE IF NOT EXISTS wake_sources(wait_id TEXT,source TEXT,chain TEXT,cycle INTEGER,result TEXT,PRIMARY KEY(wait_id,source));
         CREATE TABLE IF NOT EXISTS wake_settings(id INTEGER PRIMARY KEY CHECK(id=1),cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 1024));
         INSERT OR IGNORE INTO wake_settings VALUES(1,128);
         CREATE TABLE IF NOT EXISTS wake_fairness(thread TEXT PRIMARY KEY, streak INTEGER NOT NULL);
@@ -53,6 +61,32 @@ export class DispatchChain {
       .prepare("SELECT rowid,* FROM automatic_dispatches WHERE dispatch_id=?")
       .get(id);
   }
+  // A reservation alone does not establish delivery. Only a confirmed direct
+  // user message in this run can change the parent of subsequent dispatches.
+  runParent(run: { id: string; taskId: string; conversationId: string }) {
+    const row = this.db
+      .prepare(
+        `SELECT i.request FROM messages m JOIN user_input_seq i
+      ON i.conversation=m.conversation_id AND i.request=m.id
+      WHERE m.conversation_id=? AND m.run_id=? AND m.role='user' AND m.id!=?
+      ORDER BY m.seq DESC LIMIT 1`,
+      )
+      .get(run.conversationId, run.id, run.id);
+    return String(row?.request ?? run.taskId);
+  }
+  rememberRequest(conversation: string, request: string, parent: string) {
+    this.db
+      .prepare("INSERT OR IGNORE INTO wake_requests VALUES(?,?,?)")
+      .run(conversation, request, parent);
+  }
+  requestParent(conversation: string, request: string) {
+    const row = this.db
+      .prepare(
+        "SELECT parent FROM wake_requests WHERE conversation=? AND request=?",
+      )
+      .get(conversation, request);
+    return row && String(row.parent);
+  }
   link(id: string, parent: string, urgency: "normal" | "immediate") {
     const source = this.record(parent);
     this.acceptRemote(id, {
@@ -93,6 +127,90 @@ export class DispatchChain {
         );
     });
   }
+  cycle(id: string) {
+    return Number(this.record(id)?.cycle ?? 1);
+  }
+  snapshot(chain: string, host: string): WakeSnapshot {
+    const row = this.db
+      .prepare("SELECT * FROM wake_cycles WHERE chain=?")
+      .get(chain);
+    const cycle = Number(row?.cycle ?? 1);
+    const local = this.db
+      .prepare(
+        "SELECT dispatch_id FROM automatic_dispatches WHERE causal_chain_id=? AND cycle=? AND claimed=1",
+      )
+      .all(chain, cycle);
+    const claims = local.map((r) => ({
+      host,
+      wake: createHash("sha256").update(String(r.dispatch_id)).digest("hex"),
+    }));
+    for (const r of this.db
+      .prepare("SELECT host,wake FROM remote_claims WHERE chain=? AND cycle=?")
+      .all(chain, cycle))
+      claims.push({ host: String(r.host), wake: String(r.wake) });
+    const pending = Number(
+      this.db
+        .prepare(
+          "SELECT count(*) n FROM automatic_dispatches WHERE causal_chain_id=? AND cycle=? AND claimed=0 AND paused=1 AND merged_into IS NULL",
+        )
+        .get(chain, cycle)?.n,
+    );
+    return {
+      cycle,
+      pending,
+      cap: Number(row?.cap ?? this.limit),
+      state: (row?.state ?? "active") as WakeSnapshot["state"],
+      claims,
+    };
+  }
+  merge(chain: string, self: string, snapshot: WakeSnapshot, peer?: string) {
+    atomic(this.db, () => {
+      this.db
+        .prepare("INSERT OR IGNORE INTO wake_cycles VALUES(?,?,'active',NULL)")
+        .run(chain, snapshot.cycle);
+      const insert = this.db.prepare(
+        "INSERT OR IGNORE INTO remote_claims VALUES(?,?,?,?)",
+      );
+      for (const { host, wake } of snapshot.claims)
+        if (host !== self) insert.run(host, wake, chain, snapshot.cycle);
+      if (snapshot.state !== "active") {
+        this.db
+          .prepare("INSERT OR REPLACE INTO remote_pending VALUES(?,?,?,?)")
+          .run(
+            chain,
+            snapshot.cycle,
+            peer ?? snapshot.claims[0]?.host ?? "unknown",
+            snapshot.pending ?? 0,
+          );
+        this.db
+          .prepare(
+            "UPDATE wake_cycles SET state=?,cap=? WHERE chain=? AND cycle=? AND state='active'",
+          )
+          .run(
+            snapshot.state,
+            snapshot.cap ?? this.limit,
+            chain,
+            snapshot.cycle,
+          );
+        this.db
+          .prepare(
+            "UPDATE automatic_dispatches SET paused=1 WHERE causal_chain_id=? AND cycle=? AND claimed=0",
+          )
+          .run(chain, snapshot.cycle);
+      }
+    });
+  }
+  trackSources(wait: string, ids: string[], conversation?: string) {
+    const insert = this.db.prepare(
+      "INSERT OR IGNORE INTO wake_sources VALUES(?,?,?,?,NULL)",
+    );
+    for (const id of ids) {
+      const parent = conversation
+        ? (this.requestParent(conversation, id) ?? id)
+        : id;
+      insert.run(wait, id, this.lineage(parent), this.cycle(parent));
+    }
+  }
   priority(id: string) {
     return Number(this.record(id)?.immediate ?? 0);
   }
@@ -120,8 +238,9 @@ export class DispatchChain {
   pending() {
     return this.db
       .prepare(
-        `SELECT chain, c.cycle,c.cap, sum(d.claimed) used,sum(d.claimed=0 AND d.merged_into IS NULL) pending
-      FROM wake_cycles c JOIN automatic_dispatches d ON d.causal_chain_id=c.chain AND d.cycle=c.cycle
+        `SELECT chain, c.cycle,c.cap, coalesce(sum(d.claimed),0)+(SELECT count(*) FROM remote_claims r WHERE r.chain=c.chain AND r.cycle=c.cycle) used,coalesce(sum(d.claimed=0 AND d.merged_into IS NULL),0)
+          +coalesce((SELECT sum(p.pending) FROM remote_pending p WHERE p.chain=c.chain AND p.cycle=c.cycle),0) pending
+      FROM wake_cycles c LEFT JOIN automatic_dispatches d ON d.causal_chain_id=c.chain AND d.cycle=c.cycle
       WHERE state='paused' GROUP BY chain`,
       )
       .all();
@@ -162,9 +281,9 @@ export class DispatchChain {
       if (action === "continue")
         this.db
           .prepare(
-            "UPDATE automatic_dispatches SET cycle=?,paused=0 WHERE causal_chain_id=? AND cycle=? AND claimed=0",
+            "UPDATE automatic_dispatches SET cycle=?,paused=0 WHERE causal_chain_id=? AND cycle IN (?,?) AND claimed=0",
           )
-          .run(next, chain, cycle);
+          .run(next, chain, cycle, next);
       else
         this.db
           .prepare(
@@ -188,9 +307,14 @@ export class DispatchChain {
         Number(
           this.db
             .prepare(
-              "SELECT count(*) n FROM automatic_dispatches WHERE causal_chain_id=? AND cycle=? AND claimed=1",
+              "SELECT count(*)+(SELECT count(*) FROM remote_claims WHERE chain=? AND cycle=?) n FROM automatic_dispatches WHERE causal_chain_id=? AND cycle=? AND claimed=1",
             )
-            .get(row.causal_chain_id, row.cycle)!.n,
+            .get(
+              row.causal_chain_id,
+              row.cycle,
+              row.causal_chain_id,
+              row.cycle,
+            )!.n,
         );
       if (n > limit) {
         this.db

@@ -204,3 +204,164 @@ it("isolates a saturated chain from another in the same window, including across
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("reconciles offline claims by host and wake without confusing colliding sequence numbers or old cycles", () => {
+  const aDb = new DatabaseSync(":memory:"),
+    bDb = new DatabaseSync(":memory:");
+  const a = new DispatchChain(aDb, 2),
+    b = new DispatchChain(bDb, 2);
+  for (const host of [a, b]) {
+    host.link("same", "root", "normal");
+    expect(host.claim("same")).toBe(true);
+  }
+  const before = b.snapshot("root", "B");
+  a.merge("root", "A", before);
+  a.merge("root", "A", before);
+  a.link("pending", "root", "immediate");
+  expect(a.claim("pending")).toBe(false);
+  expect(a.pending()).toMatchObject([{ used: 2, pending: 1 }]);
+  a.control("root", 1, "continue", "resume");
+  a.merge("root", "A", before);
+  expect(a.claim("pending")).toBe(true);
+  expect(a.reminder("pending")).toContain("1/2");
+  expect(a.cycle("pending")).toBe(2);
+  expect(a.snapshot("root", "A").claims).toHaveLength(1);
+  aDb.close();
+  bDb.close();
+});
+
+it("surfaces a remote-only paused chain and preserves its original cap after a settings change", () => {
+  const db = new DatabaseSync(":memory:");
+  const chain = new DispatchChain(db);
+  chain.merge("root", "A", {
+    state: "paused",
+    cycle: 1,
+    cap: 1,
+    pending: 1,
+    claims: [{ host: "B", wake: "a".repeat(64) }],
+  });
+  chain.setLimit(512);
+  expect(chain.pending()).toEqual([
+    { chain: "root", cycle: 1, cap: 1, used: 1, pending: 1 },
+  ]);
+  db.close();
+});
+
+it("keeps each source independent when the registering cycle is paused", () => {
+  const db = new DatabaseSync(":memory:");
+  const chain = new DispatchChain(db, 1);
+  chain.link("first", "root", "normal");
+  chain.claim("first");
+  chain.link("wait", "root", "normal");
+  chain.link("work", "other", "normal");
+  chain.trackSources("wait", ["first", "work"]);
+  expect(chain.claim("wait")).toBe(false);
+  expect(chain.claim("work")).toBe(true);
+  chain.link("next", "work", "normal");
+  expect(chain.claim("next")).toBe(false);
+  chain.control("root", 1, "continue", "resume");
+  expect(chain.claim("wait")).toBe(true);
+  expect(chain.claim("next")).toBe(false);
+  expect(
+    db
+      .prepare(
+        "SELECT chain,cycle FROM wake_sources WHERE wait_id='wait' ORDER BY chain",
+      )
+      .all(),
+  ).toEqual([
+    { chain: "other", cycle: 1 },
+    { chain: "root", cycle: 1 },
+  ]);
+  db.close();
+});
+
+it("holds a reordered next-cycle delivery until the origin's continue is applied", () => {
+  const db = new DatabaseSync(":memory:");
+  const chain = new DispatchChain(db, 1);
+  chain.link("first", "chain", "normal");
+  chain.claim("first");
+  chain.link("pending", "chain", "normal");
+  expect(chain.claim("pending")).toBe(false);
+  chain.acceptRemote("early", {
+    causalChainId: "chain",
+    parentEventId: "peer",
+    urgency: "normal",
+    cycle: 2,
+  });
+  expect(chain.claim("early")).toBe(false);
+  chain.control("chain", 1, "continue", "peer-control");
+  expect(chain.claim("early")).toBe(true);
+  expect(chain.claim("pending")).toBe(false);
+  chain.acceptRemote("late", {
+    causalChainId: "chain",
+    parentEventId: "peer",
+    urgency: "normal",
+    cycle: 1,
+  });
+  expect(chain.claim("late")).toBe(false);
+  db.close();
+});
+
+it("rejects arbitrary host aliases and unredacted wake IDs in a peer ledger", async () => {
+  const { WakeSnapshotSchema } = await import("@entra/contracts");
+  const snapshot = (host: string, wake: string) =>
+    WakeSnapshotSchema.safeParse({
+      state: "active",
+      cycle: 1,
+      claims: [{ host, wake }],
+    }).success;
+  expect(snapshot("a".repeat(64), "b".repeat(64))).toBe(true);
+  expect(snapshot("peer", "b".repeat(64))).toBe(false);
+  expect(snapshot("a".repeat(64), "z".repeat(64))).toBe(false);
+});
+
+it("replays the same queue after restart and identifies the first admission, order or reminder divergence", () => {
+  function replay(limit: number) {
+    const db = new DatabaseSync(":memory:");
+    let chain = new DispatchChain(db);
+    chain.setLimit(limit);
+    const pending = [
+      "normal",
+      ...Array.from({ length: limit + 4 }, (_, i) => "i" + i),
+    ];
+    for (const id of pending)
+      chain.link(id, "root", id === "normal" ? "normal" : "immediate");
+    const result = {
+      limit,
+      falseBlocks: 0,
+      missedBlocks: 0,
+      firstDivergence: null as string | null,
+    };
+    let ordinal = 0;
+    while (pending.length) {
+      const expected =
+        ordinal === 3 ? "normal" : "i" + (ordinal - Number(ordinal > 3));
+      const id = pending
+        .sort((a, b) => chain.order(a, "thread") - chain.order(b, "thread"))
+        .shift()!;
+      ordinal++;
+      const admitted = chain.claim(id, "thread");
+      if (!admitted && ordinal <= limit) result.falseBlocks++;
+      if (admitted && ordinal > limit) result.missedBlocks++;
+      if (ordinal <= limit && id !== expected)
+        result.firstDivergence ??= "order-" + ordinal;
+      if (admitted !== ordinal <= limit)
+        result.firstDivergence ??= "admission-" + ordinal;
+      if (!!chain.reminder(id) !== (ordinal <= limit && ordinal > limit - 2))
+        result.firstDivergence ??= "reminder-" + ordinal;
+      if (ordinal === 3 || ordinal === limit) chain = new DispatchChain(db);
+      if (chain.claim(id, "thread") !== admitted)
+        result.firstDivergence ??= "retry-" + ordinal;
+    }
+    db.close();
+    return result;
+  }
+  const expected = [1, 4, 128].map((limit) => ({
+    limit,
+    falseBlocks: 0,
+    missedBlocks: 0,
+    firstDivergence: null,
+  }));
+  for (let pass = 0; pass < 2; pass++)
+    expect([1, 4, 128].map(replay)).toEqual(expected);
+});

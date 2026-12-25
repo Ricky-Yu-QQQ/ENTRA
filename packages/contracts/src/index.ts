@@ -9,3 +9,4 @@ export * from "./channel-routing.js";
 export * from "./execution.js";
 export * from "./fields.js";
 export * from "./cloud-identity.js";
+export * from "./automatic-wakes.js";

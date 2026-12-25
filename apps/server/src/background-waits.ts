@@ -91,7 +91,8 @@ export class BackgroundWaits {
           .run(key, conversation.id, run.id, json, now() + input.timeout * 1000, now());
         if (input.onComplete === "resume") {
           this.inputs.inherit(key,run.taskId);
-          this.chain.link(key,run.taskId,"normal");
+          this.chain.link(key,this.chain.runParent(run),"normal");
+          if ("condition" in input) this.chain.trackSources(key,input.taskIds ?? (input.requestId?[input.requestId]:[]),conversation.id);
         }
         if (input.onComplete === "resume" && this.db.getThread(conversation.id)?.kind === "side")
           this.messaging.reserveWorkspaceWake(run, key, this.tasks);

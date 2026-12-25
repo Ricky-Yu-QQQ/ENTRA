@@ -1,3 +1,4 @@
+import { AutomaticWakes } from "./automatic-wakes";
 import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
 import { TaskRow } from "./task-row";
@@ -1046,6 +1047,9 @@ export function Chat(p: {
             <span>{t("未收到发送确认，草稿已保留。", "Could not confirm delivery. Your draft was kept.")}</span>
           </Show>
         </div>
+      </Show>
+      <Show when={p.active && !imageMode() && w.id() && !dot() && !disconnected() && !parseWorkspaceItemId(w.id()) && w.threadFor(w.id())?.kind==="main"}>
+        <AutomaticWakes revision={w.revision()} running={!!w.running()} />
       </Show>
       <Show when={!execution() && w.sending() && !w.stopping()}>
         <div class="composer-activity" role="status">{t("发送中…", "Sending…")}</div>
