@@ -365,3 +365,169 @@ it("replays the same queue after restart and identifies the first admission, ord
   for (let pass = 0; pass < 2; pass++)
     expect([1, 4, 128].map(replay)).toEqual(expected);
 });
+
+it.each(["continue", "stop"] as const)(
+  "reconciles receiver %s back to the paused sender",
+  (action) => {
+    const a = new DispatchChain(new DatabaseSync(":memory:"), 1);
+    const b = new DispatchChain(new DatabaseSync(":memory:"));
+    for (const id of ["first", "next"]) {
+      a.link(id, "root", "normal");
+      a.claim(id);
+    }
+    const old = a.snapshot("root", "A");
+    b.merge("root", "B", old, "A");
+    b.control("root", 1, action, "receiver");
+    a.merge("root", "A", b.snapshot("root", "B"), "B", "receiver");
+    expect(a.snapshot("root", "A")).toMatchObject(
+      action === "continue"
+        ? { cycle: 2, state: "active" }
+        : { cycle: 1, state: "stopped" },
+    );
+    expect(() => a.control("root", 1, "continue", "stale")).toThrow();
+    expect(a.claim("next")).toBe(action === "continue");
+    a.merge("root", "A", old, "B", "receiver");
+    expect(a.pending()).toEqual([]);
+  },
+);
+
+it("persists a tightened upstream cap across restart, reordering and legacy replay", () => {
+  const db = new DatabaseSync(":memory:");
+  const a = new DispatchChain(new DatabaseSync(":memory:"));
+  const b = new DispatchChain(db);
+  a.link("first", "root", "normal");
+  a.claim("first");
+  const old = a.snapshot("root", "A");
+  b.merge("root", "B", old, "A");
+  a.setLimit(1);
+  b.merge("root", "B", a.snapshot("root", "A"), "A");
+  b.merge("root", "B", old, "A");
+  b.merge(
+    "root",
+    "B",
+    { cycle: 1, state: "active", cap: 128, claims: [] },
+    "A",
+  );
+  b.link("next", "root", "normal");
+  expect(new DispatchChain(db).claim("next")).toBe(false);
+  expect(b.pending()).toMatchObject([{ cap: 1, used: 1 }]);
+});
+
+it("makes a concurrent stop win over a disconnected continue", () => {
+  const a = new DispatchChain(new DatabaseSync(":memory:"), 1);
+  const b = new DispatchChain(new DatabaseSync(":memory:"));
+  for (const id of ["one", "two"]) {
+    a.link(id, "root", "normal");
+    a.claim(id);
+  }
+  b.merge("root", "B", a.snapshot("root", "A"), "A");
+  b.control("root", 1, "stop", "stop");
+  a.control("root", 1, "continue", "continue");
+  a.merge("root", "A", b.snapshot("root", "B"), "B", "receiver");
+  expect(a.claim("two")).toBe(false);
+  expect(a.snapshot("root", "A").state).toBe("stopped");
+});
+
+it("keeps the local ceiling and only accepts versioned increases from upstream", () => {
+  const b = new DispatchChain(new DatabaseSync(":memory:"));
+  b.setLimit(4);
+  const a = new DispatchChain(new DatabaseSync(":memory:"));
+  a.setLimit(1);
+  a.link("first", "root", "normal");
+  a.claim("first");
+  const legacy = a.snapshot("root", "A", false);
+  expect(legacy).not.toHaveProperty("policy");
+  b.merge("root", "B", legacy, "A", "dispatch");
+  b.link("blocked", "root", "normal");
+  expect(b.claim("blocked")).toBe(false);
+  a.setLimit(9);
+  b.merge("root", "B", a.snapshot("root", "A"), "A");
+  expect(b.claim("blocked")).toBe(false);
+  b.control("root", 1, "continue", "user");
+  expect(b.snapshot("root", "B").cap).toBe(4);
+  b.merge("root", "B", legacy, "A");
+  expect(b.snapshot("root", "B").cap).toBe(4);
+  expect(b.claim("blocked")).toBe(true);
+});
+
+it("does not let receiver policy or a skipped cycle reset an active source", () => {
+  const a = new DispatchChain(new DatabaseSync(":memory:"), 4);
+  a.link("first", "root", "normal");
+  a.claim("first");
+  for (const cycle of [2, 3])
+    a.merge(
+      "root",
+      "A",
+      {
+        cycle,
+        state: "active",
+        policy: { limit: 1, revision: 99, continuedFrom: cycle - 1 },
+        claims: [],
+      },
+      "B",
+      "receiver",
+    );
+  expect(a.snapshot("root", "A")).toMatchObject({
+    cycle: 1,
+    cap: 4,
+    state: "active",
+  });
+});
+
+it("does not echo a peer revision into unrelated outbound chains", () => {
+  const host = new DispatchChain(new DatabaseSync(":memory:"));
+  const prior = host.snapshot("local", "A");
+  host.merge(
+    "remote",
+    "A",
+    {
+      cycle: 1,
+      state: "active",
+      policy: { limit: 3, revision: 8 },
+      claims: [],
+    },
+    "B",
+    "dispatch",
+  );
+  expect(host.snapshot("local", "A")).toEqual(prior);
+});
+
+it("rejects an unrelated origin before importing a stop or a claim", () => {
+  const b = new DispatchChain(new DatabaseSync(":memory:"));
+  b.merge(
+    "chain",
+    "B",
+    { cycle: 1, state: "active", cap: 4, claims: [] },
+    "A",
+    "dispatch",
+  );
+  expect(() =>
+    b.merge(
+      "chain",
+      "B",
+      {
+        cycle: 1,
+        state: "stopped",
+        claims: [{ host: "C", wake: "c".repeat(64) }],
+      },
+      "C",
+      "origin",
+    ),
+  ).toThrow();
+  expect(b.snapshot("chain", "B")).toMatchObject({
+    state: "active",
+    claims: [],
+  });
+});
+
+it("cannot initialize the sender's root to a fabricated future cycle from a response", () => {
+  const a = new DispatchChain(new DatabaseSync(":memory:"));
+  a.merge(
+    "root",
+    "A",
+    { cycle: 7, state: "active", claims: [] },
+    "B",
+    "receiver",
+  );
+  expect(a.snapshot("root", "A").cycle).toBe(1);
+});

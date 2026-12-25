@@ -481,21 +481,14 @@ export class TaskEngine {
     return { limit: this.chain.limit, paused: this.chain.pending() };
   }
 
-  // Called only after the workspace transport verifies the original sending
-  // host and delegation. A reconnect can skip the pause notification.
-  syncWakeOrigin(chain: string, self: string, origin: string, update: WakeSnapshot) {
+  // Both directions use the same transactional cancellation and deferred drain.
+  syncWakeOrigin(chain: string, self: string, peer: string, update: WakeSnapshot,
+    direction: "origin" | "receiver" = "origin") {
     return this.database.transaction(() => {
-      const current = this.chain.snapshot(chain, self);
-      if (current.state !== "stopped" && update.cycle === current.cycle + 1) {
-        this.database.sqlite.prepare("UPDATE wake_cycles SET state='paused' WHERE chain=? AND state='active'").run(chain);
-        this.controlWake(chain, current.cycle, "continue", "peer:" + chain + ":" + current.cycle);
-      }
-      const cycle = this.chain.snapshot(chain, self);
-      if (update.state === "stopped" && cycle.state !== "stopped" && update.cycle === cycle.cycle)
-        this.controlWake(chain, cycle.cycle, "stop", "stop:" + chain + ":" + cycle.cycle);
-      // The outer transaction defers queue admission until all claims are present.
-      this.chain.merge(chain, self, update, origin);
-      return this.chain.snapshot(chain, self);
+      this.chain.merge(chain, self, update, peer, direction, (cycle, action, key) => {
+        this.controlWake(chain, cycle, action, key);
+      });
+      return this.chain.snapshot(chain, self, !!update.policy);
     });
   }
 

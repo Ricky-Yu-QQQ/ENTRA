@@ -209,6 +209,8 @@ export class BackgroundWaits {
   tick() {
     if (this.stopped || !this.db.sqlite.isOpen) return;
     const rows = this.db.sqlite.prepare(`SELECT * FROM background_waits WHERE state='waiting' AND next_check<=?
+      AND NOT EXISTS (SELECT 1 FROM automatic_dispatches d JOIN wake_cycles c ON c.chain=d.causal_chain_id
+        WHERE d.dispatch_id=background_waits.id AND (d.cycle!=c.cycle OR c.state='stopped'))
       ORDER BY next_check LIMIT 64`).all(now()) as Row[];
     for (const row of rows) {
       if (this.readers.has(row.id)) continue;

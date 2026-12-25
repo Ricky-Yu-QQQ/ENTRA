@@ -1044,6 +1044,7 @@ export class WorkspaceDelegations {
     // Only send the extended envelope to a peer that advertised support. Its
     // previous strict schema rejects unknown keys before accepting delivery.
     const caps = host.online ? await this.hosts.call(host.id,"bot_presence",{id:recipient.id,limits:true}).catch(()=>null) : null;
+    const versioned=z.object({wakePolicy:z.literal(1)}).safeParse(caps).success;
     const wakeSync=z.object({wakeSync:z.literal(true)}).safeParse(caps).success;
     const extended=z.object({dispatchVersion:z.literal(1)}).safeParse(caps).success;
     if (immediate && !extended) throw new ServiceError(409,"Immediate delivery requires an online, compatible host");
@@ -1074,7 +1075,7 @@ export class WorkspaceDelegations {
       const root=this.hosts.id+":"+createHash("sha256").update(chain).digest("hex");
       const record: Outgoing = {
         dispatch:extended && source ? {dispatchId:requestId,parentEventId:source.id,causalChainId:wakeSync?root:chain,
-          ...(wakeSync && {originHostId:this.hosts.id,cycle:this.chain.cycle(parent),wakes:this.chain.snapshot(chain,this.hosts.id)}),
+          ...(wakeSync && {originHostId:this.hosts.id,cycle:this.chain.cycle(parent),wakes:this.chain.snapshot(chain,this.hosts.id,versioned)}),
           urgency:immediate?"immediate":"normal"}:undefined,
         id: requestId, conversationId: origin.id, agentId: sender.id, targetHostId: host.id, targetAgentId: recipient.id,
         sourceName: sender.name.slice(0, 256), targetName: recipient.name, message: brief, status: "PENDING_DELIVERY",
@@ -1399,16 +1400,23 @@ export class WorkspaceDelegations {
         this.requirePeer(originHostId);
         const input=parse(taskRead.extend({wakes:WakeSnapshotSchema}),call.data);
         const task=this.incomingTask(originHostId,input.id);
-        const incoming=this.incomingForRun({taskId:task.id,agentId:task.agentId});
-        if(incoming?.dispatch?.originHostId!==originHostId || task.status==="CANCELLED")
-          throw new ServiceError(403,"Unknown wake origin");
+        const inspected=this.inspectIncoming({taskId:task.id,agentId:task.agentId});
+        const dispatch=inspected?.incoming.dispatch;
         const chain=this.chain.lineage(task.id);
+        if(inspected?.authError || dispatch?.originHostId!==originHostId || dispatch.causalChainId!==chain)
+          throw new ServiceError(403,"Unknown wake origin");
+        if(task.status==="CANCELLED"){
+          // Stopping the chain can cancel the very task used for reconciliation.
+          const saved=this.chain.snapshot(chain,this.hosts.id,!!input.wakes.policy);
+          if(saved.state==="stopped")return saved;
+          throw new ServiceError(409,"Cancelled delegation");
+        }
         return this.tasks.syncWakeOrigin(chain,this.hosts.id,originHostId,input.wakes);
       }
       case "bot_presence": {
         const query=parse(z.object({id:WorkspaceItemIdSchema,limits:z.literal(true).optional()}).strict(),call.data);
         const status=this.presence.local(query.id);
-        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,wakeSync:true,messageUnits:inputLimits.agentMessage[1]} : status;
+        return query.limits && status!=="rejected" ? {status,dispatchVersion:1,wakeSync:true,wakePolicy:1,messageUnits:inputLimits.agentMessage[1]} : status;
       }
       case "status": {
         const check = taskRead.extend({checkWrite:z.literal(true),depth:z.number().int().min(1).max(8)}).safeParse(call.data);
@@ -1481,7 +1489,7 @@ export class WorkspaceDelegations {
         if(dispatch.wakes){
           if(dispatch.originHostId!==originHostId || !dispatch.causalChainId.startsWith(originHostId+":") || dispatch.cycle!==dispatch.wakes.cycle)
             throw new ServiceError(409,"Invalid wake origin or cycle");
-          this.chain.merge(dispatch.causalChainId,this.hosts.id,dispatch.wakes,originHostId);
+          this.chain.merge(dispatch.causalChainId,this.hosts.id,dispatch.wakes,originHostId,"dispatch");
         }
         if(!dispatch.wakes && (dispatch.cycle || dispatch.originHostId))
           throw new ServiceError(409,"Incomplete wake identity");
@@ -1660,7 +1668,15 @@ export class WorkspaceDelegations {
   }
 
   private syncing?:Promise<void>;
-  private readonly synced=new Map<string,string>();
+  private readonly synced=new Map<string,{digest:string;until:number}>();
+
+  private canSyncWake(entry: Outgoing) {
+    const origin = this.database.getConversation(entry.conversationId);
+    const agent = this.database.getAgent(entry.agentId);
+    return !!origin && !!agent && origin.agentId === agent.id && agent.status !== "paused" &&
+      origin.workspacePath === agent.workspacePath && (origin.projectId ?? null) === (agent.projectId ?? null) &&
+      !this.database.getThread(origin.id)?.archivedAt;
+  }
 
   // Reconcile even terminal deliveries after reconnect. Never send message bodies or task IDs.
   private async reconcile(records:Outgoing[]){
@@ -1668,21 +1684,27 @@ export class WorkspaceDelegations {
     for(const entry of records){
       if(this.stopped)return;
       const peer=entry.targetHostId;
-      if(!entry.dispatch?.wakes || !entry.originRunId || !entry.targetTaskId || entry.cancellationPending || entry.status==="CANCELLED")continue;
+      if(!entry.dispatch?.wakes || !entry.originRunId || !entry.targetTaskId || entry.cancellationPending)continue;
       if(!online.has(peer)){this.synced.delete(entry.id);continue}
       const source=this.database.getTaskRun(entry.originRunId);
-      if(!source)continue;
+      if(!source || source.agentId!==entry.agentId || source.conversationId!==entry.conversationId || !this.canSyncWake(entry))continue;
       const chain=this.chain.lineage(this.chain.requestParent(entry.conversationId,entry.id) ?? source.taskId);
-      const wakes=this.chain.snapshot(chain,this.hosts.id);
+      const wakes=this.chain.snapshot(chain,this.hosts.id,!!entry.dispatch.wakes.policy);
       const digest=createHash("sha256").update(JSON.stringify(wakes)).digest("hex");
-      if(this.synced.get(entry.id)===digest)continue;
+      const cached=this.synced.get(entry.id);
+      if(cached?.digest===digest && cached.until>Date.now())continue;
       try{
         const reply=WakeSnapshotSchema.parse(await this.hosts.call(peer,"wake_sync",{id:entry.id,wakes}));
         if(this.stopped)return;
         this.requirePeer(peer);
-        if(this.get(entry.id)?.status==="CANCELLED")continue;
-        this.chain.merge(chain,this.hosts.id,reply,peer);
-        if(terminal.has(entry.status))this.synced.set(entry.id,digest);
+        const current=this.get(entry.id);
+        if(!current || current.cancellationPending || current.targetHostId!==peer ||
+            current.targetTaskId!==entry.targetTaskId || current.originRunId!==entry.originRunId ||
+            (current.status==="CANCELLED" && reply.state!=="stopped"))continue;
+        if(current.agentId!==entry.agentId || current.conversationId!==entry.conversationId ||
+            current.targetAgentId!==entry.targetAgentId || !this.canSyncWake(current))continue;
+        this.tasks.syncWakeOrigin(chain,this.hosts.id,peer,reply,"receiver");
+        if(terminal.has(entry.status) && wakes.state!=="paused" && reply.state!=="paused")this.synced.set(entry.id,{digest,until:Date.now()+30000});
       }catch{ /* The next online pass uses the durable dispatch. */ }
     }
   }

@@ -21,6 +21,9 @@ export class DispatchChain {
         CREATE TABLE IF NOT EXISTS wake_sources(wait_id TEXT,source TEXT,chain TEXT,cycle INTEGER,result TEXT,PRIMARY KEY(wait_id,source));
         CREATE TABLE IF NOT EXISTS wake_settings(id INTEGER PRIMARY KEY CHECK(id=1),cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 1024));
         INSERT OR IGNORE INTO wake_settings VALUES(1,128);
+        CREATE TABLE IF NOT EXISTS wake_revision(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        INSERT OR IGNORE INTO wake_revision VALUES(1,1);
+        CREATE TABLE IF NOT EXISTS wake_upstream(chain TEXT PRIMARY KEY,host TEXT NOT NULL,revision INTEGER NOT NULL,cap INTEGER NOT NULL,generation INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS wake_fairness(thread TEXT PRIMARY KEY, streak INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS wake_cycles(chain TEXT PRIMARY KEY, cycle INTEGER NOT NULL, state TEXT NOT NULL, cap INTEGER);
         CREATE TABLE IF NOT EXISTS wake_controls(request TEXT PRIMARY KEY, chain TEXT NOT NULL, cycle INTEGER NOT NULL, action TEXT NOT NULL, result INTEGER NOT NULL);`);
@@ -54,7 +57,20 @@ export class DispatchChain {
   setLimit(limit: number) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1024)
       throw new ServiceError(400, "Invalid automatic wake limit");
-    this.db.prepare("UPDATE wake_settings SET cap=?").run(limit);
+    atomic(this.db, () => {
+      if (
+        this.db
+          .prepare("UPDATE wake_settings SET cap=? WHERE cap!=?")
+          .run(limit, limit).changes
+      )
+        this.db.exec("UPDATE wake_revision SET revision=revision+1");
+    });
+  }
+  private effectiveLimit(chain: string) {
+    const upstream = this.db
+      .prepare("SELECT cap FROM wake_upstream WHERE chain=?")
+      .get(chain);
+    return Math.min(this.limit, Number(upstream?.cap ?? 1024));
   }
   private record(id: string) {
     return this.db
@@ -130,7 +146,7 @@ export class DispatchChain {
   cycle(id: string) {
     return Number(this.record(id)?.cycle ?? 1);
   }
-  snapshot(chain: string, host: string): WakeSnapshot {
+  snapshot(chain: string, host: string, versioned = true): WakeSnapshot {
     const row = this.db
       .prepare("SELECT * FROM wake_cycles WHERE chain=?")
       .get(chain);
@@ -155,19 +171,110 @@ export class DispatchChain {
         )
         .get(chain, cycle)?.n,
     );
+    const limit = this.effectiveLimit(chain);
+    const policy = versioned
+      ? {
+          revision: Number(
+            this.db
+              .prepare(
+                `SELECT revision + coalesce((SELECT generation FROM wake_upstream WHERE chain=?),0)
+              AS version FROM wake_revision`,
+              )
+              .get(chain)!.version,
+          ),
+          limit,
+          ...(cycle > 1 &&
+          this.db
+            .prepare(
+              "SELECT 1 FROM wake_controls WHERE chain=? AND cycle=? AND action='continue'",
+            )
+            .get(chain, cycle - 1)
+            ? { continuedFrom: cycle - 1 }
+            : {}),
+        }
+      : undefined;
     return {
       cycle,
       pending,
-      cap: Number(row?.cap ?? this.limit),
+      ...(policy && { policy }),
+      cap: Number(row?.cap ?? limit),
       state: (row?.state ?? "active") as WakeSnapshot["state"],
       claims,
     };
   }
-  merge(chain: string, self: string, snapshot: WakeSnapshot, peer?: string) {
+  merge(
+    chain: string,
+    self: string,
+    snapshot: WakeSnapshot,
+    peer?: string,
+    direction: "origin" | "receiver" | "dispatch" = "origin",
+    apply = (cycle: number, action: "continue" | "stop", key: string) => {
+      this.control(chain, cycle, action, key);
+    },
+  ) {
     atomic(this.db, () => {
       this.db
         .prepare("INSERT OR IGNORE INTO wake_cycles VALUES(?,?,'active',NULL)")
-        .run(chain, snapshot.cycle);
+        .run(chain, direction === "receiver" ? 1 : snapshot.cycle);
+      const current = this.db
+        .prepare("SELECT cycle,state FROM wake_cycles WHERE chain=?")
+        .get(chain)!;
+      const cycle = Number(current.cycle);
+      const upstream = this.db
+        .prepare("SELECT host FROM wake_upstream WHERE chain=?")
+        .get(chain);
+      if (
+        peer &&
+        direction !== "receiver" &&
+        upstream &&
+        upstream.host !== peer
+      )
+        throw new ServiceError(403, "Unknown wake origin");
+      if (
+        direction === "receiver" &&
+        snapshot.cycle > cycle &&
+        (snapshot.cycle !== cycle + 1 ||
+          current.state !== "paused" ||
+          (snapshot.policy && snapshot.policy.continuedFrom !== cycle))
+      )
+        return;
+      // Only the verified upstream can set a ceiling. Unversioned peers may
+      // tighten their old ceiling, never undo a newer configuration.
+      if (
+        peer &&
+        direction !== "receiver" &&
+        (snapshot.policy || snapshot.cap)
+      ) {
+        const cap = snapshot.policy?.limit ?? snapshot.cap!;
+        this.db
+          .prepare(
+            `INSERT INTO wake_upstream VALUES(?,?,?,?,1)
+          ON CONFLICT(chain) DO UPDATE SET cap=excluded.cap,revision=excluded.revision,generation=generation+1
+          WHERE host=excluded.host AND (revision<excluded.revision OR
+            (revision=excluded.revision AND cap>excluded.cap))`,
+          )
+          .run(chain, peer, snapshot.policy?.revision ?? 0, cap);
+      }
+      // A dispatch is immutable evidence, never a remote control. Only the
+      // authenticated sync path may advance an existing cycle.
+      if (peer && direction !== "dispatch" && current.state !== "stopped") {
+        const next =
+          snapshot.cycle === cycle + 1 &&
+          (!snapshot.policy || snapshot.policy.continuedFrom === cycle);
+        if (snapshot.state === "stopped" && (snapshot.cycle <= cycle || next)) {
+          apply(cycle, "stop", "stop:" + chain + ":" + cycle);
+        } else if (
+          next &&
+          (current.state === "paused" || direction === "origin")
+        ) {
+          this.db
+            .prepare(
+              "UPDATE wake_cycles SET state='paused' WHERE chain=? AND state='active'",
+            )
+            .run(chain);
+          apply(cycle, "continue", "peer:" + chain + ":" + cycle);
+        }
+      }
       const insert = this.db.prepare(
         "INSERT OR IGNORE INTO remote_claims VALUES(?,?,?,?)",
       );
@@ -301,7 +408,7 @@ export class DispatchChain {
       const row = this.record(id);
       if (!row || row.claimed) return true;
       if (row.paused || row.merged_into) return false;
-      const limit = this.limit;
+      const limit = this.effectiveLimit(String(row.causal_chain_id));
       const n =
         1 +
         Number(

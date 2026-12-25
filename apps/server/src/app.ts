@@ -1841,7 +1841,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           .map(r=>[r.cycle,String(r.title).slice(0,120),r.status].join(" · "));
         return {...row,summary,history};
       });
-      return {...result,paused};
+      const late=database!.sqlite.prepare(`SELECT d.causal_chain_id,d.cycle,d.dispatch_id,d.parent_event_id
+        FROM automatic_dispatches d JOIN wake_cycles c ON c.chain=d.causal_chain_id
+        WHERE d.paused=1 AND d.claimed=0 AND d.cycle<c.cycle ORDER BY d.rowid DESC LIMIT 128`).all()
+        .filter(r=>visibleWakeChain(String(r.causal_chain_id)) && !privacy.hidden(String(r.parent_event_id)))
+        .map(r=>({cycle:r.cycle,event:r.dispatch_id,parent:r.parent_event_id}));
+      return {...result,paused,...(late.length ? {late} : {})};
     };
     // The same authenticated owner and paired-device boundary as task actions.
     routes.get("/api/automatic-wakes", () => wakeSummary());

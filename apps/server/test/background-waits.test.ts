@@ -540,3 +540,19 @@ it("isolates timer and all resume prompts from user messages, history search, pr
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it("ignores late waits from an earlier cycle in the due scan",async()=>{
+  const { BackgroundWaits }=await import("../src/background-waits.js");
+  const { DispatchChain }=await import("@entra/core");
+  const db=new EntraDatabase();
+  try {
+    const waits=new BackgroundWaits(db,{} as never,{} as never,{} as never,{} as never,{} as never);
+    const chain=new DispatchChain(db.sqlite,1);
+    for(const id of ["first","next"]){chain.link(id,"root","normal");chain.claim(id)}
+    chain.control("root",1,"continue","request");
+    chain.link("late","first","normal");
+    db.sqlite.exec("PRAGMA foreign_keys=OFF; INSERT INTO background_waits VALUES('late','chat','run','{}',0,0,'waiting',NULL); PRAGMA foreign_keys=ON");
+    waits.tick();
+    expect(db.sqlite.prepare("SELECT next_check FROM background_waits WHERE id='late'").get()?.next_check).toBe(0);
+  } finally {db.close()}
+});

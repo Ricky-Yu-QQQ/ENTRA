@@ -117,6 +117,14 @@ export function AutomaticWakes(p: { revision: number; running: boolean }) {
               </label>
               <button disabled={busy()}>{t("保存上限", "Save limit")}</button>
             </form>
+            <For each={data().late}>
+              {(row) => (
+                <div>
+                  {t("旧周期迟到记录", "Late event from cycle")} {row.cycle} ·{" "}
+                  {row.parent} → {row.event}
+                </div>
+              )}
+            </For>
           </Show>
         </section>
       )}

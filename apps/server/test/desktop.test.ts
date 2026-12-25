@@ -3035,6 +3035,28 @@ it("lets a running Bot find and delegate to a Bot owned by another daemon", asyn
     } finally {
       gate.mockRestore();
     }
+    // Use the real paired transport for both response controls, including
+    // after the original delegation completed. Inject only isolated ledger work.
+    const {DispatchChain}=await import("@entra/core");
+    const senderStore=new EntraDatabase(join(fixture.dataDir,"entra.sqlite"));
+    const receiverStore=new EntraDatabase(join(linuxData,"entra.sqlite"));
+    try {
+      const sender=new DispatchChain(senderStore.sqlite);
+      const target=new DispatchChain(receiverStore.sqlite);
+      const sourceChain=sender.lineage(sender.requestParent(source.conversation.id,direct.requestId)!);
+      const targetChain=target.lineage(receiverStore.getTaskRun(receiver)!.taskId);
+      sender.setLimit(1);
+      await vi.waitFor(()=>expect(target.snapshot(targetChain,hostId).policy?.limit).toBe(1),{timeout:6000});
+      target.link("probe",receiverStore.getTaskRun(receiver)!.taskId,"normal");
+      expect(target.claim("probe")).toBe(false);
+      sender.setLimit(2);
+      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).state).toBe("paused"),{timeout:6000});
+      target.control(targetChain,1,"continue","peer-resume");
+      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).cycle).toBe(2),{timeout:6000});
+      target.control(targetChain,2,"stop","peer-stop");
+      sender.setLimit(3);
+      await vi.waitFor(()=>expect(sender.snapshot(sourceChain,macId).state).toBe("stopped"),{timeout:6000});
+    } finally {senderStore.close();receiverStore.close()}
     turns.get(continuation)!.done.resolve();
   } finally {
     reviewEnd.resolve();

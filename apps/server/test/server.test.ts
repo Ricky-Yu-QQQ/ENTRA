@@ -1857,6 +1857,9 @@ describe("Entra server", () => {
       expect(responses.map(r=>r.statusCode).sort()).toEqual([200,409]);
       expect((await app.inject(controls[responses.findIndex(r=>r.statusCode===200)])).json()).toEqual({cycle:2});
       expect(chain.cycle("wake7")).toBe(2);
+      chain.link("late","wake0","normal");
+      expect(chain.claim("late")).toBe(false);
+      expect((await app.inject({url:wakePath,headers:deviceHeaders})).json().late).toEqual([{cycle:1,event:"late",parent:"wake0"}]);
       expect((await app.inject({url:wakePath,headers})).json().paused).toEqual([]);
     } finally { reopened.close(); }
     for (const method of ["GET", "POST", "DELETE"] as const) {

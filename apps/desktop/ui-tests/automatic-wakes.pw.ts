@@ -29,6 +29,7 @@ test("changes the shared wake limit and resumes a paused cycle", async ({
     route.fulfill({
       json: {
         limit: 4,
+        late: [{ cycle: 1, event: "late-event", parent: "parent-event" }],
         paused: paused
           ? [
               {
@@ -60,4 +61,6 @@ test("changes the shared wake limit and resumes a paused cycle", async ({
   await page.screenshot({ path: "build/automatic-wakes.png" });
   await page.getByRole("button", { name: "继续自动链" }).click();
   await expect(page.getByText("查看记录")).toHaveCount(0);
+  await page.getByRole("button", { name: "自动唤醒设置" }).click();
+  await expect(page.getByText(/parent-event → late-event/u)).toBeVisible();
 });

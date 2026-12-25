@@ -45,6 +45,9 @@ internal fun AutomaticWakeSheet(model: Workbench, close: () -> Unit) {
             TextButton({ submit(path, json("limit" to wakeLimit(limit))) }, enabled = !busy && wakeLimit(limit) != null) {
                 Text("保存上限")
             }
+            data.objects("late").forEach { row ->
+                Text("旧周期迟到记录 ${row.optInt("cycle")} · ${row.text("parent")} → ${row.text("event")}")
+            }
             data.objects("paused").forEach { row ->
                 key(row.text("chain"), row.optInt("cycle")) {
                     var show by remember { mutableStateOf(false) }

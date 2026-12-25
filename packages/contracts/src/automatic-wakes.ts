@@ -16,6 +16,14 @@ export const WakeSnapshotSchema = z
     cycle: z.number().int().positive(),
     state: z.enum(["active", "paused", "stopped"]),
     cap: z.number().int().min(1).max(1024).optional(),
+    policy: z
+      .object({
+        revision: z.number().int().nonnegative().safe(),
+        limit: z.number().int().min(1).max(1024),
+        continuedFrom: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
     pending: z.number().int().nonnegative().optional(),
     claims: z
       .array(
@@ -31,6 +39,15 @@ export const WakeSnapshotSchema = z
   .strict();
 export type WakeSnapshot = z.infer<typeof WakeSnapshotSchema>;
 export const AutomaticWakesSchema = WakeSettingsSchema.extend({
+  late: z
+    .array(
+      z.object({
+        cycle: z.number().int(),
+        event: z.string(),
+        parent: z.string(),
+      }),
+    )
+    .optional(),
   paused: z.array(
     z.object({
       chain: z.string(),
