@@ -347,6 +347,22 @@ describe("EntraDatabase", () => {
     }
   });
 
+  it("rechecks cache coverage and the latest snapshot on every usage read", () => {
+    const { conversation, run } = seedRun(db);
+    const id = conversation.id;
+    const update = db.sqlite.prepare("UPDATE task_runs SET trace_metrics=? WHERE id=?");
+    for (const [inputTokens, cachedInputTokens, unavailable] of [
+      [0, null, false], [10, null, true], [10, -1, true], [10, 11, true], [10, 10, false], [10, 0, false],
+    ] as const) {
+      update.run(JSON.stringify({ inputTokens, cachedInputTokens, contextUsed: 12 }), run.id);
+      const expected = { inputTokens, cachedInputTokens, cacheHitUnavailable: unavailable, contextUsed: 12, contextWindow: null };
+      expect(db.conversationUsage(id)).toMatchObject(expected);
+      expect(db.conversationUsages([id, id])[id]).toMatchObject(expected);
+    }
+    update.run(null, run.id);
+    expect(db.conversationUsage(id)).not.toHaveProperty("contextUsed");
+  });
+
   it("keeps normalized ACP snapshots through checkpoints without rewriting ambiguous history", () => {
     const { conversation, run } = seedRun(db);
     const metrics = { inputTokens: 90482578, cachedInputTokens: 75314780, outputTokens: 613999,

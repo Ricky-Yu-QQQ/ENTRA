@@ -5,7 +5,7 @@ import { upgradeCopy } from "./execution-upgrade.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { checkField, restrictedUsageId, ArtifactRefSchema, ReplyPositionSchema } from "@entra/contracts";
 import type {
   Turn, Agent, AgentSession, Approval, Channel, ChannelMessage, Conversation, ConversationThread, DailyTokenUsage, Device, MemoryItem, Outcome,
@@ -996,71 +996,48 @@ export class EntraDatabase {
     this.channelDeliveries.update(eq(schema.channelDeliveries.id, taskId), { publicMessageId: messageId });
   }
 
+  private usageQuery?: StatementSync;
+
   conversationUsage(id: string) {
-    // Per-run snapshots are cumulative. Message bubbles may split or share a single run.
-    const totals = this.sqlite.prepare(`
-      WITH usage AS (
-        SELECT json_extract(trace_metrics,'$.inputTokens') AS i, json_extract(trace_metrics,'$.outputTokens') AS o,
-          json_extract(trace_metrics,'$.cachedInputTokens') AS c, json_extract(trace_metrics,'$.cacheHitUnavailable') AS unknown
-        FROM task_runs WHERE conversation_id=? AND trace_metrics IS NOT NULL
-      )
-      SELECT sum(i) AS inputTokens, sum(o) AS outputTokens, sum(c) AS cachedInputTokens,
-        max(CASE WHEN i>0 AND (unknown OR c IS NULL OR c<0 OR c>i) THEN 1 ELSE 0 END) AS unavailable FROM usage
-    `).get(id)!;
-    const latest = this.sqlite.prepare(`
-      SELECT json_extract(trace_metrics,'$.contextUsed') AS contextUsed, json_extract(trace_metrics,'$.contextWindow') AS contextWindow
-      FROM task_runs WHERE conversation_id=? AND trace_metrics IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1
-    `).get(id);
-    return { inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, cachedInputTokens: totals.cachedInputTokens,
-      cacheHitUnavailable: !!totals.unavailable, ...latest };
+    return this.conversationUsages([id])[id];
   }
 
   conversationUsages(ids: readonly string[]) {
-    const unique = [...new Set(ids)];
-    const result: Record<string, ReturnType<EntraDatabase["conversationUsage"]>> = {};
-    if (!unique.length) return result;
-    const payload = JSON.stringify(unique);
-    const totals = this.sqlite.prepare(`
-      SELECT r.conversation_id AS id,
-        sum(json_extract(r.trace_metrics,'$.inputTokens')) AS inputTokens,
-        sum(json_extract(r.trace_metrics,'$.outputTokens')) AS outputTokens,
-        sum(json_extract(r.trace_metrics,'$.cachedInputTokens')) AS cachedInputTokens,
-        max(CASE WHEN json_extract(r.trace_metrics,'$.inputTokens')>0 AND (
-          json_extract(r.trace_metrics,'$.cacheHitUnavailable')
-          OR json_extract(r.trace_metrics,'$.cachedInputTokens') IS NULL
-          OR json_extract(r.trace_metrics,'$.cachedInputTokens')<0
-          OR json_extract(r.trace_metrics,'$.cachedInputTokens')>json_extract(r.trace_metrics,'$.inputTokens')
-        ) THEN 1 ELSE 0 END) AS unavailable
-      FROM task_runs AS r
-      JOIN json_each(?) AS ids ON ids.value = r.conversation_id
-      WHERE r.trace_metrics IS NOT NULL
-      GROUP BY r.conversation_id
-    `).all(payload) as { id: string; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; unavailable: number | null }[];
-    const latest = this.sqlite.prepare(`
-      SELECT id, contextUsed, contextWindow FROM (
-        SELECT r.conversation_id AS id,
-          json_extract(r.trace_metrics,'$.contextUsed') AS contextUsed,
-          json_extract(r.trace_metrics,'$.contextWindow') AS contextWindow,
-          row_number() OVER (PARTITION BY r.conversation_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
-        FROM task_runs AS r
-        JOIN json_each(?) AS ids ON ids.value = r.conversation_id
+    const keys = [...new Set(ids)];
+    if (!keys.length) return {};
+    // Totals count each run once. Only the most recent snapshot supplies the context window.
+    const query = this.usageQuery ??= this.sqlite.prepare(`
+      WITH usage AS (
+        SELECT r.conversation_id AS id, json_extract(r.trace_metrics, '$.inputTokens') AS i,
+          json_extract(r.trace_metrics, '$.outputTokens') AS o, json_extract(r.trace_metrics, '$.cachedInputTokens') AS c,
+          json_extract(r.trace_metrics, '$.cacheHitUnavailable') AS unknown
+        FROM json_each(?) ids CROSS JOIN task_runs r ON r.conversation_id = ids.value
         WHERE r.trace_metrics IS NOT NULL
-      ) WHERE rn = 1
-    `).all(payload) as { id: string; contextUsed: number | null; contextWindow: number | null }[];
-    const totalsById = new Map(totals.map((row) => [row.id, row]));
-    const latestById = new Map(latest.map(({ id, contextUsed, contextWindow }) => [id, { contextUsed, contextWindow }]));
-    for (const id of unique) {
-      const row = totalsById.get(id);
-      const context = latestById.get(id);
-      result[id] = {
-        inputTokens: row?.inputTokens ?? null,
-        outputTokens: row?.outputTokens ?? null,
-        cachedInputTokens: row?.cachedInputTokens ?? null,
-        cacheHitUnavailable: !!row?.unavailable,
-        ...context,
-      };
-    }
-    return result;
+      ), totals AS (
+        SELECT id, sum(i) AS inputTokens, sum(o) AS outputTokens, sum(c) AS cachedInputTokens,
+          max(CASE WHEN i > 0 AND (unknown OR c IS NULL OR c < 0 OR c > i) THEN 1 ELSE 0 END) AS unavailable
+        FROM usage GROUP BY id
+      )
+      SELECT totals.*, json_extract(last.trace_metrics, '$.contextUsed') AS contextUsed,
+        json_extract(last.trace_metrics, '$.contextWindow') AS contextWindow
+      FROM totals JOIN task_runs last ON last.id = (
+        SELECT id FROM task_runs WHERE conversation_id = totals.id AND trace_metrics IS NOT NULL
+        ORDER BY started_at DESC, rowid DESC LIMIT 1
+      )
+    `);
+    const totals = query.all(JSON.stringify(keys)) as {
+      id: string; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null;
+      unavailable: number; contextUsed: number | null; contextWindow: number | null;
+    }[];
+    const rows = new Map(totals.map(row => [row.id, row]));
+    return Object.fromEntries(keys.map(id => {
+      const row = rows.get(id);
+      return [id, {
+        inputTokens: row?.inputTokens ?? null, outputTokens: row?.outputTokens ?? null,
+        cachedInputTokens: row?.cachedInputTokens ?? null, cacheHitUnavailable: !!row?.unavailable,
+        ...(row && { contextUsed: row.contextUsed, contextWindow: row.contextWindow }),
+      }];
+    }));
   }
 
   listDailyTokenUsage(from: string, until: string, hiddenSources: readonly string[] = []): DailyTokenUsage[] {
