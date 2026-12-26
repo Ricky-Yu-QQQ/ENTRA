@@ -287,6 +287,34 @@ describe("EntraDatabase", () => {
     ]);
   });
 
+  it("indexes existing reply streams on reopen and only splits matching multi-item text", () => {
+    const { task, run, conversation } = seedRun(db);
+    db.sqlite.exec("DROP INDEX task_events_reply_items; DROP INDEX task_events_reply_positions");
+    const link = { taskId: task.id, runId: run.id, conversationId: conversation.id, createdAt: now };
+    const save = (id: string, content: string) => db.upsertMessage({
+      id, runId: run.id, conversationId: conversation.id, role: "assistant", content, createdAt: now,
+    });
+    save("joined", "ABCD");
+    save("separate", "B");
+    for (const [itemId, delta] of [[undefined, "A"], ["z", "B"], ["a", "C"], [undefined, "D"]]) {
+      db.appendEvent({ ...link, id: randomUUID(), type: "message_delta", payload: { itemId, delta } });
+    }
+    const position = { afterMessageSeq: 1, createdAt: now };
+    db.appendEvent({ ...link, id: randomUUID(), type: "run_finished", payload: { message: { id: "joined" }, replyPosition: position } });
+    db.close();
+    db = new EntraDatabase(filename);
+    expect(db.listReplyPositions(conversation.id)).toEqual({ joined: position });
+    expect(db.listReplyParts(conversation.id)).toEqual({ joined: ["AD", "B", "C"] });
+    expect(db.listReplyParts(conversation.id, "separate")).toEqual({});
+    save("joined", "Edited");
+    expect(db.listReplyParts(conversation.id)).toEqual({});
+    // Identical text from a single item is already one bubble.
+    db.sqlite.exec("UPDATE task_events SET payload = json_remove(payload, '$.itemId') WHERE type = 'message_delta'");
+    save("joined", "ABCD");
+    expect(db.listReplyParts(conversation.id, "joined")).toEqual({});
+    expect(db.sqlite.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+
   it("aggregates runSteps across assistant replies and steered user messages in timeline order", () => {
     const { run } = seedRun(db);
     const t1 = "2026-12-24T12:00:01.000Z";

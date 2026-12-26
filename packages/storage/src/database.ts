@@ -25,6 +25,12 @@ const visibleMessageSource = `
   AND coalesce(json_extract(assistant_interaction,'$.traceRunId'),'') NOT IN (SELECT value FROM excluded)
   AND coalesce(json_extract(assistant_interaction,'$.peerConversationId'),'') NOT IN (SELECT value FROM excluded)`;
 
+// Keep these predicates identical in the partial indexes and their readers.
+const replyDelta = "type = 'message_delta' AND run_id IS NOT NULL AND json_valid(payload)";
+const replyItem = "coalesce(json_extract(payload, '$.itemId'), '')";
+const positionedReply = `type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
+  AND json_valid(payload) AND json_type(payload, '$.replyPosition') = 'object'`;
+
 export type DeviceRecord = typeof schema.devices.$inferSelect;
 export type PairingSession = typeof schema.pairingSessions.$inferSelect;
 export type ExternalAction = typeof schema.externalActions.$inferSelect;
@@ -143,6 +149,7 @@ export class EntraDatabase {
   private readonly taskRuns;
   private readonly agentSessions;
   private readonly taskEvents;
+  private readonly replayEvents;
   private readonly approvals;
   private readonly devices;
   private readonly pairingSessions;
@@ -198,6 +205,8 @@ export class EntraDatabase {
       if (!this.sqlite.prepare("SELECT 1 FROM pragma_table_info('channel_deliveries') WHERE name='review_revision'").get())
         this.sqlite.exec("ALTER TABLE channel_deliveries ADD COLUMN review_revision INTEGER");
       this.sqlite.exec(`
+        CREATE INDEX IF NOT EXISTS task_events_reply_items ON task_events(run_id, ${replyItem}) WHERE ${replyDelta};
+        CREATE INDEX IF NOT EXISTS task_events_reply_positions ON task_events(conversation_id, seq) WHERE ${positionedReply};
         CREATE TABLE IF NOT EXISTS channel_review_wakes (
           ticket INTEGER PRIMARY KEY,
           thread TEXT NOT NULL REFERENCES channel_progress(thread) ON DELETE CASCADE,
@@ -259,6 +268,7 @@ export class EntraDatabase {
     this.taskRuns = new TableStore(this.sqlite, schema.taskRuns);
     this.agentSessions = new TableStore(this.sqlite, schema.agentSessions);
     this.taskEvents = new TableStore(this.sqlite, schema.taskEvents);
+    this.replayEvents = this.taskEvents.prepareQuery("SELECT * FROM task_events WHERE seq > ? ORDER BY seq LIMIT ?");
     this.approvals = new TableStore(this.sqlite, schema.approvals);
     this.devices = new TableStore(this.sqlite, schema.devices);
     this.pairingSessions = new TableStore(this.sqlite, schema.pairingSessions);
@@ -623,8 +633,7 @@ export class EntraDatabase {
       SELECT json_extract(payload, '$.message.id') AS id,
         json_extract(payload, '$.replyPosition') AS position
       FROM task_events
-      WHERE conversation_id = ? AND (? IS NULL OR run_id = ?) AND type IN ('message_added', 'run_finished', 'run_failed', 'run_cancelled')
-        AND json_type(payload, '$.replyPosition') = 'object'
+      WHERE conversation_id = ? AND (? IS NULL OR run_id = ?) AND ${positionedReply}
       ORDER BY seq
     `).all(conversationId, runId ?? null, runId ?? null);
     return Object.fromEntries(rows.flatMap(({ id, position }) => {
@@ -635,23 +644,33 @@ export class EntraDatabase {
   }
 
   listReplyParts(conversationId: string, messageId?: string): Record<string, string[]> {
-    // Recover the original message boundaries only when the journal still matches the saved reply.
+    // Probe both ends of the item index. Only older, joined multi-item replies need
+    // reconstruction, and only while the stored text still matches the original stream.
+    const item = (order: "ASC" | "DESC") => `(
+      SELECT ${replyItem} FROM task_events INDEXED BY task_events_reply_items
+      WHERE ${replyDelta} AND run_id = m.run_id AND conversation_id = $conversation
+      ORDER BY ${replyItem} ${order} LIMIT 1
+    )`;
     const rows = this.sqlite.prepare(`
-      WITH streams AS (
-        SELECT run_id, group_concat(json_extract(payload, '$.delta'), '' ORDER BY seq) AS content
-        FROM task_events
-        WHERE conversation_id = ? AND type = 'message_delta' AND run_id IS NOT NULL
-        GROUP BY run_id
-        HAVING count(DISTINCT coalesce(json_extract(payload, '$.itemId'), '')) > 1
+      WITH candidates AS MATERIALIZED (
+        SELECT DISTINCT m.run_id FROM messages m
+        WHERE m.conversation_id = $conversation AND m.role = 'assistant' AND m.run_id IS NOT NULL
+          AND ($message IS NULL OR m.id = $message) AND ${item("ASC")} IS NOT ${item("DESC")}
+      ), streams AS MATERIALIZED (
+        SELECT c.run_id, (
+          SELECT group_concat(json_extract(payload, '$.delta'), '' ORDER BY seq)
+          FROM task_events INDEXED BY task_events_run_seq_idx
+          WHERE run_id = c.run_id AND conversation_id = $conversation AND type = 'message_delta'
+        ) AS content FROM candidates c
       )
       SELECT m.id AS messageId, group_concat(json_extract(e.payload, '$.delta'), '' ORDER BY e.seq) AS content
       FROM streams
-      JOIN messages AS m ON m.run_id = streams.run_id AND m.conversation_id = ?
-        AND m.role = 'assistant' AND m.content = streams.content AND (? IS NULL OR m.id = ?)
-      JOIN task_events AS e ON e.run_id = streams.run_id AND e.conversation_id = ? AND e.type = 'message_delta'
+      JOIN messages m ON m.run_id = streams.run_id AND m.conversation_id = $conversation
+        AND m.role = 'assistant' AND m.content = streams.content AND ($message IS NULL OR m.id = $message)
+      JOIN task_events e INDEXED BY task_events_run_seq_idx ON e.run_id = streams.run_id AND e.conversation_id = $conversation AND e.type = 'message_delta'
       GROUP BY m.id, coalesce(json_extract(e.payload, '$.itemId'), '')
       ORDER BY min(e.seq)
-    `).all(conversationId, conversationId, messageId ?? null, messageId ?? null, conversationId) as { messageId: string; content: string }[];
+    `).all({ $conversation: conversationId, $message: messageId ?? null }) as { messageId: string; content: string }[];
     const parts = new Map<string, string[]>();
     for (const { messageId, content } of rows) {
       const reply = parts.get(messageId);
@@ -1284,6 +1303,10 @@ export class EntraDatabase {
   listEventsSince(seq: number, options: EventReplayOptions = {}): TaskEvent[] {
     const { taskEvents: events } = schema;
     const { taskId, runId, conversationId, limit } = options;
+    // EventJournal polls this unfiltered cursor on every commit, including an empty final page.
+    if (taskId === undefined && runId === undefined && conversationId === undefined) {
+      return this.replayEvents(seq, limit ?? -1);
+    }
     return this.taskEvents.list(and(
       gt(events.seq, seq),
       taskId === undefined ? undefined : eq(events.taskId, taskId),
