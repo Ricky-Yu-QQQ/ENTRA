@@ -230,6 +230,27 @@ it("coalesces single and batch relay reads, isolates scopes, prevents stale writ
     await relay.handle(ctx("admin"), { method: "GET", resource: "conversations/c1/usage" });
     expect(calls).toHaveLength(1);
 
+    // A newer forced read must win even when the older batch finishes last.
+    const late = Promise.withResolvers<void>();
+    handler = async (req) => {
+      if (req.method === "GET") return sampleUsage(707, 70);
+      await late.promise;
+      return { usages: { c5: sampleUsage(101, 10) } };
+    };
+    const pending = relay.handle(ctx("admin"), {
+      method: "POST", resource: "conversations/usage", body: { ids: ["c5", "gone"] },
+    });
+    const missing = relay.handle(ctx("admin"), { method: "GET", resource: "conversations/gone/usage" });
+    const latest = await relay.handle(ctx("admin"), { method: "GET", resource: "conversations/c5/usage?fresh=1" });
+    late.resolve();
+    await expect(missing).rejects.toMatchObject({ statusCode: 404 });
+    await expect(pending).resolves.toMatchObject({ unavailableConversationIds: ["gone"] });
+    expect(await relay.handle(ctx("admin"), { method: "GET", resource: "conversations/c5/usage" })).toEqual(latest);
+    handler = async () => { throw new ServiceError(403, "Revoked"); };
+    await expect(relay.handle(ctx("admin"), { method: "GET", resource: "conversations/c5/usage?fresh=1" }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(cache.read("ws-1", "b".repeat(64), "usage", "admin:c5")).toBeUndefined();
+
     // Legacy peer fallback when POST conversations/usage returns 403 outside workspace connection or 404.
     calls.length = 0;
     relay.clearAll();

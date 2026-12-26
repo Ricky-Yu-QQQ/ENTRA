@@ -1861,12 +1861,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     });
 
     routes.get("/api/tasks", (request) => {
-      const { view, ...filter } = parseBody(taskQuery, request.query);
-      if (filter.status === "FOR_REVIEW") {
-        const {agentId,conversationId}=filter;
-        return { tasks: view === "tracked" ? tasks.listTasks({agentId,conversationId}).filter(t=>t.reviewPending && !privacy.hidden(t.id)) : [] };
+      const { view, status, ...filter } = parseBody(taskQuery, request.query);
+      if (status === "FOR_REVIEW") {
+        const pending = view === "tracked" ? tasks.listTasks(filter).filter(task => task.reviewPending) : [];
+        return { tasks: privacy.visibleTasks(pending) };
       }
-      return { tasks: tasks.listTasks({...filter,status:filter.status}, view).filter(t=>!privacy.hidden(t.id)) };
+      return { tasks: privacy.visibleTasks(tasks.listTasks({ ...filter, status }, view)) };
     });
     routes.post("/api/tasks/:id/check-action",async request=>{
       const {id}=parseBody(idParams,request.params);

@@ -29,8 +29,12 @@ internal class WorkspaceCache(noBackupFilesDir: File) {
         root.listFiles()?.filter { it.name != pairing }?.forEach { it.deleteRecursively() }
     }
 
-    suspend fun read(host: CachedHost, chat: ChatKey? = null): JSONObject? = onDisk {
-        val file = file(host, chat) ?: return@onDisk null
+    suspend fun read(host: CachedHost, chat: ChatKey? = null): JSONObject? = readEntry(host, chat)
+
+    suspend fun readNamed(host: CachedHost, name: String): JSONObject? = readEntry(host, name = name)
+
+    private suspend fun readEntry(host: CachedHost, chat: ChatKey? = null, name: String? = null): JSONObject? = onDisk {
+        val file = file(host, chat, name) ?: return@onDisk null
         if (!file.baseFile.isFile || file.baseFile.length() > MAX_ENTRY_BYTES) return@onDisk null
         val bytes = file.readFully()
         if (bytes.size <= IV_BYTES) return@onDisk null
@@ -42,47 +46,18 @@ internal class WorkspaceCache(noBackupFilesDir: File) {
         value
     }
 
-    suspend fun write(host: CachedHost, value: JSONObject): Boolean = writeEntry(host, null) { value }
+    suspend fun write(host: CachedHost, value: JSONObject): Boolean = writeEntry(host) { value }
 
-    suspend fun readNamed(host: CachedHost, name: String): JSONObject? = onDisk {
-        val file = namedFile(host, name) ?: return@onDisk null
-        if (!file.baseFile.isFile || file.baseFile.length() > MAX_ENTRY_BYTES) return@onDisk null
-        val bytes = file.readFully()
-        if (bytes.size <= IV_BYTES) return@onDisk null
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, IV_BYTES))
-        cipher.updateAAD(binding(file))
-        val value = JSONObject(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES).decodeToString())
-        file.baseFile.setLastModified(System.currentTimeMillis())
-        value
-    }
-
-    suspend fun writeNamed(host: CachedHost, name: String, value: JSONObject): Boolean = onDisk {
-        val file = namedFile(host, name) ?: return@onDisk false
-        val plain = value.toString().encodeToByteArray()
-        if (plain.size + IV_BYTES + 16 > MAX_ENTRY_BYTES) return@onDisk false
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        check(cipher.iv.size == IV_BYTES)
-        cipher.updateAAD(binding(file))
-        val output = file.startWrite()
-        try {
-            output.write(cipher.iv)
-            output.write(cipher.doFinal(plain))
-            file.finishWrite(output)
-        } catch (error: Exception) {
-            file.failWrite(output)
-            throw error
-        }
-        trim(File(root, host.pairing))
-        true
-    } ?: false
+    suspend fun writeNamed(host: CachedHost, name: String, value: JSONObject): Boolean =
+        writeEntry(host, name = name) { value }
 
     suspend fun writeTranscript(host: CachedHost, chat: ChatKey, transcript: Transcript): Boolean =
-        writeEntry(host, chat, transcript::cacheSnapshot)
+        writeEntry(host, chat, value = transcript::cacheSnapshot)
 
-    private suspend fun writeEntry(host: CachedHost, chat: ChatKey?, value: () -> JSONObject): Boolean = onDisk {
-        val file = file(host, chat) ?: return@onDisk false
+    private suspend fun writeEntry(
+        host: CachedHost, chat: ChatKey? = null, name: String? = null, value: () -> JSONObject,
+    ): Boolean = onDisk {
+        val file = file(host, chat, name) ?: return@onDisk false
         val plain = value().toString().encodeToByteArray()
         if (plain.size + IV_BYTES + 16 > MAX_ENTRY_BYTES) return@onDisk false
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -107,17 +82,16 @@ internal class WorkspaceCache(noBackupFilesDir: File) {
         if (chat == null) file.baseFile.parentFile?.deleteRecursively() else file.delete()
     }
 
-    private fun file(host: CachedHost, chat: ChatKey?): AtomicFile? {
+    private fun file(host: CachedHost, chat: ChatKey?, name: String? = null): AtomicFile? {
         if (host.pairing != pairing) return null
         val ownerDir = File(File(root, host.pairing), cacheId(host.host))
-        val name = chat?.let { "chat-" + cacheId("${it.group}|${it.id}") } ?: "index"
-        return AtomicFile(File(ownerDir, "$name.bin"))
-    }
-
-    private fun namedFile(host: CachedHost, name: String): AtomicFile? {
-        if (host.pairing != pairing) return null
-        val ownerDir = File(File(root, host.pairing), cacheId(host.host))
-        return AtomicFile(File(ownerDir, "meta-${cacheId(name)}.bin"))
+        // The relative path is authenticated with the ciphertext. Preserve existing filenames.
+        val entry = when {
+            name != null -> "meta-${cacheId(name)}"
+            chat != null -> "chat-" + cacheId("${chat.group}|${chat.id}")
+            else -> "index"
+        }
+        return AtomicFile(File(ownerDir, "$entry.bin"))
     }
 
     private fun binding(file: AtomicFile) = file.baseFile.relativeTo(root).path.encodeToByteArray()

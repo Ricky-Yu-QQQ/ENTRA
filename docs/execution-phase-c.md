@@ -18,8 +18,6 @@
 使用 Node 24，测试创建隔离数据库和模拟提供方。旧协议测试使用本机回环守护进程。
 
 ```sh
-npm run gen:contracts
-git diff --exit-code -- apps/client/lib/contracts/entra_contracts.g.dart
 npm run typecheck -w @entra/contracts -w @entra/core -w @entra/server
 npx vitest run apps/server/test/{execution-*,workspace*,background-waits,wait-deadline,peer-mail}.test.ts packages/{contracts,storage}/test packages/core/test/{review,turn,turn-runtime,task-engine}.test.ts --maxWorkers=3 --minWorkers=1
 ```

@@ -9,7 +9,7 @@
 
 ## 边界与跨端自查
 
-- [ ] 如修改了 `packages/contracts`，已运行 `npm run gen:contracts` 并核对旧数据默认值
+- [ ] 如修改了 `packages/contracts`，已运行 `npm test -- packages/contracts/test` 并核对 Android 解码和旧数据默认值
 - [ ] 如修改了共享工作台、默认样式或文案，已核对桌面与 Android 一致性及既有 UI 测试断言
 - [ ] 已覆盖失败、重试、取消或切换运行器后的逆向/恢复路径
 - [ ] 如合并了最新 `main`，已复跑受影响的测试套件再推送

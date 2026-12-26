@@ -10,7 +10,6 @@
     "apps/desktop"
   ],
   "scripts": {
-    "gen:contracts": "node packages/contracts/scripts/gen-dart.mjs",
     "check:pr": "node scripts/check-pr.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
@@ -21,6 +20,7 @@
     "dev:local": "tsx apps/server/src/index.ts --local",
     "dev:desktop": "npm run dev -w @entra/desktop",
     "build:desktop": "npm run build -w @entra/desktop",
+    "preview:web": "npm run build:web && node --import tsx apps/desktop/ui-tests/server.mts --demo",
     "build:web": "npm run build:web -w @entra/desktop",
     "android:publish": "tsx apps/android/scripts/publish-update.ts",
     "test:desktop-ui": "npm run test:ui -w @entra/desktop",

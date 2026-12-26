@@ -123,10 +123,16 @@ function activeRoutineTask(database: EntraDatabase, routineId: string, exceptTas
   `).get(routineId, exceptTaskId);
 }
 
+export function routineIdsForTasks(database: EntraDatabase, ids: readonly string[]): Map<string, string> {
+  const db = database.sqlite;
+  if (!ids.length || !db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'cognition_routine_tasks'").get()) return new Map();
+  const claims = db.prepare("SELECT task_id, routine_id FROM cognition_routine_tasks WHERE task_id IN (SELECT value FROM json_each(?))")
+    .all(JSON.stringify(ids));
+  return new Map(claims.map(row => [String(row.task_id), String(row.routine_id)]));
+}
+
 export function routineIdForTask(database: EntraDatabase, taskId: string): string | undefined {
-  if (!database.sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name = 'cognition_routine_tasks'").get()) return;
-  const claim = database.sqlite.prepare("SELECT routine_id FROM cognition_routine_tasks WHERE task_id = ?").get(taskId);
-  return typeof claim?.routine_id === "string" ? claim.routine_id : undefined;
+  return routineIdsForTasks(database, [taskId]).get(taskId);
 }
 
 /** A manual retry must respect the same claim as a scheduled trigger. */

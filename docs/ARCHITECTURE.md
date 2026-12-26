@@ -3,7 +3,7 @@
 **版本**：1.0  
 **日期**：2026-12-01  
 **项目定位**：个人自主可控的多 Agent 工作平台（Personal & Multi-Agent Workspace）  
-**目标平台**：macOS / Linux / Windows x64（Tauri 2 + SolidJS）、Android（Kotlin + Jetpack Compose）、iOS（SwiftUI + UIKit），共用单机 TypeScript Daemon。现有 Flutter 客户端是原生移动端的迁移基线。
+**目标平台**：macOS / Linux / Windows x64（Tauri 2 + SolidJS）、Android（Kotlin + Jetpack Compose）、iOS（SwiftUI + UIKit），共用单机 TypeScript Daemon。Android 使用原生工作台，保留旧版配对迁移。
 
 ---
 
@@ -28,11 +28,10 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 | **桌面与 Web** | **Tauri 2 + SolidJS / TypeScript / CSS** | `apps/desktop` 提供三栏工作台。桌面使用系统 WebView，浏览器从守护进程同源加载相同界面。 |
 | **Android 目标** | **Kotlin + Jetpack Compose** | 原生工作台沿用现有 Android 扫码、凭据与 Tailnet 集成。 |
 | **iOS 目标** | **Swift + SwiftUI / UIKit** | SwiftUI 负责原生导航与页面。按需用 UIKit 实现消息列表和输入等系统交互。 |
-| **移动端迁移基线** | **Flutter + Dart** | `apps/client` 提供现有 Android 工作台、配对和重连流程。 |
 | **设计系统** | **ENTRA 语义色彩、排版与状态** | 桌面与各移动客户端落地同一套语义，控件遵循各平台约定。 |
-| **Android 内置 Tailnet** | **Go `tsnet` AAR + Kotlin** | 现有 Flutter 客户端用 `MethodChannel` 调用 Kotlin。原生目标可直接调用 Kotlin，沿用不占系统 VPN 槽位的传输方案。 |
+| **Android 内置 Tailnet** | **Go `tsnet` AAR + Kotlin** | 原生工作台直接调用 Kotlin 封装，沿用不占系统 VPN 槽位的传输方案。 |
 | **后端服务** | **TypeScript + Node.js（或 Bun）+ Fastify + WebSocket** | 常驻守护进程负责编排、协议适配、运行器启动、认知记忆、事件推送与设备配对 |
-| **跨端协议与模型** | **`packages/contracts`** | Dart 模型沿用现有生成流程。Kotlin 和 Swift 客户端对照同一套契约与协议样例校验解码和状态更新。 |
+| **跨端协议与模型** | **`packages/contracts`** | Kotlin 和 Swift 客户端对照同一套契约与协议样例校验解码和状态更新。 |
 | **数据与文件存储** | **SQLite（WAL + FTS5）+ Drizzle ORM + 本地文件系统** | 零外部运维依赖、一键备份；Markdown 记忆、`SKILL.md`、Transcript JSONL 与 Artifacts 直接落盘；Drizzle 保留后续平滑迁移 PostgreSQL 的能力 |
 | **执行驱动（首版）** | **`GrokAcpDriver`（ACP） + `CodexAppServerDriver`（JSON-RPC）** | 对外统一为内部 `AgentProvider` 接口，不强迫 Codex 退化为 ACP；预留通用 `AcpDriver` 扩展更多 CLI |
 | **事件与动态 UI** | **AG-UI 兼容超集事件流 + A2UI v0.9.1 组件白名单** | 移动端用各自的界面组件渲染相同的审批、表单、文件与执行状态。 |
@@ -97,9 +96,9 @@ ENTRA 守护进程在各主机本地运行。随桌面启动的守护进程随�
 flowchart TB
     subgraph CLIENT["Client Layer"]
         DESKTOP["Tauri Desktop (macOS / Linux)<br/>SolidJS · WebView · Cmd+K"]
-        FLUTTER_ANDROID["Flutter Android（现有迁移基线）<br/>单栏响应式 · 原生扫码"]
-        TSNET_BRIDGE["Kotlin MethodChannel + Go tsnet AAR<br/>(无 VpnService 冲突)"]
-        FLUTTER_ANDROID --> TSNET_BRIDGE
+        ANDROID["Android · Compose<br/>单栏响应式 · 原生扫码"]
+        TSNET_BRIDGE["Kotlin + Go tsnet AAR<br/>(无 VpnService 冲突)"]
+        ANDROID --> TSNET_BRIDGE
     end
 
     subgraph TRANSPORT["Transport & Pairing Layer"]
@@ -166,7 +165,7 @@ flowchart TB
 
 ## 4. UI 与设计系统规范
 
-桌面端采用 Stitch 的[深色设计](../DESIGN.md)和[浅色设计](../DESIGN.light.md)。macOS、Linux 与同源浏览器使用同一套 SolidJS 页面，共用[主题](../apps/desktop/src/theme.css)和[布局](../apps/desktop/src/workspace.css)。启动与打包见[桌面端说明](../apps/desktop/README.md)。Flutter 的主题由 [EntraTheme](../apps/client/lib/theme/entra_theme.dart) 管理。
+桌面端采用 Stitch 的[深色设计](../DESIGN.md)和[浅色设计](../DESIGN.light.md)。macOS、Linux 与同源浏览器使用同一套 SolidJS 页面，共用[主题](../apps/desktop/src/theme.css)和[布局](../apps/desktop/src/workspace.css)。启动与打包见[桌面端说明](../apps/desktop/README.md)。
 
 ### 4.1 桌面字体
 
@@ -234,7 +233,6 @@ export interface AgentProvider {
   - `trace_metrics`：实时上报 `ttftMs`、`outputTokensPerSec`、`inputTokens`、`cachedInputTokens`、`cacheHitRate`。
   - `approval_requested` / `approval_resolved`：绑定幂等 `approvalId` 的工具/变更审批。
 - **交互界面演进**：
-  - **Flutter 基线**提供 **`ApprovalCard`**（操作与命令审批）、**`ParamFormCard`**（参数确认）、**`ArtifactDiffCard`**（文件与 Diff 审阅）和 **`TraceWaterfall`**（步骤耗时与模型用量）。
   - **A2UI v0.9.1** 以共享契约约束组件和动作。客户端只渲染已注册的 Catalog 项，拒绝执行任意 HTML/JS，未知项按协议回退。
 
 ---
@@ -309,7 +307,7 @@ sequenceDiagram
     participant User as 用户 (Mac/Android)
     participant Host as 本机 ENTRA Server
     participant TS as Tailscale serve --tcp
-    participant Phone as Android Flutter + Go tsnet
+    participant Phone as Android Compose + Go tsnet
 
     Host->>TS: 启动 tailscale serve --tcp=3192 转发至 127.0.0.1:3192
     User->>Host: 打开「配对新设备」页面
@@ -319,7 +317,7 @@ sequenceDiagram
     Phone->>TS: 经 Tailnet TCP 直连握手并校验证书/serverPubKey
     TS->>Host: 透传连接至本机 Gateway
     Phone->>Host: 提交 pairCode + deviceInfo
-    Host-->>Phone: 校验成功，签发 deviceToken (Flutter 基线存入应用私有目录)
+    Host-->>Phone: 校验成功，签发 deviceToken (Android 存入应用私有目录)
     Phone<-->Host: 建立加密 WebSocket 会话 (RPC + AG-UI 事件流 + seq 补拉)
 ```
 
@@ -347,11 +345,11 @@ ENTRA/
 ├── apps/
 │   ├── server/                 # TypeScript 常驻 Daemon（Fastify + WS + Tailnet 网关 + 扫码配对）
 │   ├── desktop/                # Tauri 原生宿主与 SolidJS 桌面 / Web 界面
-│   ├── client/                 # Flutter Android 客户端，含 entra_theme 与 tsnet 桥接
+│   ├── android/                # Kotlin + Compose 工作台、设备凭据与 tsnet 接入
 │   └── edge-relay/             # (预留) Cloudflare Workers Free 边缘中继（Webhook / 推送触发）
 │
 ├── packages/
-│   ├── contracts/              # 唯一契约源（JSON Schema / OpenAPI -> TS Validator + Dart Model 生成）
+│   ├── contracts/              # 跨端模型、TypeScript 校验与工作台清单
 │   ├── storage/                # SQLite (WAL + FTS5) + Drizzle Schema + 本地文件仓（Memory/Skill/Transcript）
 │   ├── providers/              # AgentProvider 接口 + GrokAcpDriver + CodexAppServerDriver + L1/L2 隔离执行器
 │   ├── core/                   # Agent Registry + Conversation + Task/Run 状态机 + Approval + 设备授权
@@ -370,8 +368,8 @@ ENTRA/
 
 | 里程碑 | 实施内容 | 核心验收标准 |
 |---|---|---|
-| **M1：骨架 + 双 CLI 执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` TS/Dart 代码生成<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 和 `git worktree`<br>• Tauri 桌面端（macOS/Linux）实现工作台、三栏对话与内联 `TraceWaterfall` | 1. 内置运行器可以复用宿主机 CLI 登录态<br>2. Mac/Linux 桌面端可绑定 Grok Build 与 Codex CLI 并发起流式对话<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率<br>4. 一键复制与 Diff/Artifact 预览可用 |
-| **M2：免邮箱扫码组网 + Android 端打通** | • 实现 `tailscale serve --tcp` 网关与一次性二维码配对协议<br>• Android Flutter 端集成 Kotlin `MethodChannel` + Go `tsnet` AAR 与扫码页<br>• 完善移动端单栏响应式 UI 与断线 `seq` 补拉 | 1. 零邮箱/域名/VPS，Android 扫码后自动入网并取得 `deviceToken`；<br>2. 不占 Android `VpnService` 槽位，与系统代理应用同时运行不互斥；<br>3. 手机端可实时操控本机 Grok/Codex 执行任务并完成审批。 |
+| **M1：骨架 + 双 CLI 执行 + 桌面工作台** | • 初始化 Monorepo 与 `contracts` 契约校验<br>• 落地 SQLite + Drizzle 核心表<br>• 实现 `GrokAcpDriver`、`CodexAppServerDriver` 和 `git worktree`<br>• Tauri 桌面端（macOS/Linux）实现工作台、三栏对话与内联 `TraceWaterfall` | 1. 内置运行器可以复用宿主机 CLI 登录态<br>2. Mac/Linux 桌面端可绑定 Grok Build 与 Codex CLI 并发起流式对话<br>3. 前端实时可见 TTFT、Token 速度与 Cache 命中率<br>4. 一键复制与 Diff/Artifact 预览可用 |
+| **M2：免邮箱扫码组网 + Android 端打通** | • 实现 `tailscale serve --tcp` 网关与一次性二维码配对协议<br>• Android 原生端集成 Kotlin + Go `tsnet` AAR 与扫码页<br>• 完善移动端单栏响应式 UI 与断线 `seq` 补拉 | 1. 零邮箱/域名/VPS，Android 扫码后自动入网并取得 `deviceToken`；<br>2. 不占 Android `VpnService` 槽位，与系统代理应用同时运行不互斥；<br>3. 手机端可实时操控本机 Grok/Codex 执行任务并完成审批。 |
 | **M3：认知层闭环（Cache 冻结 + 记忆 + Dream）** | • 实现 `PromptComposer`（保留原厂 base + `compactionEpoch` 冻结 + `SKILL.md` 指针）<br>• 实现三层记忆读写与项目隔离检索<br>• 上线后台 `DreamAgent`（证据复核 + 版本并发保护）及 Memory/Dream 管理页 | 1. 多轮对话保持稳定高 Cache 命中率，不破坏原厂工具调用；<br>2. 非项目成员 Agent 无法检索项目私有记忆；<br>3. Dream 能提取长期事实并纠正旧记忆，不把临时要求写入长期偏好，复核失败不落盘，不覆盖人工编辑。 |
 | **M4：任务状态机 + Skill Engine + Outcomes** | • 补全 `Task` / `Run` / `Attempt` 持久化与恢复（含取消透传 CLI、失败摘要重建）<br>• 实现候选 Skill 提取、版本化、样例验证与观测统计<br>• 实现 `Outcomes` 与周期 `Routines` | 1. 客户端关闭不影响后台任务推进，重连后状态精确恢复；<br>2. 能从成功/纠偏任务生成候选 `SKILL.md` 并记录检索/加载/实际使用/成败指标；<br>3. 可追踪长期 Outcome 进展与定时 Routine 执行。 |
-| **M5：A2UI + Cloudflare 预留 + 扩展能力** | • 接入 A2UI 白名单 Catalog 与 Flutter 基线渲染<br>• 实现 `apps/edge-relay`（Cloudflare Workers Webhook/推送）<br>• 扩展通用 `AcpDriver`（Claude Code / Antigravity）与可选 L3 Docker 后端 | 1. Agent 可动态生成受控表单、表格/图表与审批卡片并回传交互结果；<br>2. 外部 Webhook 可经 CF Worker 安全唤醒本地任务；<br>3. 支持按需切换 Docker 隔离后端与更多 ACP Agent。 |
+| **M5：A2UI + Cloudflare 预留 + 扩展能力** | • 接入 A2UI 白名单 Catalog 与 原生客户端渲染<br>• 实现 `apps/edge-relay`（Cloudflare Workers Webhook/推送）<br>• 扩展通用 `AcpDriver`（Claude Code / Antigravity）与可选 L3 Docker 后端 | 1. Agent 可动态生成受控表单、表格/图表与审批卡片并回传交互结果；<br>2. 外部 Webhook 可经 CF Worker 安全唤醒本地任务；<br>3. 支持按需切换 Docker 隔离后端与更多 ACP Agent。 |

@@ -25,7 +25,6 @@ export const ANDROID_INPUT_PATTERNS = [
   "apps/desktop/src-tauri/icons/icon.png",
   "apps/desktop/public/THIRD-PARTY-ICONS.txt",
   "apps/desktop/public/THIRD-PARTY-AVATARS.txt",
-  "apps/client/assets/fonts/",
 ];
 
 const sha256Pattern = /^[0-9a-f]{64}$/u;

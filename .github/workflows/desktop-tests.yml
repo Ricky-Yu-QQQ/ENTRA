@@ -86,7 +86,6 @@ jobs:
             apps/desktop/src-tauri/icons/icon.png \
             apps/desktop/public/THIRD-PARTY-ICONS.txt \
             apps/desktop/public/THIRD-PARTY-AVATARS.txt \
-            apps/client/assets/fonts \
             .github/workflows/desktop-tests.yml; then
             echo "run_android=false" >> "$GITHUB_OUTPUT"
           else

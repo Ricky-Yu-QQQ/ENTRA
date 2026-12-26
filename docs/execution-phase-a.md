@@ -4,12 +4,10 @@
 
 ## 可重复验证
 
-在 Node 24 和独立 worktree 内安装依赖。生成器只应追加 11 个 Dart 模型，复跑不应产生差异。
+在 Node 24 和独立 worktree 内安装依赖。
 
 ```sh
 npm ci
-npm run gen:contracts
-git diff --exit-code -- apps/client/lib/contracts/entra_contracts.g.dart
 npm run typecheck
 npx vitest run packages/contracts/test packages/storage/test packages/core/test/turn.test.ts apps/server/test/execution-protocol.test.ts apps/server/test/run-tool-inputs.test.ts apps/server/test/background-waits.test.ts apps/server/test/workspace-replies.test.ts
 ```

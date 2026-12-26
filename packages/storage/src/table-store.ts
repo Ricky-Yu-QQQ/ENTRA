@@ -34,7 +34,12 @@ export class TableStore<T extends SQLiteTable & { id: SQLiteColumn }> {
 
   query(query: SQL): T["$inferSelect"][] {
     const { sql: statement, params } = dialect.sqlToQuery(query);
-    return this.sqlite.prepare(statement).all(...params as SQLInputValue[]).map((row) => this.decode(row));
+    return this.prepareQuery(statement)(...params as SQLInputValue[]);
+  }
+
+  prepareQuery(statement: string) {
+    const prepared = this.sqlite.prepare(statement);
+    return (...params: SQLInputValue[]) => prepared.all(...params).map(row => this.decode(row));
   }
 
   insert(value: Bindable<T["$inferInsert"]>): T["$inferSelect"] {

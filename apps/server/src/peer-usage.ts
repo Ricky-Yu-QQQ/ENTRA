@@ -53,11 +53,9 @@ type PeerUsageMatch =
   | { kind: "batch" };
 
 type InFlightEntry = {
-  workspace: string;
   hostId: string;
   accessScope: string;
   fresh: boolean;
-  seq: number;
   promise: Promise<ConversationUsage | null>;
 };
 
@@ -155,9 +153,15 @@ export class PeerUsageRelay {
     const matched = this.matchResource(input.method, input.resource);
     if (!matched) throw new ServiceError(400, "Invalid usage request");
     if (matched.kind === "single") {
-      return this.handleSingle(ctx, matched.conversationId, matched.fresh);
+      const { conversationId, fresh } = matched;
+      if (!ctx.isOnline()) return this.fetchSingle(ctx, conversationId);
+      const { usages } = await this.load(ctx, [conversationId], fresh);
+      if (!Object.hasOwn(usages, conversationId)) throw new ServiceError(404, "Conversation unavailable.");
+      return usages[conversationId];
     }
-    return this.handleBatch(ctx, input.body);
+    const parsed = BatchConversationUsageRequestSchema.safeParse(input.body);
+    if (!parsed.success) throw new ServiceError(400, "Invalid workspace request");
+    return this.load(ctx, [...new Set(parsed.data.ids)], parsed.data.fresh === true);
   }
 
   private flightKey(ctx: PeerUsageContext, conversationId: string): string {
@@ -220,74 +224,8 @@ export class PeerUsageRelay {
     } catch { /* Ignore cache eviction write failures. */ }
   }
 
-  private async handleSingle(ctx: PeerUsageContext, conversationId: string, fresh: boolean): Promise<ConversationUsage> {
-    if (!ctx.isOnline()) {
-      const raw = await ctx.callWire({
-        method: "GET",
-        resource: `conversations/${encodeURIComponent(conversationId)}/usage`,
-        admin: ctx.admin,
-      });
-      return ConversationUsageSchema.parse(raw);
-    }
-    if (!fresh) {
-      const cached = this.readCached(ctx, conversationId);
-      if (cached) return cached;
-    }
-    const fKey = this.flightKey(ctx, conversationId);
-    const existing = this.inFlight.get(fKey);
-    if (existing && (!fresh || existing.fresh)) {
-      const value = await existing.promise;
-      if (value === null) throw new ServiceError(404, "Conversation unavailable.");
-      return value;
-    }
-    const snap = this.capture(ctx);
-    const seq = ++this.fetchSeq;
-    const deferred = createDeferred<ConversationUsage | null>();
-    deferred.promise.catch(() => {});
-    const entry: InFlightEntry = {
-      workspace: ctx.workspace,
-      hostId: ctx.hostId,
-      accessScope: ctx.accessScope,
-      fresh,
-      seq,
-      promise: deferred.promise,
-    };
-    this.inFlight.set(fKey, entry);
-    try {
-      const raw = await ctx.callWire({
-        method: "GET",
-        resource: `conversations/${encodeURIComponent(conversationId)}/usage`,
-        admin: ctx.admin,
-      });
-      const usage = ConversationUsageSchema.parse(raw);
-      this.writeCached(ctx, snap, conversationId, seq, usage);
-      deferred.resolve(usage);
-      return usage;
-    } catch (error) {
-      if (error instanceof ServiceError && error.statusCode === 404) {
-        this.deleteCached(ctx, snap, conversationId, seq);
-        deferred.resolve(null);
-      } else {
-        if (error instanceof ServiceError && error.statusCode === 403) {
-          this.deleteCached(ctx, snap, conversationId, seq);
-        }
-        deferred.reject(error);
-      }
-      throw error;
-    } finally {
-      if (this.inFlight.get(fKey) === entry) this.inFlight.delete(fKey);
-    }
-  }
-
-  private async handleBatch(ctx: PeerUsageContext, body: unknown): Promise<{
-    usages: Record<string, ConversationUsage>;
-    unavailableConversationIds: string[];
-  }> {
-    const parsed = BatchConversationUsageRequestSchema.safeParse(body);
-    if (!parsed.success) throw new ServiceError(400, "Invalid workspace request");
-    const unique = [...new Set(parsed.data.ids)];
-    const fresh = parsed.data.fresh === true;
-    const usages: Record<string, ConversationUsage> = {};
+  private async load(ctx: PeerUsageContext, unique: string[], fresh: boolean) {
+    const usages: Record<string, ConversationUsage> = Object.create(null);
     const pending = new Map<string, Promise<ConversationUsage | null>>();
     const toFetch: string[] = [];
 
@@ -321,11 +259,9 @@ export class PeerUsageRelay {
         const deferred = createDeferred<ConversationUsage | null>();
         deferred.promise.catch(() => {});
         const entry: InFlightEntry = {
-          workspace: ctx.workspace,
           hostId: ctx.hostId,
           accessScope: ctx.accessScope,
           fresh,
-          seq,
           promise: deferred.promise,
         };
         this.inFlight.set(fKey, entry);
@@ -333,34 +269,31 @@ export class PeerUsageRelay {
         pending.set(cid, deferred.promise);
       }
 
-      const fetchJob = (async () => {
-        try {
-          const fetched = toFetch.length === 1
-            ? await this.fetchSingles(ctx, toFetch)
-            : await this.fetchBatchOrFallback(ctx, toFetch);
-          for (const cid of toFetch) {
-            const target = owned.get(cid)!;
-            if (Object.hasOwn(fetched, cid)) {
-              const usage = fetched[cid];
-              this.writeCached(ctx, snap, cid, seq, usage);
-              target.deferred.resolve(usage);
-            } else {
-              this.deleteCached(ctx, snap, cid, seq);
-              target.deferred.resolve(null);
-            }
-          }
-        } catch (error) {
-          if (error instanceof ServiceError && error.statusCode === 403) {
-            for (const cid of toFetch) this.deleteCached(ctx, snap, cid, seq);
-          }
-          for (const { deferred } of owned.values()) deferred.reject(error);
-        } finally {
-          for (const { key, entry } of owned.values()) {
-            if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
+      try {
+        const fetched = toFetch.length === 1
+          ? await this.fetchSingles(ctx, toFetch)
+          : await this.fetchBatchOrFallback(ctx, toFetch);
+        for (const cid of toFetch) {
+          const target = owned.get(cid)!;
+          if (Object.hasOwn(fetched, cid)) {
+            const usage = fetched[cid];
+            this.writeCached(ctx, snap, cid, seq, usage);
+            target.deferred.resolve(usage);
+          } else {
+            this.deleteCached(ctx, snap, cid, seq);
+            target.deferred.resolve(null);
           }
         }
-      })();
-      await fetchJob;
+      } catch (error) {
+        if (error instanceof ServiceError && error.statusCode === 403) {
+          for (const cid of toFetch) this.deleteCached(ctx, snap, cid, seq);
+        }
+        for (const { deferred } of owned.values()) deferred.reject(error);
+      } finally {
+        for (const { key, entry } of owned.values()) {
+          if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
+        }
+      }
     }
 
     const unavailableConversationIds: string[] = [];
@@ -384,7 +317,7 @@ export class PeerUsageRelay {
         admin: ctx.admin,
       });
       const parsed = BatchConversationUsageResponseSchema.parse(raw);
-      const allowed: Record<string, ConversationUsage> = {};
+      const allowed: Record<string, ConversationUsage> = Object.create(null);
       for (const cid of ids) {
         if (Object.hasOwn(parsed.usages, cid)) allowed[cid] = parsed.usages[cid];
       }
@@ -395,18 +328,20 @@ export class PeerUsageRelay {
     }
   }
 
+  private async fetchSingle(ctx: PeerUsageContext, id: string): Promise<ConversationUsage> {
+    const raw = await ctx.callWire({
+      method: "GET", resource: `conversations/${encodeURIComponent(id)}/usage`, admin: ctx.admin,
+    });
+    return ConversationUsageSchema.parse(raw);
+  }
+
   private async fetchSingles(ctx: PeerUsageContext, ids: string[]): Promise<Record<string, ConversationUsage>> {
-    const out: Record<string, ConversationUsage> = {};
+    const out: Record<string, ConversationUsage> = Object.create(null);
     const concurrency = 4;
     for (let i = 0; i < ids.length; i += concurrency) {
       await Promise.all(ids.slice(i, i + concurrency).map(async (cid) => {
         try {
-          const raw = await ctx.callWire({
-            method: "GET",
-            resource: `conversations/${encodeURIComponent(cid)}/usage`,
-            admin: ctx.admin,
-          });
-          out[cid] = ConversationUsageSchema.parse(raw);
+          out[cid] = await this.fetchSingle(ctx, cid);
         } catch (error) {
           if (error instanceof ServiceError && error.statusCode === 404) return;
           throw error;
