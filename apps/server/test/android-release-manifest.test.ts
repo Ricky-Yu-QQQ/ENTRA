@@ -14,6 +14,7 @@ describe("android-release-manifest", () => {
   it("detects only changes affecting the Android APK", () => {
     expect(hasAndroidChanges(["apps/desktop/src/App.tsx", "apps/server/src/app.ts", "README.md"])).toBe(false);
     expect(hasAndroidChanges(["apps/android/app/src/main/kotlin/Main.kt"])).toBe(true);
+    expect(hasAndroidChanges(["apps/android/app/src/main/assets/fonts/Inter-Regular.ttf"])).toBe(true);
     expect(hasAndroidChanges(["apps/server/native-tailnet/mobile/client.go"])).toBe(true);
     expect(hasAndroidChanges(["packages/contracts/workbench.json"])).toBe(true);
     expect(hasAndroidChanges(["apps/desktop/tools/bot-motion/build.mjs"])).toBe(true);

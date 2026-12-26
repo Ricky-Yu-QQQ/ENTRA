@@ -26,9 +26,6 @@ val syncMobileAssets = tasks.register<Sync>("syncMobileAssets") {
     dependsOn(bundleAvatars, bundleLaunch)
     from(launchPage)
     from(avatarPage)
-    from("../../client/assets") {
-        include("fonts/Inter-Regular.ttf", "fonts/Inter-Medium.ttf", "fonts/Inter-SemiBold.ttf", "fonts/Inter-Bold.ttf", "fonts/OFL.txt")
-    }
     from("../../desktop/src/assets") { include("entra-wordmark-dark.jpeg", "entra-wordmark-light.jpeg") }
     from("../../desktop/public") { include("THIRD-PARTY-ICONS.txt", "THIRD-PARTY-AVATARS.txt") }
     from("../../../packages/contracts/workbench.json")

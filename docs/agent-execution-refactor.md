@@ -8,7 +8,7 @@
 2. 使用 Node 24 运行 `node --import tsx scripts/preflight-execution.mts 数据目录`。命令只读打开源库，在临时副本预演旧库升级。已是 v41 时检查核心结构、完整性和外键。预检只覆盖数据库，完整的文件核对在正式升级的备份阶段执行。v39 先检查未排空的执行、审批、等待、旧委派、未确认投递和外部动作。只有符合检查点约束、尚未尝试且无租约的排队聊天允许随迁。拒绝时回到原版本核对未决项，不能手工改状态或重放不明副作用。
 3. 非空旧库在数据目录生成 .pre-upgrade-*.verified 快照。核验数据库完整性、外键、计数和引用附件后，在事务内再次检查未决工作、迁移并提交 v41。备份包含敏感数据，需限制访问并单独保护外部凭据和原生会话目录。升级前失败时核对旧版本号和原记录再恢复旧进程。
 4. 升级后沿原会话核对消息、选择、附件、运行器身份和请求 ID。新写入发生后如需停机，隔离调度并保全整个新目录与副作用凭证。按请求和回执逐项对账，保持只读并前向修复。禁止直接用旧快照覆盖新写入。
-5. CLI 先探测旧 v2，收到 404 后才探测 /api/runtime/capabilities。桌面、Android 和 Flutter 按连接缓存能力，先探测 /api/runtime/capabilities，仅收到 404 时探测旧 v2。重连或更换授权后重新协商。两次 404 才按旧客户端方式处理，CLI 不回退到无回执模式。拒绝错配回执，核对原请求后再决定是否重试。
+5. CLI 先探测旧 v2，收到 404 后才探测 /api/runtime/capabilities。桌面和 Android 按连接缓存能力，先探测 /api/runtime/capabilities，仅收到 404 时探测旧 v2。重连或更换授权后重新协商。两次 404 才按旧客户端方式处理，CLI 不回退到无回执模式。拒绝错配回执，核对原请求后再决定是否重试。
 
 ## 停机对账
 
@@ -40,7 +40,7 @@
 | F-05、06、14 | `packages/core/test/local-review.test.ts`、`apps/server/test/background-waits.test.ts` | 验收匹配任务、修订和结果消息。追问及旧结果不能关单。all 可收集待审结果，success 与依赖等待正式交付。失败后可在原范围重新领取 |
 | F-07、08、15、16 | `apps/server/test/desktop.test.ts`、`background-waits.test.ts`、`packages/contracts/test/channel-routing.test.ts` | 分开核对确认、进展、最终答复和失败。检查原生回调、只读连接器和工作区审批。侧聊不会要求调用未提供的工具 |
 | F-09、10、17、19 | `apps/server/test/workspace.test.ts`、`peer-mail.test.ts`、`desktop.test.ts` | 双守护进程下旧承诺可交付，新自动委派拒绝。撤权后不可继续领取。检查接收方主聊、事件、任务和文件权限。交接后取消不唤醒父会话，恢复在原工作区继续 |
-| F-11 | `npm run test:desktop-ui:coverage`、Android 单元测试与 lint、`./scripts/flutter test` | 核对探测失败、取消、排队、追加和回执身份。待验收不能当作已交付 |
+| F-11 | `npm run test:desktop-ui:coverage`、Android 单元测试与 lint | 核对探测失败、取消、排队、追加和回执身份。待验收不能当作已交付 |
 
 保留真实双机、手机和原生运行器矩阵。记录每端版本、原请求、停止、恢复、权限、验收及取消结果。不得在记录中粘贴设备令牌、运行器凭据和原始私聊。#327 单独排期。
 
@@ -129,8 +129,6 @@ Antigravity 真机复验时启用权限确认，先在原会话调用 `send_to_u
 
 ```sh
 npm ci --ignore-scripts
-npm run gen:contracts
-git diff --exit-code -- apps/client/lib/contracts/entra_contracts.g.dart
 npm run typecheck
 npm test -- --maxWorkers=3
 ENTRA_TEST_CODEX="$(command -v codex)" node --import tsx --test apps/server/test/execution-codex.integration.mjs packages/providers/test/codex-checkpoint.integration.mjs
@@ -265,17 +263,6 @@ done
 
 69dcdeb 和 ee5fb33 分别重打守护进程并复用上述已验证的独立 Tauri 壳，过程展开、报告合批、主聊排队、工作区追加各 4/4 通过。ee5fb33 综合回归 65 个文件，558 通过、1 跳过。运行器为本机合成协议进程。真实身份的会话重连和外部副作用仍待核验。
 
-### Flutter 设备读写
+### 旧版移动设备验证记录
 
-3d837ab 在私聊提交前验证版本 2、Turn、完整结果和至少 8000 单元。旧端仅在能力接口返回 404 且本次连接未协商成功时兼容。候选写入验证 202、请求 ID 和 Turn ID。切换连接后清除取消目标。未确认的提交不自动重发，也不能用于取消旧请求。
-
-使用 Flutter 3.50.3、Dart 3.14.3、Node 24，设置独立 HOME 和 PUB_CACHE，确保 FLUTTER_ROOT 和 PATH 指向同一个 SDK。在仓库根目录执行以下命令。
-
-```sh
-./scripts/flutter pub get
-./scripts/flutter analyze --no-pub
-./scripts/flutter test --no-pub
-node --import tsx apps/server/test/flutter-device.ts
-```
-
-客户端单测和控件测试 119 项通过。默认分析报告 38 条旧 Material API 弃用提示，与 ee5fb33 相同，未调整检查级别。最后一条命令用本地临时 v40 库和合成配对启动应用，Flutter 客户端通过回环 HTTP 读取会话、发送、回读、取消、撤权并确认撤权后拒读。发送和恢复分别启动 Flutter 进程，每轮 6 项通过，包含相同的 5 项协议单测。服务端核对执行状态依次为 COMPLETED 和 CANCELLED。测试运行器只返回合成内容。已配置主聊还须指定有效设备 ENTRA_EXECUTION_DEVICE 并将 ENTRA_EXECUTION_DEVICE_MAIN 绑定到该主聊。历史仅向原设备返回其运行中请求的取消目标。未覆盖真实设备网络或真机 UI。
+Flutter 客户端已在 #371 退役。历史提交 `3d837ab` 的合成设备验证覆盖私聊协商、发送、回读、跨进程取消和撤权。现行客户端的恢复与回执检查见 [Android 原生测试](../apps/android/README.md#构建与安装)和 [服务端设备回归](../apps/server/test/execution-multi.test.ts)。

@@ -37,7 +37,9 @@ Mac 本地构建会复用同一个 `ENTRA.app` 输出路径。安装时使用一
 
 在 Linux 上打开已安装的 ENTRA 或运行 AppImage 即可进入工作台。首次启动默认将数据保存在应用的本地数据目录下的 `workspace`（通常是 `~/.local/share/dev.entra.desktop/workspace`）。应用已有的工作区配置会继续使用。
 
-macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` 会生成 `apps/desktop/dist`，守护进程启动时自动发现该构建。要和 App 对照界面，打开同一个守护进程地址，两个入口会读取同一组 Bot 和会话。`ENTRA_WEB_DIR` 可为独立调试指定其他构建，例如 Flutter 客户端预览。浏览器通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
+macOS App 与正式网页使用同一份 SolidJS 前端。`npm run build:web` 会生成 `apps/desktop/dist`，守护进程启动时自动发现该构建。要和 App 对照界面，打开同一个守护进程地址，两个入口会读取同一组 Bot 和会话。`ENTRA_WEB_DIR` 可为独立调试指定其他构建。浏览器通过同源 `/ws` 接收实时事件。认证模式下，浏览器使用 HttpOnly 会话 Cookie。
+
+运行 `npm run preview:web` 会构建网页并在随机回环端口启动示例工作区。打开终端显示的地址即可使用模拟助手。按 Ctrl+C 停止预览并清理临时数据。
 
 在桌面「设置 → A2UI 组件图鉴」可试用聊天里的交互组件。也可直接打开守护进程地址下的 `/a2ui.html`，示例表单和审批只在本页回显。
 

@@ -15,7 +15,7 @@
 ./gradlew :app:installDebug
 ```
 
-APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与 Flutter 版并存。Go Tailnet 库使用 arm64 构建，联调请选择 arm64 设备或模拟器。还需验证 16 KB 内存页设备。
+APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试版本使用 `dev.entra.entra_client.nativepreview`，可与正式版并存。Go Tailnet 库使用 arm64 构建，联调请选择 arm64 设备或模拟器。还需验证 16 KB 内存页设备。
 
 ## 图标
 
@@ -32,7 +32,7 @@ node apps/android/scripts/generate-icons.mjs --check
 
 正式版（`dev.entra.entra_client`）支持与桌面端共用 `v*.*.*` GitHub Release 自动检查并下载更新。发版流水线仅在检测到 Android 相关文件（`apps/android/`、`apps/server/native-tailnet/`、`packages/contracts/workbench.json`、共享头像/启动器/品牌资源等）相对上一正式版发生改动时重新构建并签名 APK；无改动时直接沿用上一版的 `android-latest.json`，避免手机收到无意义更新。需要在仓库 Secrets 配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 才会触发 CI 签名构建。
 
-注意：早期使用调试签名的 Flutter 版或 `nativepreview` 调试包与正式签名密钥不同，无法直接覆盖安装；首次切换到正式版需卸载旧包后重新安装并配对，之后的 GitHub Release 正式版可原地在线升级。
+从旧版切换到正式版时，先核对[配对与迁移](#配对与迁移)中的签名要求。
 
 调试预览版（`dev.entra.entra_client.nativepreview`）仍通过指定工作区的守护进程分发，只有连接该工作区的设备才能获取更新。正式版在有更高版本或同版本差分包时也会并行探测已连接的工作区。需要与桌面显示相同版本号时，发布命令可传入 `--version-name`，升级顺序仍由 Android 的 `versionCode` 决定。
 
@@ -54,6 +54,6 @@ Android 启动时先从本机加密缓存恢复会话列表，再连接各主机
 
 在「设置 → 设备与配对」撤销本机授权。守护进程确认撤销后，手机清除凭据，其他主机同步撤销记录。同一安装再次向同一台主机扫码时复用设备记录，并轮换访问令牌。设备标识保存在应用私有数据中。
 
-相同应用签名下，正式版本使用原 Android 应用标识，并沿用 Flutter 版的设备凭据文件和 Tailnet 状态目录。若手机当前安装的是旧调试签名 Flutter 版，因签名密钥不同无法覆盖安装，需卸载旧包后安装新正式版并重新配对；后续同签名正式版即可原地升级。调试版本通过单独配对连接隔离工作区。
+相同应用签名下，正式版本使用原 Android 应用标识，并沿用 Flutter 版的设备凭据文件和 Tailnet 状态目录。若手机当前安装的是旧调试签名 Flutter 版，因签名密钥不同无法覆盖安装，请先保存设备上的草稿，撤销旧设备授权，再卸载旧包、安装正式版并重新配对。后续同签名正式版即可原地升级。调试版本通过单独配对连接隔离工作区。
 
-`platform` 内的设备凭据和 Tailnet 封装也供 Flutter 基线使用。新的工作台接入现有设备权限、HTTP 接口、WebSocket 日志游标和 A2UI 动作路由。
+`platform` 管理设备凭据和 Tailnet 状态。Inter 字体及其许可证随 `app/src/main/assets/fonts/` 打包。

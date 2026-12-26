@@ -4,7 +4,6 @@ import {
   ApprovalSchema,
   ConversationSchema,
   DailyTokenUsageSchema,
-  DART_CONTRACT_MODELS,
   DreamRunSchema,
   MemoryItemSchema,
   OutcomeSchema,
@@ -262,10 +261,6 @@ describe("@entra/contracts", () => {
       agentId: "agent-3",
       conversationKind: "unknown",
     }).success).toBe(false);
-  });
-
-  it("exposes all Dart contract descriptors", () => {
-    expect(DART_CONTRACT_MODELS.length).toBeGreaterThanOrEqual(20);
   });
 
   it("resolves, groups, and capability-checks cloud Bot identities", () => {

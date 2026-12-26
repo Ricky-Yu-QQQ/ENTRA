@@ -13,9 +13,10 @@ const localCodex = join(root, "local-codex");
 const webDir = process.env.ENTRA_UI_TEST_WEB_DIR || fileURLToPath(new URL("../dist/", import.meta.url));
 const fixtureFile = new URL("../../server/test/fixtures/runner-device-login.cjs", import.meta.url);
 const runtimes = ["codex", "grok", "opencode", "agy"];
-const port = Number(process.env.ENTRA_UI_TEST_PORT || "33727");
+const demo = process.argv.includes("--demo");
+const port = demo ? 0 : Number(process.env.ENTRA_UI_TEST_PORT || "33727");
 const app = createEntraServer({
-  dataDir, webDir, port, workspaceName: "Desktop fixture", localDebug: true, simulatedProviders: process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],
+  dataDir, webDir, port, workspaceName: "Desktop fixture", localDebug: true, simulatedProviders: demo || process.env.ENTRA_UI_TEST_SIMULATED === "1", acpProviders: [],
   worktrees: false, dreamProvider: new RuleAssistedDreamProvider(), dreamOnRunFinished: false,
   dreamIntervalMs: 0, routinePollIntervalMs: 0,
   runnerFetch: async () => new Response(null, { status: 404 }),
@@ -65,6 +66,14 @@ try {
   process.env.GROK_HOME = localGrok;
   process.env.XDG_DATA_HOME = join(root, "xdg-data");
   const url = await app.listen({ host: "127.0.0.1", port });
+  if (demo) {
+    const response = await fetch(url + "/api/agents", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "示例助手", providerId: "simulated" }),
+    });
+    if (!response.ok) throw new Error(`Demo setup failed (${response.status})`);
+    console.log(`ENTRA Demo  ${url}`);
+  }
   await new Promise<void>((resolve) => {
     process.once("SIGTERM", resolve);
     process.once("SIGINT", resolve);

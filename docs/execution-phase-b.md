@@ -18,8 +18,6 @@
 ## 复核
 
 ```sh
-npm run gen:contracts
-git diff --exit-code -- apps/client/lib/contracts/entra_contracts.g.dart
 npx vitest run packages/core/test/task-engine.test.ts packages/core/test/turn.test.ts packages/core/test/turn-runtime.test.ts packages/core/test/review.test.ts packages/storage/test/execution-upgrade.test.ts apps/server/test/execution-runtime.test.ts
 npm run check:pr -- --base origin/integration/311-phase-a
 ```
