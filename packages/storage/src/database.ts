@@ -36,11 +36,12 @@ export type AssistantMessageRecord = typeof schema.assistantMessages.$inferSelec
 type AssistantChatScope = Pick<Conversation, "agentId" | "projectId" | "workspacePath">;
 export type ChannelDelivery = typeof schema.channelDeliveries.$inferSelect;
 
-function isBackgroundWaitTaskSql(runAlias: string, conversationExpr: string, unified: boolean): string {
+function isBackgroundWaitTaskSql(runAlias: string, conversationExpr: string | undefined, unified: boolean): string {
+  const scope = conversationExpr ? ` AND bg_w.conversation_id = ${conversationExpr}` : "";
   const unifiedMatch = unified
     ? ` OR EXISTS (SELECT 1 FROM turn_metadata bg_tm WHERE bg_tm.id = ${runAlias}.task_id AND bg_tm.origin_kind = 'resume' AND bg_tm.source = 'chat')`
     : "";
-  return `(EXISTS (SELECT 1 FROM background_waits bg_w WHERE bg_w.id = ${runAlias}.task_id AND bg_w.conversation_id = ${conversationExpr} AND coalesce(json_extract(bg_w.spec, '$.onComplete'), 'resume') = 'resume') OR EXISTS (SELECT 1 FROM assistant_messages bg_mail WHERE bg_mail.task_id = ${runAlias}.task_id AND bg_mail.dedupe_key = 'background:' || ${runAlias}.task_id)${unifiedMatch})`;
+  return `(EXISTS (SELECT 1 FROM background_waits bg_w WHERE bg_w.id = ${runAlias}.task_id${scope} AND coalesce(json_extract(bg_w.spec, '$.onComplete'), 'resume') = 'resume') OR EXISTS (SELECT 1 FROM assistant_messages bg_mail WHERE bg_mail.task_id = ${runAlias}.task_id AND bg_mail.dedupe_key = 'background:' || ${runAlias}.task_id)${unifiedMatch})`;
 }
 
 function directHiddenBackgroundWaitPromptSql(alias: string, unified: boolean): string {
@@ -470,12 +471,15 @@ export class EntraDatabase {
   );
   deleteConversation = (id: string): boolean => this.conversations.deleteById(id);
 
-  workspaceInputTaskIds(): string[] {
-    const rows = this.sqlite.prepare(`
-      SELECT DISTINCT json_extract(assistant_interaction, '$.taskId') AS taskId
-      FROM messages WHERE json_extract(assistant_interaction, '$.taskNeedsUserInput') = 1
-    `).all();
-    return rows.flatMap(({ taskId }) => typeof taskId === "string" ? [taskId] : []);
+  workspaceInputTasks(): Task[] {
+    return this.tasks.query(sql`
+      SELECT t.* FROM (
+        SELECT DISTINCT json_extract(assistant_interaction, '$.taskId') AS task_id
+        FROM messages WHERE json_extract(assistant_interaction, '$.taskNeedsUserInput') = 1
+      ) input JOIN tasks t ON t.id = input.task_id
+      LEFT JOIN conversation_threads thread ON thread.id = t.conversation_id
+      WHERE typeof(input.task_id) = 'text' AND t.conversation_id IS NOT NULL AND thread.archived_at IS NULL
+    `);
   }
 
   visibleMessagesFilter(alias = "messages"): string {
@@ -805,24 +809,28 @@ export class EntraDatabase {
     `);
   }
 
-  taskPreview(task: Task): string {
-    if (!task.conversationId) return task.description;
-    // Read just the latest text. Task lists should never load entire run traces.
-    const row = this.sqlite.prepare(`
-      SELECT preview FROM (
-        SELECT seq, substr(content, 1, 500) AS preview FROM messages
-        WHERE role = 'assistant' AND run_id = (
-          SELECT id FROM task_runs WHERE task_id = ? ORDER BY attempt DESC LIMIT 1
-        )
-        UNION ALL
-        SELECT seq, substr(content, instr(content, char(10)) + 1, 500) FROM messages
-        WHERE conversation_id = ? AND json_extract(assistant_interaction, '$.workspaceActivity') = 'progress'
-          AND json_extract(assistant_interaction, '$.requestId') IN (
-            SELECT id FROM assistant_messages WHERE task_id = ? AND route = 'task'
+  taskPreviews(tasks: readonly Task[]): Map<string, string> {
+    const ids = tasks.filter(task => task.conversationId).map(task => task.id);
+    if (!ids.length) return new Map();
+    // The newest nonempty reply or progress message wins. Unary + removes the column's
+    // TEXT affinity so SQLite can search the JSON expression index messages_progress_idx.
+    const rows = this.sqlite.prepare(`
+      SELECT t.id, (
+        SELECT preview FROM (
+          SELECT seq, substr(content, 1, 500) AS preview FROM messages
+          WHERE role = 'assistant' AND run_id = (
+            SELECT id FROM task_runs WHERE task_id = t.id ORDER BY attempt DESC LIMIT 1
           )
-      ) WHERE preview <> '' ORDER BY seq DESC LIMIT 1
-    `).get(task.id, task.conversationId, task.id);
-    return typeof row?.preview === "string" ? row.preview : task.description;
+          UNION ALL
+          SELECT seq, substr(content, instr(content, char(10)) + 1, 500) FROM messages
+          WHERE conversation_id = t.conversation_id AND json_extract(assistant_interaction, '$.workspaceActivity') = 'progress'
+            AND json_extract(assistant_interaction, '$.requestId') = +mail.id
+        ) WHERE preview <> '' ORDER BY seq DESC LIMIT 1
+      ) AS preview
+      FROM json_each(?) ids JOIN tasks t ON t.id = ids.value
+      LEFT JOIN assistant_messages mail ON mail.task_id = t.id AND mail.route = 'task'
+    `).all(JSON.stringify(ids));
+    return new Map(rows.flatMap(({ id, preview }) => typeof preview === "string" ? [[String(id), preview]] : []));
   }
 
   listWorkspaceTaskReports(task: Task): MessageRecord[] {
@@ -870,10 +878,23 @@ export class EntraDatabase {
     return message?.assistantInteraction?.kind === "reply" ? message : undefined;
   }
 
+  // An absent row is internal. A non-null target identifies a follow-up rather than a root.
+  taskOrigins(ids: readonly string[]): Map<string, string | null> {
+    if (!ids.length) return new Map();
+    const rows = this.sqlite.prepare(`
+      SELECT input.task_id AS id, mail.target_task_id AS parent
+      FROM (SELECT value AS task_id FROM json_each(?)) input
+      LEFT JOIN assistant_messages mail ON mail.task_id = input.task_id
+      WHERE coalesce(mail.route, '') NOT IN ('message', 'follow_up')
+        AND NOT EXISTS (SELECT 1 FROM channel_deliveries WHERE task_id = input.task_id)
+        AND NOT EXISTS (SELECT 1 FROM messages WHERE id = input.task_id AND json_extract(assistant_interaction, '$.kind') = 'reply')
+        AND NOT ${isBackgroundWaitTaskSql("input", undefined, this.unified)}
+    `).all(JSON.stringify(ids)) as { id: string; parent: string | null }[];
+    return new Map(rows.map(row => [row.id, row.parent]));
+  }
+
   isInternalTask(id: string): boolean {
-    const message = this.findAssistantMessage({ taskId: id });
-    return message?.route === "message" || message?.route === "follow_up" || !!this.channelDeliveries.get(id) ||
-      !!this.assistantReplyForTask(id) || this.isBackgroundWaitResumeTask(id);
+    return !this.taskOrigins([id]).has(id);
   }
 
   pendingAssistantMessages(conversation: Conversation, historyAfterSeq: number, limit: number, includeNotes: boolean, channelPrompt?: string) {
@@ -1137,15 +1158,56 @@ export class EntraDatabase {
   };
   getTask = (id: string): Task | undefined => this.tasks.get(id);
   listWorkspaceTaskFollowUps(task: Task): Task[] {
-    if (!task.conversationId) return [];
-    const { tasks, assistantMessages: mail } = schema;
-    return this.tasks.query(sql`
-      SELECT ${tasks}.* FROM ${mail} JOIN ${tasks} ON ${tasks.id} = ${mail.taskId}
-      WHERE ${mail.route} = 'task' AND ${mail.targetTaskId} = ${task.id}
-        AND ${tasks.agentId} = ${task.agentId} AND ${tasks.conversationId} = ${task.conversationId}
-      ORDER BY ${tasks.createdAt}, ${tasks.id}
-    `);
+    return this.workspaceTaskFollowUps([task]).get(task.id) ?? [];
   }
+
+  workspaceTaskFollowUps(roots: readonly Task[]): Map<string, Task[]> {
+    const groups = new Map<string, Task[]>();
+    const owners = new Map(roots.filter(task => task.conversationId).map(task => [task.id, task]));
+    if (!owners.size) return groups;
+    // A chat turn can supplement a task even though the main list only requests task turns.
+    const links = this.sqlite.prepare(`
+      SELECT mail.task_id AS id, mail.target_task_id AS parent FROM json_each(?) ids
+      CROSS JOIN assistant_messages mail INDEXED BY assistant_messages_target_task_idx
+        ON mail.target_task_id = ids.value AND mail.route = 'task' AND mail.task_id IS NOT NULL
+    `).all(JSON.stringify([...owners.keys()])) as { id: string; parent: string }[];
+    if (!links.length) return groups;
+    const parents = new Map(links.map(link => [link.id, link.parent]));
+    const { tasks } = schema;
+    const children = this.tasks.list(sql`${tasks.id} IN (SELECT value FROM json_each(${JSON.stringify([...parents.keys()])}))`,
+      [asc(tasks.createdAt), asc(tasks.id)]);
+    for (const child of children) {
+      const parent = owners.get(parents.get(child.id)!)!;
+      if (child.agentId !== parent.agentId || child.conversationId !== parent.conversationId) continue;
+      const group = groups.get(parent.id) ?? [];
+      group.push(child);
+      groups.set(parent.id, group);
+    }
+    return groups;
+  }
+
+  businessTaskStatuses(ids: readonly string[]): Map<string, string> {
+    if (!this.unified || !ids.length) return new Map();
+    const rows = this.sqlite.prepare("SELECT id, status FROM business_tasks WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(ids));
+    return new Map(rows.map(row => [String(row.id), String(row.status)]));
+  }
+
+  latestTaskRunIds(ids: readonly string[]): Map<string, string> {
+    if (!ids.length) return new Map();
+    const rows = this.sqlite.prepare(`
+      SELECT ids.value AS id, (SELECT id FROM task_runs WHERE task_id = ids.value ORDER BY attempt DESC LIMIT 1) AS run
+      FROM json_each(?) ids
+    `).all(JSON.stringify(ids));
+    return new Map(rows.flatMap(({ id, run }) => typeof run === "string" ? [[String(id), run]] : []));
+  }
+
+  existingMessageIds(ids: readonly string[]): Set<string> {
+    if (!ids.length) return new Set();
+    const rows = this.sqlite.prepare("SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids));
+    return new Set(rows.map(row => String(row.id)));
+  }
+
   queuedTurns({agentId, conversationId}: Pick<TaskFilter, "agentId" | "conversationId">, readyOnly = false): Task[] {
     if (!this.unified && !readyOnly) return this.listTasks({agentId,conversationId,status:"QUEUED"});
     // Unassigned work acquires a thread when claimed. Once bound only turns can admit it.

@@ -14,10 +14,16 @@ export function workspaceInputMessageId(runId: string): string {
   return createHash("sha256").update(JSON.stringify(["workspace-user-input", runId])).digest("hex");
 }
 
+export function tasksWaitingForWorkspaceInput(database: EntraDatabase, tasks: readonly Task[]): Set<string> {
+  const eligible = tasks.filter(task => task.status === "RUNNING" || task.status === "COMPLETED");
+  const runs = database.latestTaskRunIds(eligible.map(task => task.id));
+  const requests = [...runs].map(([id, run]) => [id, workspaceInputMessageId(run)] as const);
+  const messages = database.existingMessageIds(requests.map(([, message]) => message));
+  return new Set(requests.filter(([, message]) => messages.has(message)).map(([id]) => id));
+}
+
 export function taskWaitingForWorkspaceInput(database: EntraDatabase, task: Task): boolean {
-  if (task.status !== "RUNNING" && task.status !== "COMPLETED") return false;
-  const run = database.listTaskRuns(task.id).at(-1);
-  return !!run && !!database.getMessage(workspaceInputMessageId(run.id));
+  return tasksWaitingForWorkspaceInput(database, [task]).has(task.id);
 }
 
 export function archiveCompletedThread(database: EntraDatabase, task: Task, append: AppendEvent): void {

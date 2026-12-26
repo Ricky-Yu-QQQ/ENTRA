@@ -3,14 +3,14 @@ import { DispatchChain } from "./dispatch-chain.js";
 import { continuationGate } from "./continuation-gate.js";
 import { claimThread } from "./thread-claim.js";
 import { randomUUID } from "node:crypto";
-import { checkRoutineTaskRetry, OutcomeManager, routineIdForTask } from "@entra/cognition";
+import { checkRoutineTaskRetry, OutcomeManager, routineIdsForTasks } from "@entra/cognition";
 import { TaskSchema, type WakeSnapshot, type Turn, type Conversation, type ConversationThread, type Message, type Task, type TaskEvent, type TaskResult, type TaskRun } from "@entra/contracts";
 import type { EntraDatabase, TaskFilter } from "@entra/storage";
 import { dotProviderId } from "./agent-service.js";
 import type { AssistantMessaging } from "./assistant-messaging.js";
 import type { ChannelService } from "./channel-service.js";
 import { queuedPrompt, type ConversationService } from "./conversation-service.js";
-import { archiveCompletedThread, taskWaitingForWorkspaceInput, threadEvent } from "./conversation-threads.js";
+import { archiveCompletedThread, tasksWaitingForWorkspaceInput, taskWaitingForWorkspaceInput, threadEvent } from "./conversation-threads.js";
 import { EventJournal, taskUpdatedEvent, type AppendEvent } from "./event-journal.js";
 import { ServiceError } from "./service-error.js";
 
@@ -176,16 +176,26 @@ export class TaskEngine {
   }
 
   listTasks({ status, ...filter }: TaskFilter = {}, view: "tracked" | "executions" = "tracked"): Task[] {
-    if (view === "executions") return this.database.listTasks({ ...filter, status }).filter(({ id }) => !this.database.isInternalTask(id));
-    return this.database.listTasks({ ...filter, source: "task" }).filter((task) => this.isTrackedTask(task)).map((task) => this.trackedTask(task, true))
+    if (view === "executions") {
+      const tasks = this.database.listTasks({ ...filter, status });
+      const origins = this.database.taskOrigins(tasks.map(task => task.id));
+      return tasks.filter(task => origins.has(task.id));
+    }
+    const roots = this.trackedRoots(this.database.listTasks({ ...filter, source: "task" }));
+    return this.summarizeTasks(roots, true)
       .filter((task) => status === undefined || (!task.reviewPending && task.status === status))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
   }
 
-  isTrackedTask({ id, source }: Task): boolean {
-    if (source !== "task") return false;
-    const message = this.database.findAssistantMessage({ taskId: id });
-    return !message?.targetTaskId && !this.database.isInternalTask(id) && !routineIdForTask(this.database, id);
+  private trackedRoots(tasks: Task[]): Task[] {
+    const ids = tasks.map(task => task.id);
+    const origins = this.database.taskOrigins(ids);
+    const routines = routineIdsForTasks(this.database, ids);
+    return tasks.filter(task => task.source === "task" && origins.get(task.id) === null && !routines.has(task.id));
+  }
+
+  isTrackedTask(task: Task): boolean {
+    return this.trackedRoots([task]).length === 1;
   }
 
   taskExecutions(id: string): Task[] {
@@ -194,18 +204,14 @@ export class TaskEngine {
   }
 
   workspacesWaitingForInput(): string[] {
-    // A request can outlive its run. A later follow-up can also settle it without removing the notice.
-    const waiting = new Set<string>();
-    for (const id of this.database.workspaceInputTaskIds()) {
-      const task = this.database.getTask(id);
-      if (!task?.conversationId || waiting.has(task.conversationId) || this.database.getThread(task.conversationId)?.archivedAt) continue;
-      if (this.trackedTask(task).status === "WAITING_USER") waiting.add(task.conversationId);
-    }
-    return [...waiting];
+    // A later follow-up can settle a request without removing the original notice.
+    const tasks = this.database.workspaceInputTasks();
+    const waiting = this.summarizeTasks(tasks, false).filter(task => task.status === "WAITING_USER");
+    return [...new Set(waiting.map(task => task.conversationId!))];
   }
 
   taskSummary(id: string): Task {
-    return this.trackedTask(this.getTask(id));
+    return this.summarizeTasks([this.getTask(id)], false)[0];
   }
 
   taskActionTarget(id: string): Task {
@@ -231,21 +237,26 @@ export class TaskEngine {
       ?? work.at(-1)!;
   }
 
-  private trackedTask(task: Task, preview = false): Task & { preview?: string } {
-    const work = [task, ...this.database.listWorkspaceTaskFollowUps(task)];
-    const focus = this.taskFocus(work);
-    const business = this.database.unified ? this.database.sqlite.prepare(
-      "SELECT status FROM business_tasks WHERE id=?").get(task.id)?.status : undefined;
-    const external = business === "WAITING_EXTERNAL";
-    const reviewPending = business === "FOR_REVIEW" && focus.status === "COMPLETED";
-    const status = business === "CANCELLED" ? "CANCELLED" : taskWaitingForWorkspaceInput(this.database, focus)
-      ? external ? "WAITING_EXTERNAL" : "WAITING_USER" : focus.status;
-    if (!preview && !reviewPending && work.length === 1 && status === task.status) return task;
-    const { attemptCount, maxAttempts, errorMessage } = focus;
-    const updatedAt = work.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
-    const text = preview ? this.database.taskPreview(work.at(-1)!) : undefined;
-    return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt, ...(reviewPending && { reviewPending: true }),
-      ...(text && text !== task.description && { preview: text.slice(0, 500) }) };
+  private summarizeTasks(tasks: Task[], preview: boolean): Task[] {
+    const followUps = this.database.workspaceTaskFollowUps(tasks);
+    const work = tasks.map(task => [task, ...(followUps.get(task.id) ?? [])]);
+    const focus = work.map(group => this.taskFocus(group));
+    const pending = tasksWaitingForWorkspaceInput(this.database, focus);
+    const statuses = this.database.businessTaskStatuses(tasks.map(task => task.id));
+    const previews = preview ? this.database.taskPreviews(work.map(group => group.at(-1)!)) : undefined;
+    return work.map((group, i) => {
+      const task = group[0], active = focus[i], last = group.at(-1)!;
+      const business = statuses.get(task.id);
+      const reviewPending = business === "FOR_REVIEW" && active.status === "COMPLETED";
+      const status = business === "CANCELLED" ? "CANCELLED" : pending.has(active.id)
+        ? business === "WAITING_EXTERNAL" ? "WAITING_EXTERNAL" : "WAITING_USER" : active.status;
+      if (!preview && !reviewPending && group.length === 1 && status === task.status) return task;
+      const { attemptCount, maxAttempts, errorMessage } = active;
+      const updatedAt = group.reduce((latest, item) => latest > item.updatedAt ? latest : item.updatedAt, task.updatedAt);
+      const text = preview && (previews?.get(last.id) ?? last.description);
+      return { ...task, status, attemptCount, maxAttempts, errorMessage, updatedAt, ...(reviewPending && { reviewPending: true }),
+        ...(text && text !== task.description && { preview: text.slice(0, 500) }) };
+    });
   }
 
   async cancelTrackedTask(id: string): Promise<Task> {

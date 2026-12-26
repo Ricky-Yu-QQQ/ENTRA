@@ -562,7 +562,7 @@ describe("EntraDatabase", () => {
     });
     db.close();
     db = new EntraDatabase(filename);
-    expect(db.workspaceInputTaskIds()).toEqual([task.id]);
+    expect(db.workspaceInputTasks().map(item => item.id)).toEqual([task.id]);
     expect(db.getMessage("input")?.content).toBe("Which package?");
     expect(db.sqlite.prepare("SELECT name FROM sqlite_schema WHERE name = 'messages_workspace_input_idx'").get()).toBeDefined();
   });

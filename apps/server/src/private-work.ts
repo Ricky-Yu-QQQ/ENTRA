@@ -64,7 +64,13 @@ export function privateWork(database: () => EntraDatabase) {
     }
     changes = next;
   }
+  const hiddenId = (id: string) => tasks.has(id) || threads.has(id) || runs.has(id) || files.has(id);
   return {
+    visibleTasks<T extends { id: string }>(items: T[]): T[] {
+      if (!items.length) return [];
+      current();
+      return items.filter(item => !hiddenId(item.id));
+    },
     hiddenMessageSources() {
       current();
       return [...runs, ...threads];
@@ -72,7 +78,7 @@ export function privateWork(database: () => EntraDatabase) {
     hidden(id?: string | null) {
       if (!id) return false;
       current();
-      return tasks.has(id) || threads.has(id) || runs.has(id) || files.has(id);
+      return hiddenId(id);
     },
     visible(event: TaskEvent) {
       current();
