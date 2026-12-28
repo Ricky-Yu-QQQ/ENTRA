@@ -68,7 +68,7 @@ export function PageView(p: {
     <div class="page-content">
       <Switch>
         <Match when={p.page === "settings"}>
-          <Settings />
+          <Settings onWakesChanged={w.changed} />
         </Match>
         <Match when={native && p.page === "desktop-updates"}>
           <DesktopUpdateSettings updates={p.desktopUpdates} />
