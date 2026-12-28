@@ -1798,63 +1798,6 @@ table {
   color: var(--muted);
   font-size: 13px;
 }
-.artifact-dialog .modal-head h2 {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.artifact-dialog .modal-head .icon-button {
-  flex: none;
-}
-.image-viewer[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: min(960px, calc(100vw - 20px));
-  height: min(820px, calc(100dvh - 20px));
-  max-height: none;
-  padding: 12px;
-}
-.image-viewer .modal-head { margin-bottom: 8px; }
-.image-viewport {
-  display: flex;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border-radius: 8px;
-  background: var(--bg-sidebar);
-}
-.image-viewport > img { cursor: zoom-in; user-select: none; }
-.image-viewport.image-zoomed { cursor: grab; }
-.image-viewport.image-zoomed > img { cursor: inherit; }
-.image-viewport.image-zoomed:active { cursor: grabbing; }
-.image-zoom-controls { display: flex; align-items: center; border-radius: 8px; background: var(--control); }
-.image-zoom-controls button { min-width: 30px; }
-.image-zoom-controls .image-zoom-reset { min-width: 60px; font-variant-numeric: tabular-nums; }
-.image-viewport > img,
-.image-viewport > p {
-  flex: none;
-  margin: auto;
-}
-.image-viewport > p { max-width: 100%; overflow-wrap: anywhere; }
-.image-viewer-controls,
-.image-viewer-navigation,
-.image-viewer-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.image-viewer-controls { justify-content: space-between; padding-top: 8px; }
-.image-viewer-actions { margin-inline-start: auto; }
-.image-viewer-controls button,
-.image-viewer-controls .artifact-save {
-  margin: 0;
-  padding: 6px 9px;
-  border-radius: 7px;
-  background: var(--control);
-  font-size: 13px;
-}
-.image-viewer-controls button:not(:disabled):hover { background: var(--hover); }
-.image-viewer-controls button:disabled { opacity: 0.5; }
-.image-viewer-navigation span { color: var(--text-secondary); font-size: 12px; }
 .artifact-save {
   display: inline-flex;
   align-items: center;
@@ -2483,7 +2426,7 @@ dialog::backdrop {
   }
 }
 @media (max-width: 880px) {
-  .with-context .context {
+  .canvas > .context {
     position: absolute;
     inset: var(--chat-header-clearance) 0 0 auto;
     z-index: 21;
@@ -2510,7 +2453,7 @@ dialog::backdrop {
     max-width: 95px;
     font-size: 11px;
   }
-  .with-context .context {
+  .canvas > .context {
     max-width: min(100%, 86vw);
   }
   .page-content {

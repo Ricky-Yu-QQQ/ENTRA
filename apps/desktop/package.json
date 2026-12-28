@@ -20,6 +20,7 @@
     "jsqr": "^1.4.0",
     "kubai-icons-solid": "0.21.0",
     "markdown-it": "^14.3.3",
+    "mermaid": "^11.17.2",
     "qrcode": "^1.5.4",
     "solid-js": "^1.9.20",
     "three": "0.180.0"

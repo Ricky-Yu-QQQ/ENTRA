@@ -269,13 +269,12 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
 
   // Source preview highlighting, multi-line block comment splitting, line range & auto-scroll.
   await workerLink.click();
-  const dialog = page.locator(".artifact-dialog");
+  const dialog = page.locator(".right-pane-preview");
   await expect(dialog.locator(".preview-line-badge")).toHaveText("L10–L20");
   await expect(dialog.locator(".preview-code code.hljs")).toBeVisible();
   await expect(dialog.locator('.preview-line[data-line="2"] .hljs-comment')).toContainText("block comment");
-  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeVisible();
-  await expect(dialog.locator('.preview-line-highlighted[data-line="20"]')).toBeVisible();
-  await expect.poll(() => dialog.locator("pre.preview-code").evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeInViewport();
+  await expect(dialog.locator('.preview-line-highlighted[data-line="20"]')).toBeInViewport();
   await page.screenshot({ path: resolve(screenshotDir, "source-preview-lines.png") });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -284,8 +283,7 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
   await md.getByRole("button", { name: "Main.kt", exact: true }).click();
   await expect(dialog.locator(".preview-line-badge")).toHaveText("L10");
   await expect(dialog.locator(".preview-line-highlighted")).toHaveCount(1);
-  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeVisible();
-  await expect.poll(() => dialog.locator("pre.preview-code").evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeInViewport();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
@@ -293,9 +291,8 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
   await md.getByRole("button", { name: "lib.rs", exact: true }).click();
   await expect(dialog.locator(".preview-line-badge")).toHaveText("L10–L20");
   await expect(dialog.locator(".preview-line-highlighted")).toHaveCount(11);
-  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeVisible();
-  await expect(dialog.locator('.preview-line-highlighted[data-line="20"]')).toBeVisible();
-  await expect.poll(() => dialog.locator("pre.preview-code").evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(dialog.locator('.preview-line-highlighted[data-line="10"]')).toBeInViewport();
+  await expect(dialog.locator('.preview-line-highlighted[data-line="20"]')).toBeInViewport();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
@@ -309,8 +306,8 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
   await md.getByRole("button", { name: "index.ts", exact: true }).click();
   await expect(dialog.getByRole("alert")).toHaveText("File access denied");
   await expect(dialog.locator(".preview-error-reason")).toContainText("预览范围");
-  await dialog.getByRole("button", { name: "复制路径" }).click();
-  await expect(dialog.getByRole("button", { name: "已复制" })).toBeVisible();
+  await dialog.locator(".preview-copy-path").click();
+  await expect(dialog.locator(".preview-copy-path")).toHaveText("已复制");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("/workspace/src/index.ts");
   await page.screenshot({ path: resolve(screenshotDir, "preview-error-copy-path.png") });
   await page.keyboard.press("Escape");

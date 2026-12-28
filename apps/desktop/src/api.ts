@@ -1,3 +1,4 @@
+import { parseWorkspaceItemId } from "@entra/contracts";
 import { t } from "./preferences";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { acceptExecution, TaskEventSchema, type TaskEvent } from "@entra/contracts";
@@ -25,6 +26,78 @@ export const notificationDenied = () =>
 export const connectionInfo = () =>
   native ? invoke<[number, boolean]>("connection_info") : Promise.resolve([Number(location.port), true] as const);
 export const saveArtifact = (id: string, name: string) => invoke<boolean>("save_artifact", { id, name });
+export const canOpenLocalFiles = () => native;
+export async function openFileWithSystem(path: string): Promise<void> {
+  if (!native) throw new Error(t("当前浏览器环境不支持使用系统应用打开本地文件。", "Opening local files with system apps requires the desktop app."));
+  return invoke<void>("open_file_with_system", { path });
+}
+export async function revealFileInManager(path: string): Promise<void> {
+  if (!native) throw new Error(t("当前浏览器环境不支持在文件管理器中定位本地文件。", "Revealing files in the file manager requires the desktop app."));
+  return invoke<void>("reveal_file_in_manager", { path });
+}
+export type MessageFileStreamDescriptor = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  privatePreview: boolean;
+  streamPath: string;
+  expiresAt: string;
+};
+export function createMessageFileStream(messageId: string, url: string, signal?: AbortSignal) {
+  const resource = parseWorkspaceItemId(messageId) ? "message-files/streams" : "message-files/streams?open=local";
+  return api<MessageFileStreamDescriptor>(resource, "POST", { messageId, url }, false, signal);
+}
+export async function revokeMessageFileStream(id: string): Promise<void> {
+  if (!uuidPattern.test(id)) return;
+  try {
+    await api<void>(`message-files/streams/${encodeURIComponent(id)}`, "DELETE");
+  } catch {
+    /* Stream may already be expired, revoked, or disconnected during teardown. */
+  }
+}
+export type WebReaderErrorCode =
+  | "invalid_url"
+  | "blocked_address"
+  | "too_many_redirects"
+  | "login_required"
+  | "anti_bot_blocked"
+  | "unsupported_content_type"
+  | "response_too_large"
+  | "timeout"
+  | "fetch_failed"
+  | "unextractable_content"
+  | "too_many_requests";
+export type WebReaderArticle = {
+  url: string;
+  finalUrl: string;
+  title: string;
+  siteName: string | null;
+  byline: string | null;
+  markdown: string;
+  excerpt: string;
+  truncated: boolean;
+};
+export function readWebPage(url: string, signal?: AbortSignal) {
+  return api<WebReaderArticle>("web-reader", "POST", { url }, false, signal);
+}
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const allowedStreamPathPattern = /^\/api\/(?:artifacts|message-files\/streams)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+export function artifactStreamPath(id: string): string | null {
+  if (!uuidPattern.test(id)) return null;
+  return `/api/artifacts/${id.toLowerCase()}`;
+}
+export function resolveMediaStreamUrl(
+  streamPath: string,
+  options?: { native?: boolean; platform?: string },
+): string | null {
+  if (!allowedStreamPathPattern.test(streamPath)) return null;
+  const isNative = options?.native ?? native;
+  if (!isNative) return streamPath;
+  const platform = options?.platform ?? (typeof navigator === "undefined" ? "" : navigator.platform);
+  const origin = /^Win/iu.test(platform) ? "http://entra-media.localhost" : "entra-media://localhost";
+  return `${origin}${streamPath}`;
+}
 export const pickRunnerExecutable = (title: string) => invoke<string | null>("pick_runner_executable", { title });
 export type DesktopUpdateCheck =
   | { status: "current" | "releaseUnavailable" }
@@ -47,6 +120,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly code?: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -104,8 +178,12 @@ async function localApi<T>(resource: string, method = "GET", body?: unknown, raw
   if (response.status < 200 || response.status >= 300) {
     let message = `HTTP ${response.status}`;
     let code: string | undefined;
+    let details: Record<string, unknown> | undefined;
     try {
       const error = JSON.parse(response.body);
+      if (error && typeof error === "object" && !Array.isArray(error)) {
+        details = error as Record<string, unknown>;
+      }
       if (typeof error?.message === "string") message = error.message;
       if (typeof error?.code === "string") code = error.code;
     } catch {
@@ -113,7 +191,7 @@ async function localApi<T>(resource: string, method = "GET", body?: unknown, raw
     }
     if (response.status === 401 && resource !== "auth/session")
       window.dispatchEvent(new Event("entra-unauthorized"));
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message, code, details);
   }
   return (raw ? response.body : response.body ? JSON.parse(response.body) : undefined) as T;
 }

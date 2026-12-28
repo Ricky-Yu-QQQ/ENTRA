@@ -1,12 +1,12 @@
-import { createEffect, createSignal, Show, onCleanup } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import { parseWorkspaceItemId } from "@entra/contracts";
 import { copyText } from "./ui";
 import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { ApiError, api, native } from "./api";
-import { displayPathFromUrl, escapeHtml, fileChipMeta, fileNameFromPath, highlightCode, parseLineAnchor, stripLineAnchor } from "./code-highlight";
+import { api, native } from "./api";
+import { escapeHtml, fileChipMeta, highlightCode, stripLineAnchor } from "./code-highlight";
+import { usePreview } from "./preview";
 
 const md = new MarkdownIt({ html: false, breaks: true });
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
@@ -120,7 +120,7 @@ function reconcileStream(parent: Element, rendered: DocumentFragment | Element) 
 
 export function Markdown(p: { streaming?: boolean; messageId?: string; text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
   let root!: HTMLDivElement;
-  const [preview,setPreview]=createSignal<PreviewArtifact>();
+  const preview = usePreview();
   const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
   createEffect(() => {
     const env = { messageId: p.messageId, copyLabel: t("复制", "Copy") };
@@ -141,31 +141,18 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
         !inline && !parseWorkspaceItemId(messageId) ? "message-files?open=local" : "message-files","POST",{messageId,url,inline},false,controller.signal);
       button.title=url ?? "";
       button.onclick=async event=>{
-        if (!event.isTrusted) return;
+        if (!event.isTrusted || !url) return;
         button.disabled=true;
         try {
-          const item=await load<PreviewArtifact>(false);
-          if (!controller.signal.aborted) {
-            setPreview({ ...item, sourceUrl: url, lineRange: url ? parseLineAnchor(url) : undefined });
-          }
-        } catch(error) {
-          if (controller.signal.aborted) return;
-          if (url && error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-            const cleanPath = displayPathFromUrl(url);
-            setPreview({
-              name: fileNameFromPath(cleanPath) || button.textContent || cleanPath,
-              mimeType: "text/plain",
-              sourceUrl: url,
-              sourcePath: cleanPath,
-              lineRange: parseLineAnchor(url),
-              error: error.message,
-              errorStatus: error.status,
-            });
-          } else {
-            p.report(error);
-          }
+          await preview.openMessageFile({
+            messageId,
+            url,
+            label: button.textContent || undefined,
+            report: p.report,
+          });
+        } finally {
+          button.disabled=false;
         }
-        finally { button.disabled=false; }
       };
       if (button.dataset.inline==="1") void load<{src:string}>(true).then(({src})=>{
         if (controller.signal.aborted || !/^data:image\/(png|jpeg|gif|webp|avif);base64,/u.test(src)) return;
@@ -177,7 +164,6 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
     }
   });
   return (
-    <><Show when={preview()}>{item=><ArtifactPreview item={item()} close={()=>setPreview(undefined)} />}</Show>
     <div
       class="markdown"
       classList={{ "markdown-literal": !!p.literal }}
@@ -222,6 +208,6 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
           void openUrl(link.href).catch(p.report);
         }
       }}
-    /></>
+    />
   );
 }

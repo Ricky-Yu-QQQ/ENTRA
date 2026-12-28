@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
-import { AssistantChatSchema, type Agent, type ArtifactRef } from "@entra/contracts";
+import { AssistantChatSchema, type Agent } from "@entra/contracts";
 import { api } from "./api";
-import { ArtifactPreview, ArtifactTile } from "./artifact-preview";
+import { ArtifactTile } from "./artifact-preview";
+import { usePreview } from "./preview";
 import { Repeat2 } from "./icons";
 import { Markdown } from "./markdown";
 import { language, stamp, t } from "./preferences";
@@ -43,7 +44,7 @@ export function AssistantChatPane(p: {
       setRetrying(false);
     }
   }
-  const [attachment, setAttachment] = createSignal<{ item: ArtifactRef; items: ArtifactRef[] }>();
+  const preview = usePreview();
   let closeButton!: HTMLButtonElement, feed: HTMLDivElement | undefined;
   onMount(() => closeButton.focus({ preventScroll: true }));
   createEffect(on(() => history.latest?.data?.focusMessageId, (focusId) => {
@@ -57,7 +58,7 @@ export function AssistantChatPane(p: {
   const avatar = (id: string) => <Avatar agent={speaker(id)} size="tiny" />;
   return (
     <section class="assistant-chat-pane" aria-label={t("Bot 私聊记录", "Bot chat history")} onKeyDown={(event) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
+      if (event.key === "Escape" && !event.defaultPrevented && !preview.isOpen()) {
         event.preventDefault();
         p.close();
       }
@@ -111,7 +112,7 @@ export function AssistantChatPane(p: {
                   }</Show>
                   <Show when={message.artifacts.length}>
                     <div class="message-artifacts"><For each={message.artifacts}>{(file) =>
-                      <ArtifactTile item={file} open={() => setAttachment({ item: file, items: message.artifacts })} />
+                      <ArtifactTile item={file} open={() => preview.openArtifact(file, message.artifacts)} />
                     }</For></div>
                   </Show>
                 </div>
@@ -123,7 +124,6 @@ export function AssistantChatPane(p: {
       <footer class="assistant-chat-footer">
         <button ref={closeButton} type="button" onClick={p.close}>{t("关闭聊天", "Close chat")}</button>
       </footer>
-      <Show when={attachment()} keyed>{({ item, items }) => <ArtifactPreview item={item} items={items} close={() => setAttachment(undefined)} />}</Show>
     </section>
   );
 }

@@ -1053,7 +1053,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(viewer.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
       await viewer.getByRole("button", { name: "上一张", exact: true }).click();
       await expect(viewer.getByRole("img")).toHaveAccessibleName("remote-4.png");
-      await viewer.getByRole("button", { name: "关闭图片", exact: true }).click();
+      await viewer.getByRole("button", { name: "关闭预览", exact: true }).click();
 
       async function signalWorkspaceChange(name: string) {
         await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();

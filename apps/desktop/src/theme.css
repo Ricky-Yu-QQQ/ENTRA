@@ -120,6 +120,8 @@
   --hl-deletion-bg: rgb(244 135 113 / 10%);
   --md-line-highlight-bg: rgb(138 180 248 / 14%);
   --md-line-highlight-bar: #8ab4f8;
+  --preview-checker-a: #161619;
+  --preview-checker-b: #1e1e22;
 
   font: 14px/23px var(--font-ui);
   background: var(--frame);
@@ -204,4 +206,6 @@
   --hl-deletion-bg: rgb(185 28 28 / 8%);
   --md-line-highlight-bg: rgb(26 100 184 / 10%);
   --md-line-highlight-bar: #1a64b8;
+  --preview-checker-a: #f3f3f6;
+  --preview-checker-b: #e9e9ee;
 }
