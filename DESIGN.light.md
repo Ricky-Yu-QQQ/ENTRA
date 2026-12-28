@@ -235,7 +235,7 @@ syntax-light:
 
 - Render `.message-file-link` (`#1A64B8`, no default underline, subtle hover tint) and `.markdown-file-reference` (`#525C6C`, click copies path) inline with a leading `14px` category-colored icon (`aria-hidden="true"` on web) so chips wrap naturally on narrow viewports.
 - Support RFC 8089 `file:///` links with GitHub-style line anchors `#L10`, `#L10-L20`, and `#L10-20`. Validate and strip only the trailing `#L\d+(?:-L?\d+)?` anchor before resolving the file; reject `?` queries, other `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters, keeping hidden-directory and workspace-boundary `403` guards intact.
-- Preview dialogs highlight the targeted line range and scroll it into view. On `403` / `404` responses, display the specific denial/missing reason alongside a one-click `复制路径` action.
+- Clicking a file chip opens the unified RightPane preview workspace, highlighting the targeted line range and scrolling it into view. On `403` / `404` responses, display the specific denial/missing reason alongside a one-click `复制路径` action.
 
 ```yaml
 file-chips-light:
@@ -249,4 +249,21 @@ file-chips-light:
   pdf: "#DC2626"
   source-fallback: "#4338CA" # per-language tint for ts/js/py/kt/rs/go/java/swift/c/sh/css/sql
   document-fallback: "#6B7280"
+```
+
+## Unified RightPane Preview Workspace (Light)
+
+Light Mode mirrors the single-slot RightPane preview workspace, responsive geometry, keyboard isolation, and viewer security invariants using daylight surface and contrast tokens.
+
+- **Surfaces & Chrome:** Preview pane uses `#FFFFFF` (`--bg-canvas`) with `#F7F7F8` (`--bg-sidebar`) header/toolbars and `#E5E5EA` hairline dividers (`--border-subtle`). Image and SVG checkerboard stages use `--preview-checker-a: #F3F3F6` and `--preview-checker-b: #E9E9EE`; PDF canvases and sandboxed HTML frames stay on crisp `#FFFFFF` sheets with soft diffused shadow (`--popup-shadow`).
+- **Viewers & Contrast:** Code, Diff, JSON, CSV/TSV, Markdown, Mermaid, and Web Reader articles reuse the daylight 4-level hierarchy and syntax/diff palette (`--hl-addition: #166534`, `--hl-deletion: #B91C1C`, `--md-line-highlight-bar: #1A64B8`). Sticky CSV/TSV headers sit on solid `#F7F7F8` to avoid bleed-through while scrolling. In-pane search active highlights keep dark `#111112` ink on `--warning` fill for legibility.
+- **Security Parity:** SVG graphics render exclusively via sanitized `blob:` URLs inside `<img>`; local PDFs use the bundled `pdfjs-dist` `.mjs` worker (`isEvalSupported: false`, zero CDN); video/audio stream via HTTP Range (`entra-media://` in Tauri, same-origin in browser) without base64 `data:` URLs; HTML and `localhost` previews stay locked inside `<iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer">`; Web Reader keeps `html: false` and surfaces clear external-browser recovery states.
+
+```yaml
+preview-light:
+  checker-a: "#F3F3F6"
+  checker-b: "#E9E9EE"
+  surface-stage: "#F5F6F8"
+  line-highlight-bg: "rgba(26, 100, 184, 0.10)"
+  line-highlight-bar: "#1A64B8"
 ```

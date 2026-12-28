@@ -1,15 +1,14 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import MarkdownIt from "markdown-it";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { native } from "../api";
 import { escapeHtml, fileChipMeta, highlightCode, stripLineAnchor } from "../code-highlight";
 import { Code, Eye, List } from "../icons";
 import { t } from "../preferences";
 import { copyText } from "../ui";
-import { CodePreviewView } from "./fallback-viewer";
+import { CodeViewerView } from "./code-viewer";
 import { MermaidBlock } from "./mermaid-block";
 import { isMarkdownFile, type PreviewViewerContext, type PreviewViewerPlugin } from "./types";
+import { isSafeHttpUrl, openExternalUrl, webPreviewTriggerHtml } from "./web-utils";
 
 export interface MarkdownHeading {
   id: string;
@@ -85,7 +84,25 @@ function createPreviewMarkdownIt() {
     token.attrs = token.attrs?.filter(([key]) => key !== "title") ?? [];
     tokens[i].attrSet("target", "_blank");
     tokens[i].attrSet("rel", "noopener noreferrer");
+    if (webLink(href)) {
+      const closeIndex = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
+      const label = tokens
+        .slice(i + 1, closeIndex >= 0 ? closeIndex : i + 1)
+        .filter((child) => child.type === "text" || child.type === "code_inline")
+        .map((child) => child.content)
+        .join("")
+        .trim();
+      if (closeIndex >= 0) {
+        tokens[closeIndex].meta = { webTrigger: { href, label: label || href } };
+      }
+    }
     return renderer.renderToken(tokens, i, opts);
+  };
+  md.renderer.rules.link_close = (tokens, i, opts, _env, renderer) => {
+    const meta = tokens[i].meta as { webTrigger?: { href: string; label: string } } | undefined;
+    const rendered = renderer.renderToken(tokens, i, opts);
+    if (!meta?.webTrigger) return rendered;
+    return rendered + webPreviewTriggerHtml(meta.webTrigger.href, meta.webTrigger.label, t);
   };
 
   md.inline.ruler.before("link", "preview_message_file", (state, silent) => {
@@ -148,12 +165,22 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
   return headings;
 }
 
-function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
-  const text = () => p.ctx.loaded.text ?? "";
-  const [viewMode, setViewMode] = createSignal<"rendered" | "source">(p.ctx.entry.lineRange ? "source" : "rendered");
+export function ArticleMarkdownView(p: {
+  ctx: PreviewViewerContext;
+  text: string;
+  sourceName: string;
+  renderedLabel: string;
+  copyLabel: string;
+  extraMeta?: string;
+  tocAriaLabel: string;
+  enableMermaid?: boolean;
+  defaultSource?: boolean;
+  header?: JSX.Element;
+}) {
+  const [viewMode, setViewMode] = createSignal<"rendered" | "source">(p.defaultSource ? "source" : "rendered");
   const [tocOpen, setTocOpen] = createSignal(false);
   const [activeHeadingId, setActiveHeadingId] = createSignal<string>();
-  const headings = createMemo(() => extractMarkdownHeadings(text()));
+  const headings = createMemo(() => extractMarkdownHeadings(p.text));
 
   let scroller: HTMLDivElement | undefined;
   let articleEl: HTMLDivElement | undefined;
@@ -164,13 +191,14 @@ function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
     const hasToc = headings().length > 0;
     const mode = viewMode();
     p.ctx.setHeaderControls({
-      copyText: () => text(),
-      copyLabel: t("复制内容", "Copy content"),
+      extraMeta: p.extraMeta,
+      copyText: () => p.text,
+      copyLabel: p.copyLabel,
       modeSwitch: (
         <div class="right-pane-segmented" role="group" aria-label={t("文档视图", "Document view")}>
           <button type="button" aria-pressed={mode === "rendered"} onClick={() => setViewMode("rendered")}>
             <Eye size={13} aria-hidden="true" />
-            <span>{t("渲染", "Preview")}</span>
+            <span>{p.renderedLabel}</span>
           </button>
           <button type="button" aria-pressed={mode === "source"} onClick={() => setViewMode("source")}>
             <Code size={13} aria-hidden="true" />
@@ -207,14 +235,6 @@ function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
     setActiveHeadingId(current);
   }
 
-  function onScroll() {
-    if (scrollRaf) return;
-    scrollRaf = requestAnimationFrame(() => {
-      scrollRaf = 0;
-      updateActiveHeading();
-    });
-  }
-
   function jumpToHeading(id: string) {
     if (!scroller || !articleEl) return;
     const el = articleEl.querySelector<HTMLElement>(`#${id}`);
@@ -226,18 +246,20 @@ function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
 
   createEffect(() => {
     if (viewMode() !== "rendered" || !articleEl) return;
-    const env: { headingIndex: number; mermaidSources: string[]; copyLabel: string } = {
+    const env: { headingIndex: number; mermaidSources?: string[]; copyLabel: string } = {
       headingIndex: 0,
-      mermaidSources: [],
+      mermaidSources: p.enableMermaid ? [] : undefined,
       copyLabel: t("复制", "Copy"),
     };
-    articleEl.innerHTML = previewMd.render(text(), env);
+    articleEl.innerHTML = previewMd.render(p.text, env);
     const disposers: (() => void)[] = [];
-    for (const mount of articleEl.querySelectorAll<HTMLElement>(".mermaid-mount")) {
-      const idx = Number(mount.dataset.mermaidIndex);
-      const src = env.mermaidSources[idx];
-      if (src === undefined) continue;
-      disposers.push(render(() => <MermaidBlock source={src} index={idx} report={p.ctx.report} />, mount));
+    if (env.mermaidSources) {
+      for (const mount of articleEl.querySelectorAll<HTMLElement>(".mermaid-mount")) {
+        const idx = Number(mount.dataset.mermaidIndex);
+        const src = env.mermaidSources[idx];
+        if (src === undefined) continue;
+        disposers.push(render(() => <MermaidBlock source={src} index={idx} report={p.ctx.report} />, mount));
+      }
     }
     for (const button of articleEl.querySelectorAll<HTMLButtonElement>(".message-file-link")) {
       const url = button.dataset.url;
@@ -261,10 +283,30 @@ function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
   return (
     <Show
       when={viewMode() === "rendered"}
-      fallback={<CodePreviewView text={text()} name={p.ctx.entry.name} language="markdown" lineRange={p.ctx.entry.lineRange} />}
+      fallback={
+        <CodeViewerView
+          text={p.text}
+          name={p.sourceName}
+          language="markdown"
+          lineRange={p.ctx.entry.lineRange}
+          insertToDraft={p.ctx.insertToDraft}
+          report={p.ctx.report}
+        />
+      }
     >
       <div class="preview-markdown-layout">
-        <div class="preview-markdown-scroller" ref={scroller} onScroll={onScroll}>
+        <div
+          class="preview-markdown-scroller"
+          ref={scroller}
+          onScroll={() => {
+            if (scrollRaf) return;
+            scrollRaf = requestAnimationFrame(() => {
+              scrollRaf = 0;
+              updateActiveHeading();
+            });
+          }}
+        >
+          {p.header}
           <div
             ref={articleEl}
             class="markdown preview-markdown-article"
@@ -300,16 +342,27 @@ function MarkdownViewerContent(p: { ctx: PreviewViewerContext }) {
                 }, p.ctx.report);
                 return;
               }
-              const link = e.target instanceof Element && e.target.closest("a");
-              if (native && link) {
+              const webTrigger = e.target instanceof Element && e.target.closest<HTMLButtonElement>(".markdown-web-trigger");
+              if (webTrigger) {
                 e.preventDefault();
-                void openUrl(link.href).catch(p.ctx.report);
+                e.stopPropagation();
+                const url = webTrigger.dataset.webUrl;
+                const label = webTrigger.dataset.webLabel;
+                if (!url) return;
+                if (webTrigger.dataset.webKind === "sandbox") p.ctx.openLocalWeb(url, label, true);
+                else p.ctx.openWebReader(url, label, true);
+                return;
+              }
+              const link = e.target instanceof Element && e.target.closest("a");
+              if (link && isSafeHttpUrl(link.href)) {
+                e.preventDefault();
+                openExternalUrl(link.href, p.ctx.report);
               }
             }}
           />
         </div>
         <Show when={tocOpen() && headings().length > 0}>
-          <nav class="preview-toc" aria-label={t("文档目录", "Table of contents")}>
+          <nav class="preview-toc" aria-label={p.tocAriaLabel}>
             <div class="preview-toc-title">{t("目录", "Contents")}</div>
             <ul>
               <For each={headings()}>
@@ -340,5 +393,16 @@ export const markdownViewerPlugin: PreviewViewerPlugin = {
   widthGroup: "document",
   priority: 100,
   matches: (entry, loaded) => isMarkdownFile(entry.name, entry.mimeType) && loaded?.text !== undefined,
-  render: (ctx) => <MarkdownViewerContent ctx={ctx} />,
+  render: (ctx) => (
+    <ArticleMarkdownView
+      ctx={ctx}
+      text={ctx.loaded.text ?? ""}
+      sourceName={ctx.entry.name}
+      renderedLabel={t("渲染", "Preview")}
+      copyLabel={t("复制内容", "Copy content")}
+      tocAriaLabel={t("文档目录", "Table of contents")}
+      enableMermaid
+      defaultSource={Boolean(ctx.entry.lineRange)}
+    />
+  ),
 };

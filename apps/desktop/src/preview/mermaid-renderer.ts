@@ -71,21 +71,17 @@ export async function renderMermaidSvg(source: string, theme: "dark" | "light"):
   }
 }
 
+function parsePositive(raw: string | undefined, fallback: number): number {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export function svgDimensions(svgMarkup: string): { width: number; height: number } {
   const viewBox = /viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/iu.exec(svgMarkup);
-  if (viewBox) {
-    const w = Number(viewBox[1]);
-    const h = Number(viewBox[2]);
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { width: w, height: h };
-  }
+  if (viewBox) return { width: parsePositive(viewBox[1], 800), height: parsePositive(viewBox[2], 600) };
   const widthMatch = /\bwidth\s*=\s*["']([\d.]+)/iu.exec(svgMarkup);
   const heightMatch = /\bheight\s*=\s*["']([\d.]+)/iu.exec(svgMarkup);
-  const w = widthMatch ? Number(widthMatch[1]) : 800;
-  const h = heightMatch ? Number(heightMatch[1]) : 600;
-  return {
-    width: Number.isFinite(w) && w > 0 ? w : 800,
-    height: Number.isFinite(h) && h > 0 ? h : 600,
-  };
+  return { width: parsePositive(widthMatch?.[1], 800), height: parsePositive(heightMatch?.[1], 600) };
 }
 
 export async function svgToPngBlob(svgMarkup: string, backgroundColor: string): Promise<Blob> {

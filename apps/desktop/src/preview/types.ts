@@ -1,6 +1,7 @@
 import type { JSX } from "solid-js";
 import type { ArtifactRef } from "@entra/contracts";
-import { languageForFileName, type LineRange } from "../code-highlight";
+import type { MessageFileStreamDescriptor, WebReaderArticle } from "../api";
+import { languageForFileName, stripLineAnchor, type LineRange } from "../code-highlight";
 
 export type PreviewMode =
   | "image"
@@ -53,6 +54,8 @@ export interface PreviewEntry {
   sourcePath?: string;
   lineRange?: LineRange;
   messageId?: string;
+  webKind?: "reader" | "sandbox";
+  initialStream?: MessageFileStreamDescriptor;
   siblings?: PreviewSibling[];
   siblingIndex?: number;
 }
@@ -64,6 +67,7 @@ export interface LoadedPreviewData {
   objectUrl?: string;
   mediaUrl?: string;
   streamId?: string;
+  article?: WebReaderArticle;
   filename: string;
   mimeType: string;
   sizeBytes?: number;
@@ -82,6 +86,10 @@ export interface PreviewViewerContext {
   setHeaderControls(controls: PreviewHeaderControls): void;
   navigateFile(url: string): void;
   stepSibling(delta: -1 | 1): void;
+  insertToDraft?: (snippet: string) => boolean;
+  reload(): void;
+  openWebReader(url: string, label?: string, pushHistory?: boolean): void;
+  openLocalWeb(url: string, label?: string, pushHistory?: boolean): void;
   siblingsCount: number;
   siblingIndex: number;
   report(error: unknown): void;
@@ -96,12 +104,33 @@ export interface PreviewViewerPlugin {
   render(ctx: PreviewViewerContext): JSX.Element;
 }
 
+const videoExtPattern = /\.(?:mp4|m4v|webm|mov|ogv|mkv|avi)$/iu;
+const audioExtPattern = /\.(?:mp3|wav|m4a|aac|ogg|oga|opus|flac|weba)$/iu;
+
 export const mimeBase = (type: string) => type.split(";", 1)[0].trim().toLowerCase();
 export const isPreviewImageMime = (type: string) => /^image\/(?:png|jpeg|gif|webp|avif)$/u.test(mimeBase(type));
-export const isVideoMime = (type: string) => /^video\/(?:mp4|webm|ogg|quicktime)$/u.test(mimeBase(type));
-export const isAudioMime = (type: string) => /^audio\/(?:mpeg|mp4|ogg|wav|x-wav|webm|aac|flac|opus)$/u.test(mimeBase(type));
+export const isVideoMime = (type: string) => /^video\//u.test(mimeBase(type));
+export const isAudioMime = (type: string) => /^audio\//u.test(mimeBase(type));
+export const isVideoFile = (name: string, mimeType = "") => isVideoMime(mimeType) || videoExtPattern.test(stripLineAnchor(name));
+export const isAudioFile = (name: string, mimeType = "") => isAudioMime(mimeType) || audioExtPattern.test(stripLineAnchor(name));
+export const isMediaFileUrl = (url: string) => {
+  const clean = stripLineAnchor(url);
+  return videoExtPattern.test(clean) || audioExtPattern.test(clean);
+};
+export const isSvgFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "image/svg+xml" || /\.svg$/iu.test(name);
+export const isPdfFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "application/pdf" || /\.pdf$/iu.test(name);
+export const isDiffFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "text/x-diff" || /\.(?:diff|patch)$/iu.test(name);
+export const isJsonFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "application/json" || /\.(?:json|jsonc|jsonl|ndjson)$/iu.test(name);
+export const isCsvFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "text/csv" || mimeBase(mimeType) === "text/tab-separated-values" || /\.(?:csv|tsv)$/iu.test(name);
+export const isHtmlFile = (name: string, mimeType: string) =>
+  mimeBase(mimeType) === "text/html" || /\.html?$/iu.test(name);
 export const isTextLikeMime = (type: string) =>
-  /^(?:text\/|application\/(?:json|xml|javascript|typescript|toml|yaml|x-ndjson|[\w.+-]+\+(?:json|xml))$)/u.test(mimeBase(type));
+  /^(?:text\/|image\/svg\+xml$|application\/(?:json|xml|javascript|typescript|toml|yaml|x-ndjson|[\w.+-]+\+(?:json|xml))$)/u.test(mimeBase(type));
 export const isMarkdownFile = (name: string, mimeType: string) =>
   mimeBase(mimeType) === "text/markdown" || /\.(?:md|markdown|mdx)$/iu.test(name);
 
@@ -114,14 +143,14 @@ export function formatBytes(bytes: number): string {
 export function detectPreviewMode(name: string, mimeType: string, _lineRange?: LineRange): PreviewMode {
   const mime = mimeBase(mimeType);
   if (isPreviewImageMime(mime)) return "image";
-  if (isVideoMime(mime)) return "video";
-  if (isAudioMime(mime)) return "audio";
-  if (mime === "image/svg+xml" || /\.svg$/iu.test(name)) return "svg";
-  if (mime === "application/pdf" || /\.pdf$/iu.test(name)) return "pdf";
-  if (mime === "text/x-diff" || /\.(?:diff|patch)$/iu.test(name)) return "diff";
-  if (mime === "application/json" || /\.(?:json|jsonc|jsonl|ndjson)$/iu.test(name)) return "json";
-  if (mime === "text/csv" || mime === "text/tab-separated-values" || /\.(?:csv|tsv)$/iu.test(name)) return "csv";
-  if (mime === "text/html" || /\.html?$/iu.test(name)) return "html";
+  if (isVideoFile(name, mime)) return "video";
+  if (isAudioFile(name, mime)) return "audio";
+  if (isSvgFile(name, mime)) return "svg";
+  if (isPdfFile(name, mime)) return "pdf";
+  if (isDiffFile(name, mime)) return "diff";
+  if (isJsonFile(name, mime)) return "json";
+  if (isCsvFile(name, mime)) return "csv";
+  if (isHtmlFile(name, mime)) return "html";
   if (isMarkdownFile(name, mime)) return "markdown";
   if (languageForFileName(name) || isTextLikeMime(mime)) return "code";
   return "binary";

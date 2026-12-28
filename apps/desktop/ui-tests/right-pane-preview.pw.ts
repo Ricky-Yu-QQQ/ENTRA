@@ -47,6 +47,7 @@ const appendixDoc = [
 test("preserves inspector drafts and scroll across stacked previews, resizes with chat floor, switches to drawer and handles Esc levels", async ({ page, request }) => {
   await mkdir(screenshotDir, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 860 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 
   const { agent } = await (await request.post("/api/agents", {
     data: { name: "预览验收助手", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN" },
@@ -78,6 +79,7 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
   await inspector.getByLabel("群聊说明").fill("未保存的说明草稿");
   await inspector.locator(".context-scroll").evaluate((el) => {
     el.scrollTop = 999;
+    el.dispatchEvent(new Event("scroll"));
   });
   const savedScroll = await inspector.locator(".context-scroll").evaluate((el) => el.scrollTop);
 
@@ -124,9 +126,14 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
     await expect.poll(() => inspector.locator(".context-scroll").evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   }
 
-  // Reopen preview and close with Escape -> also restores inspector.
+  // Reopen preview, test unanchored file:/// navigation without messageId (403), go back, and close with Escape.
   await page.locator(".message-artifacts button", { hasText: "readme.md" }).click();
   await expect(pane.locator(".right-pane-preview")).toBeVisible();
+  await pane.getByRole("button", { name: "附录文档" }).click();
+  const deniedAppendix = page.getByRole("region", { name: "appendix.md" });
+  await expect(deniedAppendix.getByRole("alert")).toContainText("File access denied");
+  await deniedAppendix.getByRole("button", { name: "后退" }).click();
+  await expect(page.getByRole("region", { name: "readme.md" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(inspector).toBeVisible();
   await expect(nameInput).toHaveValue("未保存的群名草稿");
@@ -212,14 +219,21 @@ test("cleans up on session switch and isolates shortcuts from inputs, IME, and d
   await expect(search).toBeHidden();
   await expect(viewer).toBeVisible();
 
-  // Switching with ArrowRight when focus is neutral works!
+  // Switching with ArrowRight/ArrowLeft and capsule buttons works when focus is neutral!
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("region", { name: "img2.png" })).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("region", { name: "img1.png" })).toBeVisible();
+  await page.getByRole("region", { name: "img1.png" }).getByRole("button", { name: "下一张" }).click();
+  await expect(page.getByRole("region", { name: "img2.png" })).toBeVisible();
+  await page.getByRole("region", { name: "img2.png" }).getByRole("button", { name: "上一张" }).click();
+  await expect(page.getByRole("region", { name: "img1.png" })).toBeVisible();
 });
 
 test("renders redesigned image viewer (checkerboard, rotate, 1:1, capsule) and Markdown/Mermaid viewer (TOC, source, history, export, native actions)", async ({ page, request }) => {
   await mkdir(screenshotDir, { recursive: true });
   await page.setViewportSize({ width: 1280, height: 860 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 
   const externalRequests: string[] = [];
   page.on("request", (req) => {
@@ -305,27 +319,71 @@ test("renders redesigned image viewer (checkerboard, rotate, 1:1, capsule) and M
   await expect(focusOverlay).toBeVisible();
   await focusOverlay.getByRole("button", { name: "放大" }).click();
   await expect(focusOverlay.locator(".mermaid-focus-zoom")).toHaveText("125%");
+  await focusOverlay.getByRole("button", { name: "缩小" }).click();
+  await expect(focusOverlay.locator(".mermaid-focus-zoom")).toHaveText("100%");
+  await page.keyboard.press("+");
+  await expect(focusOverlay.locator(".mermaid-focus-zoom")).toHaveText("125%");
+  await page.keyboard.press("-");
+  await expect(focusOverlay.locator(".mermaid-focus-zoom")).toHaveText("100%");
+  await page.keyboard.press("+");
+  await page.keyboard.press("0");
+  await expect(focusOverlay.locator(".mermaid-focus-zoom")).toHaveText("100%");
+  await focusOverlay.getByRole("button", { name: "重置视图" }).click();
+  const focusStage = focusOverlay.locator(".mermaid-focus-stage");
+  await focusStage.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true }));
+  });
+  const stageBox = (await focusStage.boundingBox())!;
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stageBox.x + stageBox.width / 2 + 24, stageBox.y + stageBox.height / 2 + 12);
+  await page.mouse.up();
   await page.keyboard.press("Escape");
   await expect(focusOverlay).toBeHidden();
   await expect(pane).toBeVisible();
+  // Reopen focus overlay and close with button.
+  await mermaidCard.getByRole("button", { name: "放大聚焦" }).click();
+  await expect(focusOverlay).toBeVisible();
+  await focusOverlay.getByRole("button", { name: "关闭图表聚焦" }).click();
+  await expect(focusOverlay).toBeHidden();
+  // Code block copy inside Markdown preview (click twice to exercise timer reset).
+  await pane.locator(".markdown-code-copy").click();
+  await expect(pane.locator(".markdown-code-copy")).toHaveText("已复制");
+  await pane.locator(".markdown-code-copy").click();
+  await expect(pane.locator(".markdown-code-copy")).toHaveText("已复制");
+  // Mermaid card copy button (twice to exercise timer reset).
+  await mermaidCard.getByRole("button", { name: "复制", exact: true }).click();
+  await expect(mermaidCard.getByRole("button", { name: "已复制" })).toBeVisible();
+  await mermaidCard.getByRole("button", { name: "已复制" }).click();
+  await expect(mermaidCard.getByRole("button", { name: "已复制" })).toBeVisible();
 
-  // Floating TOC jump + active scroll linkage.
+  // Floating TOC jump + active scroll linkage (plus synchronous double-scroll rAF guard).
   await pane.getByRole("button", { name: "目录" }).click();
   const toc = pane.getByRole("navigation", { name: "文档目录" });
   await expect(toc).toBeVisible();
+  await pane.locator(".preview-markdown-scroller").evaluate((el) => {
+    el.scrollTop = 200;
+    el.dispatchEvent(new Event("scroll"));
+    el.scrollTop = 400;
+    el.dispatchEvent(new Event("scroll"));
+  });
   await toc.getByRole("button", { name: "结尾小节" }).click();
   await expect(toc.getByRole("button", { name: "结尾小节" })).toHaveAttribute("aria-current", "location");
 
   // Source / Preview toggle.
-  await pane.getByRole("button", { name: "源码" }).click();
+  await pane.getByRole("button", { name: "源码", exact: true }).click();
   await expect(pane.locator("pre.preview-code")).toBeVisible();
   await pane.getByRole("button", { name: "渲染" }).click();
   await expect(pane.locator(".preview-markdown-article")).toBeVisible();
 
-  // Light theme Markdown + Mermaid screenshot.
+  // Light theme Markdown + Mermaid screenshot + light-background PNG export.
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await expect(mermaidCard.locator(".mermaid-surface svg")).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "markdown-mermaid-light.png") });
+  const lightPngPromise = page.waitForEvent("download");
+  await mermaidCard.getByRole("button", { name: "PNG", exact: true }).click();
+  await lightPngPromise;
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
 
   // In-pane file:/// navigation pushes onto history stack (Back / Forward).
@@ -379,6 +437,53 @@ test("renders redesigned image viewer (checkerboard, rotate, 1:1, capsule) and M
   await expect(imgPane.getByRole("button", { name: "原始尺寸 1:1" })).toHaveAttribute("aria-pressed", "true");
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await page.screenshot({ path: resolve(screenshotDir, "image-viewer-light.png") });
+
+  // Exercise image zoom, copy, rotate, wheel, keyboard, drag/pan, gesture, and broken image paths.
+  await imgPane.getByRole("button", { name: "复制", exact: true }).click();
+  await imgPane.getByRole("button", { name: "已复制" }).click();
+  await imgPane.getByRole("button", { name: "原始尺寸 1:1" }).click();
+  await imgPane.getByRole("button", { name: "放大" }).click();
+  await imgPane.getByRole("button", { name: "放大" }).click();
+  await imgPane.getByRole("button", { name: "缩小" }).click();
+  await imgPane.getByRole("button", { name: "适应窗口" }).click();
+  await imgPane.getByRole("button", { name: "逆时针旋转 90°" }).click();
+  const imgViewport = imgPane.locator(".image-viewport");
+  await imgViewport.dblclick();
+  await expect(imgPane.locator(".image-zoom-reset")).toHaveText("200%");
+  await imgViewport.dblclick();
+  await expect(imgPane.locator(".image-zoom-reset")).toHaveText("100%");
+  await imgViewport.focus();
+  await page.keyboard.press("+");
+  await page.keyboard.press("-");
+  await page.keyboard.press("0");
+  await page.keyboard.press("a");
+  await imgViewport.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 0, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, deltaMode: 0, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 10, deltaMode: 1, ctrlKey: true, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, deltaMode: 2, bubbles: true, cancelable: true }));
+  });
+  await imgPane.getByRole("button", { name: "放大" }).click();
+  await imgPane.getByRole("button", { name: "放大" }).click();
+  const vpBox = (await imgViewport.boundingBox())!;
+  await page.mouse.move(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2);
+  await page.mouse.click(vpBox.x + vpBox.width / 2, vpBox.y + vpBox.height / 2, { button: "right" });
+  await page.mouse.down();
+  await page.mouse.move(vpBox.x + vpBox.width / 2 - 20, vpBox.y + vpBox.height / 2 - 15);
+  await page.mouse.up();
+  await imgViewport.evaluate((el) => {
+    const mk = (type: string, scale: number) => Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale, clientX: 100, clientY: 100 });
+    el.dispatchEvent(mk("gesturestart", 1));
+    el.dispatchEvent(mk("gesturechange", 1.4));
+    el.dispatchEvent(mk("gestureend", 1.4));
+  });
+  await page.locator(".composer input[type=file]").setInputFiles({
+    name: "broken.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("not-a-png"),
+  });
+  await page.getByRole("button", { name: "预览 broken.png" }).click();
+  await expect(page.getByRole("region", { name: "broken.png" }).getByRole("alert")).toHaveText("无法显示图片");
 });
 
 test("invokes native open_file_with_system and reveal_file_in_manager in Tauri", async ({ page, request }) => {
@@ -409,6 +514,12 @@ test("invokes native open_file_with_system and reveal_file_in_manager in Tauri",
           if (command === "open_file_with_system" || command === "reveal_file_in_manager") {
             await record(command, args.path);
             return null;
+          }
+          if (command === "save_artifact") {
+            const win = window as unknown as { __saveCount?: number };
+            win.__saveCount = (win.__saveCount ?? 0) + 1;
+            if (win.__saveCount === 1) return true;
+            throw new Error("Disk full");
           }
           return null;
         },
@@ -444,6 +555,10 @@ test("invokes native open_file_with_system and reveal_file_in_manager in Tauri",
   const pane = page.getByRole("region", { name: "local.md" });
   await pane.getByRole("button", { name: "用系统应用打开" }).click();
   await pane.getByRole("button", { name: "在文件管理器中定位" }).click();
+  await pane.getByRole("button", { name: "保存文件" }).click();
+  await expect(pane.getByRole("status")).toHaveText("已保存");
+  await pane.getByRole("button", { name: "保存文件" }).click();
+  await expect(pane.getByRole("alert")).toHaveText("Disk full");
   expect(invoked).toEqual([
     { command: "open_file_with_system", path: "/workspace/local.md" },
     { command: "reveal_file_in_manager", path: "/workspace/local.md" },

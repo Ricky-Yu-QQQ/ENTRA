@@ -7,6 +7,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, native } from "./api";
 import { escapeHtml, fileChipMeta, highlightCode, stripLineAnchor } from "./code-highlight";
 import { usePreview } from "./preview";
+import { webPreviewTriggerHtml } from "./preview/web-utils";
 
 const md = new MarkdownIt({ html: false, breaks: true });
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
@@ -47,7 +48,25 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
   token.attrs = token.attrs?.filter(([key]) => key !== "title") ?? [];
   tokens[i].attrSet("target", "_blank");
   tokens[i].attrSet("rel", "noopener noreferrer");
+  if (webLink(href)) {
+    const closeIndex = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
+    const label = tokens
+      .slice(i + 1, closeIndex >= 0 ? closeIndex : i + 1)
+      .filter((child) => child.type === "text" || child.type === "code_inline")
+      .map((child) => child.content)
+      .join("")
+      .trim();
+    if (closeIndex >= 0) {
+      tokens[closeIndex].meta = { webTrigger: { href, label: label || href } };
+    }
+  }
   return renderer.renderToken(tokens, i, opts);
+};
+md.renderer.rules.link_close = (tokens, i, opts, _env, renderer) => {
+  const meta = tokens[i].meta as { webTrigger?: { href: string; label: string } } | undefined;
+  const rendered = renderer.renderToken(tokens, i, opts);
+  if (!meta?.webTrigger) return rendered;
+  return rendered + webPreviewTriggerHtml(meta.webTrigger.href, meta.webTrigger.label, t);
 };
 // Consume only balanced file destinations. Keep the original spelling for server-side message checks.
 md.inline.ruler.before("link","message_file",(state,silent)=>{
@@ -200,6 +219,17 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
             file.dataset.copied = t("已复制", "Copied");
             setTimeout(() => delete file.dataset.copied, 1500);
           }, p.report);
+          return;
+        }
+        const webTrigger = e.target instanceof Element && e.target.closest<HTMLButtonElement>(".markdown-web-trigger");
+        if (webTrigger) {
+          e.preventDefault();
+          e.stopPropagation();
+          const url = webTrigger.dataset.webUrl;
+          const label = webTrigger.dataset.webLabel;
+          if (!url) return;
+          if (webTrigger.dataset.webKind === "sandbox") preview.openLocalWeb(url, label);
+          else preview.openWebReader(url, label);
           return;
         }
         const link = e.target instanceof Element && e.target.closest("a");

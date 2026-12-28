@@ -801,6 +801,12 @@ export function ChannelsPage(p: {
                 </Show>
               }
               report={p.w.report}
+              insertToDraft={(snippet) => {
+                if (!detail() || detail()?.channel.archivedAt) return false;
+                writeDraft([current(), snippet].filter(Boolean).join("\n\n"));
+                focusComposer();
+                return true;
+              }}
             />
           </>}
         </Show>

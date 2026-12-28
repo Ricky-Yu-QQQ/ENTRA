@@ -968,6 +968,15 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
               </Show>
             }
             report={w.report}
+            insertToDraft={(snippet) => {
+              const thread = w.threadFor(w.id());
+              if (!w.agent() || thread?.archivedAt || thread?.kind === "channel") return false;
+              w.writeDraft([w.draft(), snippet].filter(Boolean).join("\n\n"));
+              requestAnimationFrame(() => {
+                chatHost?.querySelector<HTMLElement>(".composer :is(textarea, .inline-draft):not([hidden])")?.focus({ preventScroll: true });
+              });
+              return true;
+            }}
           />
         </div>
       </div>

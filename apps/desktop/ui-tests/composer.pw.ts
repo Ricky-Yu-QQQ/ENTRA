@@ -1390,7 +1390,7 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
 });
 
 test("expires chat errors five seconds after the latest failure including repeats and dismissals", async ({page},info) => {
-  await page.route("**/api/message-files*", route => route.fulfill({status:500, json:{
+  await page.route("**/api/message-files**", route => route.fulfill({status:500, json:{
     message:route.request().postDataJSON().url.endsWith(".txt") ? "Other error" : "File access denied",
   }}));
   const editor = page.locator(".composer textarea");

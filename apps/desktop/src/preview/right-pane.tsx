@@ -23,35 +23,39 @@ import {
   shouldIgnorePreviewShortcut,
 } from "./layout";
 import { usePreview } from "./store";
+import { openExternalUrl, isSafeHttpUrl } from "./web-utils";
+import { WebReaderErrorView } from "./web-reader-viewer";
 import { formatBytes, resolvePreviewViewer, type PreviewEntry } from "./types";
 
+const MODE_LABELS: Record<string, () => string> = {
+  image: () => t("图片", "Image"),
+  markdown: () => "Markdown",
+  code: () => t("代码", "Code"),
+  diff: () => "Diff",
+  json: () => "JSON",
+  csv: () => "CSV",
+  svg: () => "SVG",
+  pdf: () => "PDF",
+  video: () => t("视频", "Video"),
+  audio: () => t("音频", "Audio"),
+  html: () => "HTML",
+  web: () => t("网页", "Web"),
+};
+
 function modeLabel(mode: string): string {
-  switch (mode) {
-    case "image": return t("图片", "Image");
-    case "markdown": return "Markdown";
-    case "code": return t("代码", "Code");
-    case "diff": return "Diff";
-    case "json": return "JSON";
-    case "csv": return "CSV";
-    case "svg": return "SVG";
-    case "pdf": return "PDF";
-    case "video": return t("视频", "Video");
-    case "audio": return t("音频", "Audio");
-    case "html": return "HTML";
-    case "web": return t("网页", "Web");
-    default: return t("文件", "File");
-  }
+  return MODE_LABELS[mode]?.() ?? t("文件", "File");
 }
 
 export function RightPane(p: {
   active: boolean;
   hasInspector: boolean;
   inspector: JSX.Element;
+  insertToDraft?: (snippet: string) => boolean;
   report(error: unknown): void;
 }) {
   const preview = usePreview();
-  const [viewportWidth, setViewportWidth] = createSignal(typeof window === "undefined" ? 1200 : window.innerWidth);
-  const [containerWidth, setContainerWidth] = createSignal(typeof window === "undefined" ? 944 : Math.max(420, window.innerWidth - 256));
+  const [viewportWidth, setViewportWidth] = createSignal(window.innerWidth);
+  const [containerWidth, setContainerWidth] = createSignal(Math.max(420, window.innerWidth - 256));
   const [savedWidths, setSavedWidths] = createSignal<Partial<Record<string, number>>>({});
   const [dragging, setDragging] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
@@ -87,10 +91,13 @@ export function RightPane(p: {
       if (p.active) snapshotInspectorScroll();
     });
     const onResize = () => setViewportWidth(window.innerWidth);
+    const onPageHide = () => preview.close();
     window.addEventListener("resize", onResize);
+    window.addEventListener("pagehide", onPageHide);
     onCleanup(() => {
       removeHook();
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("pagehide", onPageHide);
       if (copyTimer) clearTimeout(copyTimer);
     });
   });
@@ -179,7 +186,8 @@ export function RightPane(p: {
   const currentTitle = () => {
     const item = preview.entry();
     if (!item) return "";
-    return item.displayName || item.name;
+    const articleTitle = item.source === "web" ? preview.loaded()?.article?.title : undefined;
+    return articleTitle || item.displayName || item.name;
   };
 
   const lineRangeLabel = () => {
@@ -264,11 +272,16 @@ export function RightPane(p: {
 
   const downloadUrl = () => {
     const data = preview.loaded();
-    if (!data) return undefined;
-    return data.objectUrl ?? (data.base64 ? `data:application/octet-stream;base64,${data.base64}` : data.mediaUrl);
+    return data?.objectUrl ?? data?.mediaUrl;
   };
 
   const nativeLocalActions = () => canOpenLocalFiles();
+  const externalWebUrl = () => {
+    const item = preview.entry();
+    if (!item || item.source !== "web") return undefined;
+    const candidate = preview.loaded()?.article?.finalUrl ?? item.sourceUrl;
+    return candidate && isSafeHttpUrl(candidate) ? candidate : undefined;
+  };
   const visible = () => p.active && (p.hasInspector || preview.isOpen());
   const resolvedPlugin = () => {
     const item = preview.entry();
@@ -381,7 +394,26 @@ export function RightPane(p: {
                     label={copied() ? t("已复制", "Copied") : (preview.headerControls().copyLabel ?? t("复制", "Copy"))}
                     onClick={handleTopCopy}
                   />
-                  <Show when={!preview.loadError() && preview.loaded()}>
+                  <Show when={externalWebUrl()}>
+                    {(url) => (
+                      <a
+                        class="icon-button right-pane-download"
+                        href={url()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={t("在外部浏览器打开", "Open in external browser")}
+                        data-hint={t("在外部浏览器打开", "Open in external browser")}
+                        onClick={(event) => {
+                          if (event.defaultPrevented) return;
+                          event.preventDefault();
+                          openExternalUrl(url(), p.report);
+                        }}
+                      >
+                        <ExternalLink size={16} aria-hidden="true" />
+                      </a>
+                    )}
+                  </Show>
+                  <Show when={item.source !== "web" && !preview.loadError() && preview.loaded()}>
                     <Show
                       when={nativeLocalActions() && item.source !== "draft" && item.artifactId}
                       fallback={
@@ -468,31 +500,43 @@ export function RightPane(p: {
                     when={!preview.loadError()}
                     fallback={
                       <Show
-                        when={preview.loadError()!.status === 403 || preview.loadError()!.status === 404}
-                        fallback={<p class="right-pane-error error" role="alert">{preview.loadError()!.message}</p>}
+                        when={item.source === "web"}
+                        fallback={
+                          <Show
+                            when={preview.loadError()!.status === 403 || preview.loadError()!.status === 404}
+                            fallback={<p class="right-pane-error error" role="alert">{preview.loadError()!.message}</p>}
+                          >
+                            <div class="preview-error-panel right-pane-error-wrap">
+                              <p class="error" role="alert">{preview.loadError()!.message}</p>
+                              <p class="preview-error-reason">
+                                {preview.loadError()!.status === 403
+                                  ? t("该文件超出当前允许的预览范围。", "This file is outside the allowed preview scope.")
+                                  : t("未找到该文件，可能已被移动或删除。", "This file could not be found. It may have been moved or deleted.")}
+                              </p>
+                              <div class="preview-error-path">
+                                <code>{fallbackCopyPath(item)}</code>
+                                <button
+                                  type="button"
+                                  class="preview-copy-path"
+                                  data-copied={copied() ? "1" : undefined}
+                                  onClick={() => triggerCopy(fallbackCopyPath(item))}
+                                >
+                                  <Show when={copied()} fallback={<Copy size={13} aria-hidden="true" />}>
+                                    <Check size={13} aria-hidden="true" />
+                                  </Show>
+                                  {copied() ? t("已复制", "Copied") : t("复制路径", "Copy path")}
+                                </button>
+                              </div>
+                            </div>
+                          </Show>
+                        }
                       >
-                        <div class="preview-error-panel right-pane-error-wrap">
-                          <p class="error" role="alert">{preview.loadError()!.message}</p>
-                          <p class="preview-error-reason">
-                            {preview.loadError()!.status === 403
-                              ? t("该文件超出当前允许的预览范围。", "This file is outside the allowed preview scope.")
-                              : t("未找到该文件，可能已被移动或删除。", "This file could not be found. It may have been moved or deleted.")}
-                          </p>
-                          <div class="preview-error-path">
-                            <code>{fallbackCopyPath(item)}</code>
-                            <button
-                              type="button"
-                              class="preview-copy-path"
-                              data-copied={copied() ? "1" : undefined}
-                              onClick={() => triggerCopy(fallbackCopyPath(item))}
-                            >
-                              <Show when={copied()} fallback={<Copy size={13} aria-hidden="true" />}>
-                                <Check size={13} aria-hidden="true" />
-                              </Show>
-                              {copied() ? t("已复制", "Copied") : t("复制路径", "Copy path")}
-                            </button>
-                          </div>
-                        </div>
+                        <WebReaderErrorView
+                          entry={item}
+                          error={preview.loadError()!}
+                          retry={() => preview.reload()}
+                          report={p.report}
+                        />
                       </Show>
                     }
                   >
@@ -504,6 +548,10 @@ export function RightPane(p: {
                           setHeaderControls: preview.setHeaderControls,
                           navigateFile: (url) => preview.navigateFile(url, p.report),
                           stepSibling: preview.stepSibling,
+                          insertToDraft: p.insertToDraft,
+                          reload: () => preview.reload(),
+                          openWebReader: (url, label, pushHistory) => preview.openWebReader(url, label, { pushHistory }),
+                          openLocalWeb: (url, label, pushHistory) => preview.openLocalWeb(url, label, { pushHistory }),
                           siblingsCount: preview.siblingsCount(),
                           siblingIndex: preview.siblingIndex(),
                           report: p.report,

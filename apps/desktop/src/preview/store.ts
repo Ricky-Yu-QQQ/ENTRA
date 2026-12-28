@@ -1,14 +1,25 @@
 import { createContext, createMemo, createSignal, useContext } from "solid-js";
 import { parseWorkspaceItemId } from "@entra/contracts";
-import { ApiError, api, artifactStreamPath, resolveMediaStreamUrl, revokeMessageFileStream } from "../api";
+import {
+  ApiError,
+  api,
+  artifactStreamPath,
+  createMessageFileStream,
+  readWebPage,
+  resolveMediaStreamUrl,
+  revokeMessageFileStream,
+  type MessageFileStreamDescriptor,
+  type WebReaderArticle,
+} from "../api";
 import { displayPathFromUrl, fileNameFromPath, parseLineAnchor } from "../code-highlight";
 import { t } from "../preferences";
 import {
   detectPreviewMode,
-  isAudioMime,
+  isAudioFile,
+  isMediaFileUrl,
   isPreviewImageMime,
   isTextLikeMime,
-  isVideoMime,
+  isVideoFile,
   mimeBase,
   widthGroupForMode,
   type LoadedPreviewData,
@@ -19,6 +30,7 @@ import {
   type PreviewSibling,
   type PreviewWidthGroup,
 } from "./types";
+import { isLocalSandboxUrl, isSafeHttpUrl, looksLikeBinary } from "./web-utils";
 
 function decodeBase64(data: string): Uint8Array {
   const binary = atob(data);
@@ -28,19 +40,41 @@ function decodeBase64(data: string): Uint8Array {
 }
 
 function decodeTextIfPossible(bytes: Uint8Array, mime: string): string | undefined {
+  if (looksLikeBinary(bytes)) return undefined;
   const typedText = isTextLikeMime(mime);
   if (!typedText && mimeBase(mime) !== "application/octet-stream") return undefined;
   try {
-    const decoded = new TextDecoder("utf-8", { fatal: !typedText }).decode(bytes);
-    return typedText || !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(decoded) ? decoded : undefined;
+    return new TextDecoder("utf-8", { fatal: !typedText }).decode(bytes);
   } catch {
     return undefined;
   }
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError"
-    || (error instanceof Error && error.name === "AbortError");
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function toPreviewLoadError(error: unknown, includeFinalUrl = false): PreviewLoadError {
+  const apiError = error instanceof ApiError ? error : undefined;
+  return {
+    message: errorMessage(error),
+    status: apiError?.status,
+    code: apiError?.code,
+    finalUrl: includeFinalUrl && typeof apiError?.details?.finalUrl === "string" ? apiError.details.finalUrl : undefined,
+  };
+}
+
+function urlHostLabel(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    return parsed.hostname + (parsed.port ? `:${parsed.port}` : "");
+  } catch {
+    return raw;
+  }
 }
 
 function artifactToEntry(
@@ -83,6 +117,13 @@ function draftToEntry(file: File, siblings: PreviewSibling[], siblingIndex: numb
   };
 }
 
+export interface PreviewLoadError {
+  message: string;
+  status?: number;
+  code?: string;
+  finalUrl?: string;
+}
+
 export interface OpenMessageFileOptions {
   messageId: string;
   url: string;
@@ -98,7 +139,7 @@ export interface PreviewController {
   readonly widthGroup: () => PreviewWidthGroup;
   readonly loaded: () => LoadedPreviewData | undefined;
   readonly loading: () => boolean;
-  readonly loadError: () => { message: string; status?: number } | undefined;
+  readonly loadError: () => PreviewLoadError | undefined;
   readonly fullscreen: () => boolean;
   readonly headerControls: () => PreviewHeaderControls;
   readonly canGoBack: () => boolean;
@@ -108,10 +149,12 @@ export interface PreviewController {
   setBeforeOpenHook(hook: (() => void) | undefined): void;
   addBeforeOpenHook(hook: () => void): () => void;
   setHeaderControls(controls: PreviewHeaderControls): void;
-  trackStream(id: string): void;
   openArtifact(artifact: PreviewArtifact, items?: PreviewArtifact[], options?: { messageId?: string; pushHistory?: boolean }): void;
   openDraft(file: File, files?: File[]): void;
   openMessageFile(options: OpenMessageFileOptions): Promise<void>;
+  openWebReader(url: string, label?: string, options?: { pushHistory?: boolean }): void;
+  openLocalWeb(url: string, label?: string, options?: { pushHistory?: boolean }): void;
+  reload(): void;
   navigateFile(url: string, report: (error: unknown) => void): void;
   stepSibling(delta: -1 | 1): void;
   goBack(): void;
@@ -127,7 +170,7 @@ export function createPreviewController(): PreviewController {
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [loaded, setLoaded] = createSignal<LoadedPreviewData>();
   const [loading, setLoading] = createSignal(false);
-  const [loadError, setLoadError] = createSignal<{ message: string; status?: number }>();
+  const [loadError, setLoadError] = createSignal<PreviewLoadError>();
   const [fullscreen, setFullscreen] = createSignal(false);
   const [headerControls, setHeaderControls] = createSignal<PreviewHeaderControls>({});
 
@@ -138,6 +181,8 @@ export function createPreviewController(): PreviewController {
   const beforeOpenHooks = new Set<() => void>();
   const objectUrls = new Set<string>();
   const streamIds = new Set<string>();
+
+  const isStale = (ctrl: AbortController, gen: number) => ctrl.signal.aborted || gen !== generation;
 
   function trackObjectUrl(url: string) {
     objectUrls.add(url);
@@ -173,6 +218,7 @@ export function createPreviewController(): PreviewController {
   const mode = (): PreviewMode => {
     const current = entry();
     if (!current) return "binary";
+    if (current.source === "web") return current.webKind === "sandbox" ? "html" : "web";
     return detectPreviewMode(current.name, current.mimeType, current.lineRange);
   };
   const widthGroup = () => widthGroupForMode(mode());
@@ -196,12 +242,89 @@ export function createPreviewController(): PreviewController {
       return;
     }
 
+    if (target.source === "web") {
+      if (target.webKind === "sandbox") {
+        setLoading(false);
+        setLoaded({
+          filename: target.name,
+          mimeType: "text/html",
+        });
+        return;
+      }
+      if (!target.sourceUrl || !isSafeHttpUrl(target.sourceUrl)) {
+        setLoading(false);
+        setLoadError({ message: t("无效的网页地址", "Invalid web URL"), code: "invalid_url" });
+        return;
+      }
+      setLoading(true);
+      try {
+        const article: WebReaderArticle = await readWebPage(target.sourceUrl, controller.signal);
+        if (isStale(controller, currentGen)) return;
+        setLoaded({
+          article,
+          text: article.markdown,
+          filename: article.title || target.name,
+          mimeType: "text/markdown",
+        });
+      } catch (error) {
+        if (isAbortError(error) || isStale(controller, currentGen)) return;
+        setLoadError(toPreviewLoadError(error, true));
+      } finally {
+        if (currentGen === generation) setLoading(false);
+      }
+      return;
+    }
+
     const mime = mimeBase(target.mimeType);
+    const isMedia = isVideoFile(target.name, mime) || isAudioFile(target.name, mime);
+
+    if (
+      target.source === "message-file"
+      && isMedia
+      && target.messageId
+      && !parseWorkspaceItemId(target.messageId)
+      && target.sourceUrl
+    ) {
+      setLoading(true);
+      let descriptor: MessageFileStreamDescriptor | undefined;
+      try {
+        if (target.initialStream) {
+          descriptor = target.initialStream;
+          target.initialStream = undefined;
+        } else {
+          descriptor = await createMessageFileStream(target.messageId, target.sourceUrl, controller.signal);
+        }
+        if (isStale(controller, currentGen)) {
+          void revokeMessageFileStream(descriptor.id);
+          return;
+        }
+        const mediaUrl = resolveMediaStreamUrl(descriptor.streamPath);
+        if (!mediaUrl) {
+          void revokeMessageFileStream(descriptor.id);
+          throw new Error(t("无效的媒体流地址", "Invalid media stream URL"));
+        }
+        streamIds.add(descriptor.id);
+        setLoaded({
+          mediaUrl,
+          streamId: descriptor.id,
+          filename: descriptor.name,
+          mimeType: descriptor.mimeType,
+          sizeBytes: descriptor.sizeBytes,
+        });
+      } catch (error) {
+        if (isAbortError(error) || isStale(controller, currentGen)) return;
+        setLoadError(toPreviewLoadError(error));
+      } finally {
+        if (currentGen === generation) setLoading(false);
+      }
+      return;
+    }
+
     const shouldStream =
-      !target.draftFile &&
-      target.inlineContent === undefined &&
-      Boolean(target.artifactId) &&
-      (isVideoMime(mime) || isAudioMime(mime));
+      !target.draftFile
+      && target.inlineContent === undefined
+      && Boolean(target.artifactId)
+      && isMedia;
 
     if (shouldStream && target.artifactId) {
       const path = artifactStreamPath(target.artifactId);
@@ -225,17 +348,17 @@ export function createPreviewController(): PreviewController {
         const objectUrl = trackObjectUrl(URL.createObjectURL(file));
         let text: string | undefined;
         let bytes: Uint8Array | undefined;
-        if (!isPreviewImageMime(mime) && !isVideoMime(mime) && !isAudioMime(mime)) {
+        if (!isPreviewImageMime(mime) && !isMedia) {
           const buffer = await file.arrayBuffer();
-          if (controller.signal.aborted || currentGen !== generation) return;
+          if (isStale(controller, currentGen)) return;
           bytes = new Uint8Array(buffer);
           text = decodeTextIfPossible(bytes, mime);
         }
-        if (controller.signal.aborted || currentGen !== generation) return;
         setLoaded({
           bytes,
           text,
           objectUrl,
+          mediaUrl: isMedia ? objectUrl : undefined,
           filename: file.name,
           mimeType: target.mimeType,
           sizeBytes: file.size,
@@ -253,34 +376,30 @@ export function createPreviewController(): PreviewController {
           false,
           controller.signal,
         );
-        if (controller.signal.aborted || currentGen !== generation) return;
+        if (isStale(controller, currentGen)) return;
         base64 = result.content;
       }
 
       const bytes = decodeBase64(base64);
       const blob = new Blob([bytes as BlobPart], { type: mime || "application/octet-stream" });
       const objectUrl = trackObjectUrl(URL.createObjectURL(blob));
-      const text = isPreviewImageMime(mime) || isVideoMime(mime) || isAudioMime(mime)
+      const text = isPreviewImageMime(mime) || isMedia
         ? undefined
         : decodeTextIfPossible(bytes, mime);
 
-      if (controller.signal.aborted || currentGen !== generation) return;
       setLoaded({
         bytes,
         base64,
         text,
         objectUrl,
-        mediaUrl: isVideoMime(mime) || isAudioMime(mime) ? objectUrl : undefined,
+        mediaUrl: isMedia ? objectUrl : undefined,
         filename: target.name,
         mimeType: target.mimeType,
         sizeBytes: target.sizeBytes ?? bytes.byteLength,
       });
     } catch (error) {
-      if (isAbortError(error) || controller.signal.aborted || currentGen !== generation) return;
-      setLoadError({
-        message: error instanceof Error ? error.message : String(error),
-        status: error instanceof ApiError ? error.status : undefined,
-      });
+      if (isAbortError(error) || isStale(controller, currentGen)) return;
+      setLoadError(toPreviewLoadError(error));
     } finally {
       if (currentGen === generation) setLoading(false);
     }
@@ -316,7 +435,7 @@ export function createPreviewController(): PreviewController {
     const index = Math.max(0, list.findIndex((candidate) =>
       artifact.id !== undefined ? candidate.id === artifact.id : candidate === artifact));
     const siblings: PreviewSibling[] = list.map((item) => ({ kind: "artifact", artifact: item }));
-    const next = artifactToEntry(list[index] ?? artifact, siblings, index, {
+    const next = artifactToEntry(list[index], siblings, index, {
       messageId: options?.messageId,
       keySuffix: String(Date.now()),
     });
@@ -332,8 +451,45 @@ export function createPreviewController(): PreviewController {
       : [file];
     const index = Math.max(0, list.indexOf(file));
     const siblings: PreviewSibling[] = list.map((candidate) => ({ kind: "draft", file: candidate }));
-    const next = draftToEntry(list[index] ?? file, siblings, index);
+    const next = draftToEntry(list[index], siblings, index);
     showEntry(next, false);
+  }
+
+  function openWebReader(url: string, label?: string, options?: { pushHistory?: boolean }) {
+    pendingMessageFileController?.abort();
+    pendingMessageFileController = undefined;
+    const next: PreviewEntry = {
+      key: `web:reader:${url}:${Date.now()}`,
+      source: "web",
+      webKind: "reader",
+      name: label || urlHostLabel(url),
+      mimeType: "text/markdown",
+      sourceUrl: url,
+    };
+    showEntry(next, options?.pushHistory === true);
+  }
+
+  function openLocalWeb(url: string, label?: string, options?: { pushHistory?: boolean }) {
+    if (!isLocalSandboxUrl(url)) {
+      openWebReader(url, label, options);
+      return;
+    }
+    pendingMessageFileController?.abort();
+    pendingMessageFileController = undefined;
+    const next: PreviewEntry = {
+      key: `web:sandbox:${url}:${Date.now()}`,
+      source: "web",
+      webKind: "sandbox",
+      name: label || urlHostLabel(url),
+      mimeType: "text/html",
+      sourceUrl: url,
+    };
+    showEntry(next, options?.pushHistory === true);
+  }
+
+  function reload() {
+    const current = entry();
+    if (current) void loadEntry(current);
   }
 
   async function openMessageFile(options: OpenMessageFileOptions): Promise<void> {
@@ -341,26 +497,10 @@ export function createPreviewController(): PreviewController {
     pendingMessageFileController?.abort();
     const controller = new AbortController();
     pendingMessageFileController = controller;
-    const resource = !parseWorkspaceItemId(messageId) ? "message-files?open=local" : "message-files";
-    try {
-      const item = await api<PreviewArtifact>(
-        resource,
-        "POST",
-        { messageId, url, inline: false },
-        false,
-        controller.signal,
-      );
-      if (controller.signal.aborted || pendingMessageFileController !== controller) return;
-      pendingMessageFileController = undefined;
-      const next = artifactToEntry(
-        { ...item, sourceUrl: url, lineRange: parseLineAnchor(url) },
-        undefined,
-        undefined,
-        { messageId, keySuffix: `${url}:${Date.now()}` },
-      );
-      showEntry(next, pushHistory);
-    } catch (error) {
-      if (isAbortError(error) || controller.signal.aborted || pendingMessageFileController !== controller) return;
+    const isPendingStale = () => controller.signal.aborted || pendingMessageFileController !== controller;
+
+    function handleMessageFileFailure(error: unknown, includeLineRange: boolean) {
+      if (isAbortError(error) || isPendingStale()) return;
       pendingMessageFileController = undefined;
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
         const cleanPath = displayPathFromUrl(url);
@@ -370,7 +510,7 @@ export function createPreviewController(): PreviewController {
             mimeType: "text/plain",
             sourceUrl: url,
             sourcePath: cleanPath,
-            lineRange: parseLineAnchor(url),
+            lineRange: includeLineRange ? parseLineAnchor(url) : undefined,
             error: error.message,
             errorStatus: error.status,
           },
@@ -382,6 +522,56 @@ export function createPreviewController(): PreviewController {
       } else {
         report(error);
       }
+    }
+
+    const localMedia = isMediaFileUrl(url) && !parseWorkspaceItemId(messageId);
+    if (localMedia) {
+      try {
+        const descriptor = await createMessageFileStream(messageId, url, controller.signal);
+        if (isPendingStale()) {
+          void revokeMessageFileStream(descriptor.id);
+          return;
+        }
+        pendingMessageFileController = undefined;
+        const cleanPath = displayPathFromUrl(url);
+        const next: PreviewEntry = {
+          key: `stream:${descriptor.id}:${Date.now()}`,
+          source: "message-file",
+          name: descriptor.name,
+          mimeType: descriptor.mimeType,
+          sizeBytes: descriptor.sizeBytes,
+          sourceUrl: url,
+          sourcePath: cleanPath,
+          messageId,
+          initialStream: descriptor,
+        };
+        showEntry(next, pushHistory);
+      } catch (error) {
+        handleMessageFileFailure(error, false);
+      }
+      return;
+    }
+
+    const resource = !parseWorkspaceItemId(messageId) ? "message-files?open=local" : "message-files";
+    try {
+      const item = await api<PreviewArtifact>(
+        resource,
+        "POST",
+        { messageId, url, inline: false },
+        false,
+        controller.signal,
+      );
+      if (isPendingStale()) return;
+      pendingMessageFileController = undefined;
+      const next = artifactToEntry(
+        { ...item, sourceUrl: url, lineRange: parseLineAnchor(url) },
+        undefined,
+        undefined,
+        { messageId, keySuffix: `${url}:${Date.now()}` },
+      );
+      showEntry(next, pushHistory);
+    } catch (error) {
+      handleMessageFileFailure(error, true);
     }
   }
 
@@ -421,7 +611,7 @@ export function createPreviewController(): PreviewController {
     const current = entry();
     const siblings = current?.siblings;
     if (!current || !siblings || siblings.length < 2) return;
-    const currentIdx = current.siblingIndex ?? 0;
+    const currentIdx = current.siblingIndex!;
     const nextIdx = currentIdx + delta;
     if (nextIdx < 0 || nextIdx >= siblings.length) return;
     const sibling = siblings[nextIdx];
@@ -438,16 +628,14 @@ export function createPreviewController(): PreviewController {
     if (!canGoBack()) return;
     const nextIdx = historyIndex() - 1;
     setHistoryIndex(nextIdx);
-    const target = history()[nextIdx];
-    if (target) void loadEntry(target);
+    void loadEntry(history()[nextIdx]);
   }
 
   function goForward() {
     if (!canGoForward()) return;
     const nextIdx = historyIndex() + 1;
     setHistoryIndex(nextIdx);
-    const target = history()[nextIdx];
-    if (target) void loadEntry(target);
+    void loadEntry(history()[nextIdx]);
   }
 
   function close() {
@@ -494,10 +682,12 @@ export function createPreviewController(): PreviewController {
       return () => { beforeOpenHooks.delete(hook); };
     },
     setHeaderControls,
-    trackStream(id) { streamIds.add(id); },
     openArtifact,
     openDraft,
     openMessageFile,
+    openWebReader,
+    openLocalWeb,
+    reload,
     navigateFile,
     stepSibling,
     goBack,

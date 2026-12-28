@@ -1574,6 +1574,29 @@ details[open].timeline-tasks > .timeline-link {
 }
 .message-file-link img { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; }
 
+.markdown-web-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-inline-start: 3px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  vertical-align: -3px;
+  cursor: pointer;
+}
+.markdown-web-trigger:hover,
+.markdown-web-trigger:focus-visible {
+  background: var(--md-file-link-hover);
+  border-color: var(--border-subtle);
+  color: var(--md-file-link);
+}
+
 .wake-controls {
   width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
   margin: 0 auto 6px;

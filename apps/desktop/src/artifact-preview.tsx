@@ -1,6 +1,6 @@
 import { Show, createResource, createSignal, onCleanup } from "solid-js";
 import type { ArtifactRef } from "@entra/contracts";
-import { ApiError, api } from "./api";
+import { ApiError, api, artifactStreamPath, resolveMediaStreamUrl } from "./api";
 import { FileText, Play, X } from "./icons";
 import { t } from "./preferences";
 import { formatBytes, isAudioMime, isPreviewImageMime, isVideoMime, mimeBase, type PreviewArtifact } from "./preview/types";
@@ -20,6 +20,10 @@ function createThumbnail(item: () => PreviewArtifact & { sizeBytes: number }) {
   const [visible, setVisible] = createSignal(false);
   const [source] = createResource(() => visible() && item().sizeBytes <= 4 * 1024 * 1024 && item(), async (artifact) => {
     const mime = mimeBase(item().mimeType);
+    if (isVideoMime(mime) && artifact.id) {
+      const streamPath = artifactStreamPath(artifact.id);
+      if (streamPath) return resolveMediaStreamUrl(streamPath) ?? undefined;
+    }
     try {
       return asDataUrl(mime, (await requestArtifactThumbnail(artifact)).content);
     } catch {
