@@ -1226,3 +1226,77 @@ dialog.runtime-detail {
 .mail-grant[open] { width: min(480px, 94vw); }
 .mail-grant strong { min-width: 0; overflow-wrap: anywhere; }
 .mail-grant .primary { align-self: flex-end; }
+.wake-limit-form { flex-wrap: wrap; }
+.wake-limit-form > span { min-width: 0; flex: 1 1 220px; }
+.wake-limit-form label { cursor: pointer; }
+.wake-limit-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.wake-limit-controls input {
+  width: 92px;
+  min-height: 35px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-active);
+  background: var(--bg-sidebar);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.wake-limit-controls input:focus { border-color: var(--accent); }
+.wake-settings button,
+.wake-paused-actions button {
+  min-height: 32px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.wake-feedback {
+  min-height: 0;
+  padding: 9px 15px;
+  font-size: 12px;
+  color: var(--green);
+}
+.wake-error-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-surface));
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 19px;
+}
+.wake-controls .wake-error-box { margin-top: 6px; }
+.wake-subsection {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-height: 0;
+}
+.wake-paused-card {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.wake-paused-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.wake-paused-meta strong { color: var(--text); font-weight: 540; }
+.wake-paused-card summary { cursor: pointer; padding: 2px 0; color: var(--text-secondary); }
+.wake-paused-card details { overflow-wrap: anywhere; }
+.wake-paused-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.wake-late-list { font-size: 12px; color: var(--text-secondary); }
+.wake-late-list strong { color: var(--text); font-size: 13px; }
+.wake-late-row { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
