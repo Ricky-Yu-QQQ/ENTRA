@@ -1031,3 +1031,158 @@ async fn broken_replacement_preserves_the_original_listener() {
     assert_eq!(status.version.as_deref(), Some("1.2.0-fixture"));
     assert!(daemon.lifecycle.lock().await.managed.is_none());
 }
+
+#[test]
+fn validates_local_file_paths_and_rejects_unsafe_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("demo file (中文).txt");
+    fs::write(&file, b"ok").unwrap();
+    let canonical = dunce::canonicalize(&file).unwrap();
+    assert_eq!(
+        validate_local_file_path(file.to_str().unwrap()).unwrap(),
+        canonical
+    );
+    let file_uri = Url::from_file_path(&file).unwrap().to_string();
+    assert_eq!(validate_local_file_path(&file_uri).unwrap(), canonical);
+
+    let dir = temp.path().join("folder");
+    fs::create_dir(&dir).unwrap();
+    assert!(validate_local_file_path(dir.to_str().unwrap()).is_err());
+    assert!(validate_local_file_path(temp.path().join("missing.txt").to_str().unwrap()).is_err());
+
+    #[cfg(unix)]
+    {
+        let link = temp.path().join("alias.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(validate_local_file_path(link.to_str().unwrap()).is_err());
+    }
+
+    let parent_traversal = format!("{}/../{}", temp.path().display(), "demo.txt");
+    let too_long = format!("/{}", "a".repeat(MAX_LOCAL_FILE_PATH_LEN));
+    for bad in [
+        "",
+        "   ",
+        "relative/file.txt",
+        "./local.txt",
+        "https://example.com/file.mp4",
+        "http://127.0.0.1:3192/api/artifacts/x",
+        "javascript:alert(1)",
+        "data:text/plain,hi",
+        "smb://server/share/file.txt",
+        "file://remote-host/share/file.txt",
+        "//network/share/file.txt",
+        "/tmp/bad\0file.txt",
+        "/tmp/bad\nfile.txt",
+        "/tmp/bad\rfile.txt",
+        parent_traversal.as_str(),
+        too_long.as_str(),
+    ] {
+        assert!(validate_local_file_path(bad).is_err(), "expected reject for {bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn media_proxy_enforces_read_only_allowlist_bounds_ranges_and_attaches_auth() {
+    let temp = tempfile::tempdir().unwrap();
+    let artifact_id = Uuid::new_v4().to_string();
+    let stream_id = Uuid::new_v4().to_string();
+    let artifact_path = format!("/api/artifacts/{artifact_id}");
+    let stream_path = format!("/api/message-files/streams/{stream_id}");
+    let expected_artifact = artifact_path.clone();
+    let expected_stream = stream_path.clone();
+
+    let server = Loopback::serve(move |req| {
+        if req.path == "/health" {
+            return HttpReply::json(200, json!({"version": "1.2.0-fixture"}));
+        }
+        if req.path == "/api/agents" {
+            return HttpReply::json(200, json!({"agents": []}));
+        }
+        assert_eq!(req.authorization.as_deref(), Some("Bearer media-secret"));
+        if req.path == expected_artifact {
+            if req.method == "HEAD" {
+                return HttpReply {
+                    status: 200,
+                    body: Vec::new(),
+                    content_type: "video/mp4",
+                    extra_headers: "Accept-Ranges: bytes\r\n",
+                    advertised_length: Some(12345),
+                };
+            }
+            if req.range.as_deref() == Some("bytes=0-2097151") {
+                return HttpReply {
+                    status: 206,
+                    body: b"OPEN-CLAMPED".to_vec(),
+                    content_type: "video/mp4",
+                    extra_headers: "Accept-Ranges: bytes\r\nContent-Range: bytes 0-11/12\r\n",
+                    advertised_length: None,
+                };
+            }
+            return HttpReply {
+                status: 416,
+                body: b"Range Not Satisfiable".to_vec(),
+                content_type: "application/json",
+                extra_headers: "Content-Range: bytes */12\r\n",
+                advertised_length: None,
+            };
+        }
+        if req.path == expected_stream && req.range.as_deref() == Some("bytes=2-5") {
+            return HttpReply {
+                status: 206,
+                body: b"2345".to_vec(),
+                content_type: "audio/mpeg",
+                extra_headers: "Accept-Ranges: bytes\r\nContent-Range: bytes 2-5/10\r\n",
+                advertised_length: None,
+            };
+        }
+        HttpReply::raw(404, "not found")
+    })
+    .await;
+
+    let disconnected = daemon(temp.path(), server.port, None);
+    assert_eq!(disconnected.media_proxy("GET", &artifact_path, None).await.status(), 503);
+
+    let client = daemon(temp.path(), server.port, None);
+    client.connect(server.port, Some("media-secret".into())).await.unwrap();
+
+    // Open-ended range bounded to 2 MiB chunk
+    let open = client.media_proxy("GET", &artifact_path, Some("bytes=0-")).await;
+    assert_eq!(open.status(), 206);
+    assert_eq!(open.body(), b"OPEN-CLAMPED");
+    assert_eq!(open.headers().get("content-type").unwrap(), "video/mp4");
+    assert_eq!(open.headers().get("content-disposition").unwrap(), "attachment");
+    assert_eq!(open.headers().get("x-content-type-options").unwrap(), "nosniff");
+
+    // HEAD keeps upstream content-length with empty body
+    let head = client.media_proxy("HEAD", &artifact_path, None).await;
+    assert_eq!(head.status(), 200);
+    assert!(head.body().is_empty());
+    assert_eq!(head.headers().get("content-length").unwrap(), "12345");
+
+    // 416 forwarded verbatim
+    let oob = client.media_proxy("GET", &artifact_path, Some("bytes=-0")).await;
+    assert_eq!(oob.status(), 416);
+    assert_eq!(oob.headers().get("content-range").unwrap(), "bytes */12");
+
+    // Message file stream allowed
+    let stream = client.media_proxy("GET", &stream_path, Some("bytes=2-5")).await;
+    assert_eq!(stream.status(), 206);
+    assert_eq!(stream.body(), b"2345");
+
+    // Disallowed methods & paths
+    assert_eq!(client.media_proxy("POST", &artifact_path, None).await.status(), 405);
+    assert_eq!(client.media_proxy("DELETE", &artifact_path, None).await.status(), 405);
+    for bad in [
+        "/api/agents",
+        "/api/artifacts/not-a-uuid",
+        "/api/artifacts/../agents",
+        "/api/message-files",
+        "/api/artifacts/00000000-0000-0000-0000-000000000000?encoding=base64",
+    ] {
+        assert_eq!(client.media_proxy("GET", bad, None).await.status(), 403, "{bad}");
+    }
+    assert_eq!(
+        bound_media_range(Some("bytes=10-99999999")).as_deref(),
+        Some("bytes=10-4194313")
+    );
+}

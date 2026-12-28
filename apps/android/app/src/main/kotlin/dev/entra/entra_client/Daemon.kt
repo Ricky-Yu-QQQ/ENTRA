@@ -289,6 +289,17 @@ internal class Connection(
             }
         }
 
+    fun readArtifactBytes(id: String, maxBytes: Long = 8L * 1024 * 1024): ByteArray? =
+        readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "无法读取文件内容（${response.code}）")
+            response.body?.source()?.let { source ->
+                if (source.request(maxBytes + 1)) null else source.readByteArray()
+            }
+        }
+
+    fun readMessageFile(messageId: String, url: String): JSONObject =
+        call("api/message-files", json("messageId" to messageId, "url" to url, "inline" to false))
+
     fun artifact(id: String, output: java.io.OutputStream) {
         readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
             if (!response.isSuccessful) throw ApiError(response.code, "附件下载失败（${response.code}）")

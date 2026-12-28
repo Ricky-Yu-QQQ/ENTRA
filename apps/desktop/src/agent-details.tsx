@@ -6,7 +6,8 @@ import { cloudReasonLabel } from "./cloud-identity";
 import { api, RemoteHostConnectionError } from "./api";
 import { AgentInstructions } from "./agent-instructions";
 import { AgentProfileName, EditAgentAvatar } from "./agent-profile";
-import { ArtifactPreview, AttachmentIcon, type PreviewArtifact } from "./artifact-preview";
+import { AttachmentIcon, type PreviewArtifact } from "./artifact-preview";
+import { usePreview } from "./preview";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Folder, Pencil, X } from "./icons";
 import { AgentDream, AgentMemory } from "./memory";
 import { AgentOutcomes, AgentRoutines, AgentTasks } from "./planning";
@@ -24,7 +25,7 @@ export const agentDetailsId = "bot-details";
 export type DetailSelection = { section: AgentSection; recordId?: string };
 type ListedArtifact = PreviewArtifact & Pick<ArtifactRef, "sizeBytes"> & { conversationTitle: string };
 function AgentFiles(p: { w: Workspace; agentId: string; revision: number }) {
-  const [file, setFile] = createSignal<ListedArtifact>();
+  const preview = usePreview();
   type Files = { artifacts: ListedArtifact[] };
   const cache = p.w.remoteRecords.entry(p.agentId, "files");
   const [items, { refetch }] = createResource(() => p.revision, async () => {
@@ -73,7 +74,7 @@ function AgentFiles(p: { w: Workspace; agentId: string; revision: number }) {
             }>
               {(item) => (
                 <li>
-                  <button type="button" class="context-file" data-hint={item.displayName || item.name} onClick={() => setFile(item)}>
+                  <button type="button" class="context-file" data-hint={item.displayName || item.name} onClick={() => preview.openArtifact(item, shown())}>
                     <AttachmentIcon item={item} />
                     <span>
                       <strong>{item.displayName || item.name}</strong>
@@ -87,7 +88,6 @@ function AgentFiles(p: { w: Workspace; agentId: string; revision: number }) {
           </ul>
         </Show>
       </Show>
-      <Show when={file()} keyed>{(item) => <ArtifactPreview item={item} items={shown()} close={() => setFile(undefined)} />}</Show>
     </>
   );
 }

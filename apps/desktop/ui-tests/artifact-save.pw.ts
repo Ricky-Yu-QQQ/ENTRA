@@ -46,7 +46,7 @@ test("shows a save failure and supports retrying the desktop file chooser", asyn
   const panel = page.getByRole("complementary", { name: "助手资料" });
   await panel.getByRole("button", { name: "附件", exact: true }).click();
   await panel.getByRole("button", { name: /交接单\.txt/u }).click();
-  const preview = page.getByRole("dialog", { name: artifact.name });
+  const preview = page.getByRole("region", { name: artifact.name });
   await expect(preview.locator("pre")).toHaveText("Date: 12/08");
   const save = preview.getByRole("button", { name: "保存文件" });
   await save.click();

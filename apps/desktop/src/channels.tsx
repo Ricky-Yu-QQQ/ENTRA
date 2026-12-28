@@ -9,7 +9,8 @@ import { continueOrderedList, trackDraftDeletions } from "./chat-editor";
 import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
-import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview } from "./artifact-preview";
+import { ArtifactTile, DraftAttachment } from "./artifact-preview";
+import { RightPane, usePreview } from "./preview";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { encodeAttachment } from "./workspace";
 import type { ArtifactRef, Channel, ChannelDiscussionState, ChannelMessage } from "@entra/contracts";
@@ -132,8 +133,7 @@ export function ChannelsPage(p: {
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const fileKey = () => "channel:" + id();
   const files = () => p.w.filesForDraft(fileKey());
-  const [preview, setPreview] = createSignal<ArtifactRef>();
-  const [draftPreview, setDraftPreview] = createSignal<File>();
+  const preview = usePreview();
   const needsAck = () => roster().length > 1 && !costAcknowledged();
   function focusComposer() {
     requestAnimationFrame(() => {
@@ -306,7 +306,7 @@ export function ChannelsPage(p: {
       return host;
     }
     if(targets.length) for (const node of nodes) {
-      if(node.parentElement?.closest("pre,code,blockquote,a,.markdown-file-reference")) continue;
+      if(node.parentElement?.closest("pre,code,blockquote,a,.markdown-file-reference,.markdown-code-header")) continue;
       const value=node.data;
       const fragment=document.createDocumentFragment();
       let offset=0;
@@ -368,8 +368,6 @@ export function ChannelsPage(p: {
       try { writeDraft(sessionStorage.getItem(storageKey(id())) ?? ""); } catch { /* memory only */ }
     }
     scrolling.reset();
-    setPreview(undefined);
-    setDraftPreview(undefined);
     setDetailsOpen(false);
     setFocusLimit(0);
     setReply(undefined);
@@ -537,9 +535,9 @@ export function ChannelsPage(p: {
   }
 
   return (
-    <section class="channels-page" classList={{ "with-context": detailsOpen() }} hidden={!p.active}
+    <section class="channels-page" classList={{ "with-context": detailsOpen(), "with-preview": preview.isOpen() }} hidden={!p.active}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !detailsOpen() || document.querySelector("dialog[open]")) return;
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || preview.isOpen() || !detailsOpen() || document.querySelector("dialog[open]")) return;
         event.preventDefault();
         closeDetails();
       }}>
@@ -615,7 +613,7 @@ export function ChannelsPage(p: {
                             </Show>
                             <Show when={message.artifacts?.length}>
                               <div class="message-artifacts"><For each={message.artifacts}>{item =>
-                                <ArtifactTile item={item} open={() => setPreview(item)} />}</For></div>
+                                <ArtifactTile item={item} open={() => preview.openArtifact(item, message.artifacts)} />}</For></div>
                             </Show>
                           </div>
                           <MessageActions content={copyContent(message)} runId={message.runId}
@@ -758,7 +756,7 @@ export function ChannelsPage(p: {
                       event.currentTarget.value = "";
                     }} />
                     <Show when={files().length}><div class="composer-files">
-                      <For each={files()}>{file => <DraftAttachment file={file} open={() => setDraftPreview(file)}
+                      <For each={files()}>{file => <DraftAttachment file={file} open={() => preview.openDraft(file, files())}
                         remove={() => p.w.removeAttachment(file, fileKey())} />}</For>
                     </div></Show>
                     <div class="channel-composer-row">
@@ -790,15 +788,26 @@ export function ChannelsPage(p: {
               </Show>
               </div>
             </div>
-            <Show when={p.active && preview()}>{item => <ArtifactPreview item={item()} close={() => setPreview(undefined)} />}</Show>
-            <Show when={p.active && draftPreview()}>{file => <DraftImagePreview file={file()} files={files()} close={() => setDraftPreview(undefined)} />}</Show>
-            <Show when={p.active && detailsOpen()}>
-              <ChannelDetails focusLimit={focusLimit()} hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
-                const stats = room().stats?.[m.id];
-                return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
-              })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members} memberName={memberName}
-                changed={channelChanged} close={closeDetails} />
-            </Show>
+            <RightPane
+              active={p.active}
+              hasInspector={detailsOpen()}
+              inspector={
+                <Show when={p.active && detailsOpen()}>
+                  <ChannelDetails focusLimit={focusLimit()} hostFor={p.w.hostFor} expected={expectedReaders()} usage={room().messages.flatMap(m => {
+                    const stats = room().stats?.[m.id];
+                    return stats ? [{ ...stats, seq:m.seq, readers:m.audience?.targets.length }] : [];
+                  })} channel={room().channel} agents={p.w.agents()} stateFor={p.w.avatarStateFor} memberThreads={room().members} memberName={memberName}
+                    changed={channelChanged} close={closeDetails} />
+                </Show>
+              }
+              report={p.w.report}
+              insertToDraft={(snippet) => {
+                if (!detail() || detail()?.channel.archivedAt) return false;
+                writeDraft([current(), snippet].filter(Boolean).join("\n\n"));
+                focusComposer();
+                return true;
+              }}
+            />
           </>}
         </Show>
     </section>

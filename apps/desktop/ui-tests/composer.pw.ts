@@ -184,7 +184,7 @@ test("pastes an image, opens it from the transcript and retains it after editing
   await preview.click();
   const draftPreview = page.getByRole("region", { name });
   await expect(draftPreview.getByRole("img")).toBeVisible();
-  await draftPreview.getByRole("button", { name: "关闭图片" }).click();
+  await draftPreview.getByRole("button", { name: "关闭预览" }).click();
   await expect(editor).toHaveValue("Fixture approval: 提早发送的草稿");
   await expect(page.getByRole("button", { name: "移除附件 " + name })).toBeVisible();
   await editor.press("Enter");
@@ -203,13 +203,13 @@ test("pastes an image, opens it from the transcript and retains it after editing
   await expect(row).toContainText("Fixture reply: 已按编辑后的文本处理");
   await row.getByRole("button", { name }).click();
   await expect(page.getByRole("img", { name })).toBeVisible();
-  await page.getByRole("button", { name: "关闭图片" }).click();
+  await page.getByRole("button", { name: "关闭预览" }).click();
   await page.locator(".bot-details-toggle").click();
   await page.locator("#bot-details").getByRole("button", { name: "附件", exact: true }).click();
   const file = page.locator(".context-file").filter({ hasText: name }).first();
   await expect(file.locator("img")).toHaveJSProperty("naturalWidth", 1);
   await file.click();
-  await expect(page.getByRole("dialog", { name })).toBeVisible();
+  await expect(page.getByRole("region", { name })).toBeVisible();
   expect(await page.getByRole("img", { name }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
 });
 
@@ -238,7 +238,7 @@ test("distinguishes pasted screenshots and keeps the names of existing images wh
   expect(new Set(await files.locator("strong").allTextContents()).size).toBe(4);
   await page.screenshot({ path: info.outputPath("image-names.png") });
   await files.filter({ hasText: "验收 (2).png" }).click();
-  const preview = page.getByRole("dialog", { name: "验收 (2).png" });
+  const preview = page.getByRole("region", { name: "验收 (2).png" });
   await expect(preview.locator("a[download]")).toHaveAttribute("download", "验收.png");
 });
 
@@ -605,7 +605,7 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
   await checkFit(0.25);
   await expect(viewer.getByRole("link", { name: "下载" })).toHaveAttribute("download", "image-2.png");
   await page.screenshot({ path: info.outputPath("draft-portrait.png") });
-  await viewer.getByRole("button", { name: "关闭图片" }).click();
+  await viewer.getByRole("button", { name: "关闭预览" }).click();
   await page.getByRole("button", { name: "移除附件 image-6.png" }).click();
 
   await page.route("**/api/conversations?attachmentLimits=1", (route) => route.fulfill({ json: { conversations: [] } }), { times: 1 });
@@ -643,7 +643,7 @@ test("fits and switches draft and sent images in a narrow gallery", async ({ pag
   const download = page.waitForEvent("download");
   await viewer.getByRole("link", { name: "下载" }).click();
   expect((await download).suggestedFilename()).toBe("image-4.png");
-  await viewer.getByRole("button", { name: "关闭图片" }).click();
+  await viewer.getByRole("button", { name: "关闭预览" }).click();
   await page.locator(".composer input[type=file]").setInputFiles({
     name: "broken.png", mimeType: "image/png", buffer: Buffer.from("invalid image data"),
   });
@@ -886,34 +886,18 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   await expect(viewer.getByRole("img")).toBeVisible();
   await expect(editor).toBeVisible();
   await expect(editor).toHaveValue("Fixture reply: 大图中的新回复");
-  await expect(page.locator(".transcript")).toBeHidden();
-  await page.screenshot({ path: info.outputPath("large-image-chat-collapsed.png") });
+  await expect(page.locator(".transcript")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("large-image-chat-split.png") });
   await editor.press("Enter");
   await expect(editor).toBeEmpty();
   await expect(viewer.getByRole("img")).toBeVisible();
-  const history = page.getByRole("button", { name: "展开聊天记录" });
-  await history.click();
   const replies = page.locator(".transcript article.assistant");
   await expect(replies.last().getByText("大图中的新回复", { exact: true })).toBeInViewport();
-  await editor.fill("Fixture reply: 展开状态下发送");
-  await editor.press("Enter");
-  await expect(replies.last().getByText("展开状态下发送", { exact: true })).toBeInViewport();
-  await expect(viewer.getByRole("img")).toBeVisible();
-  await page.screenshot({ path: info.outputPath("large-image-chat-expanded.png") });
-  await page.getByRole("button", { name: "收起聊天记录" }).click();
-  const restingHistory = (await history.boundingBox())!;
   await editor.fill("Fixture hold for follow-up");
   await editor.press("Enter");
   const followUp = page.getByRole("button", { name: "优先发送", exact: true });
   await expect(page.getByRole("button", { name: "停止生成" })).toBeVisible();
-  const activity = page.locator(".composer-activity");
-  await expect(activity).toBeVisible();
-  const runningHistory = (await history.boundingBox())!;
-  expect(runningHistory.y).toBe(restingHistory.y);
-  const status = (await activity.boundingBox())!;
-  expect(status.x + status.width).toBeLessThanOrEqual(runningHistory.x);
-  await page.screenshot({ path: info.outputPath("large-image-bot-running.png") });
-  await history.click();
+  await expect(page.locator(".composer-activity")).toBeVisible();
   await expect(editor).toBeEmpty();
   await editor.fill("Fixture reply: 大图打开时的实时追加");
   const receipt = page.waitForResponse(response =>
@@ -931,9 +915,7 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
     name: "retained.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
   });
   await editor.fill("保留退出前的草稿");
-  await page.getByRole("button", { name: "收起聊天记录" }).click();
-  await expect(page.locator(".transcript")).toBeHidden();
-  await viewer.getByRole("button", { name: "关闭图片" }).click();
+  await viewer.getByRole("button", { name: "关闭预览" }).click();
   await expect(page.locator(".transcript")).toBeVisible();
   await expect(editor).toHaveValue("保留退出前的草稿");
   await expect(page.getByRole("button", { name: "移除附件 retained.png" })).toBeVisible();
@@ -945,11 +927,15 @@ test("keeps the conversation composer mounted in large-image mode and opens new 
   const draftViewer = page.getByRole("region", { name: "retained.png", exact: true });
   await expect(draftViewer.getByRole("img")).toBeVisible();
   await expect(viewer).toHaveCount(0);
-  await history.click();
   await sentImage.click();
   await expect(viewer.getByRole("img")).toBeVisible();
   await expect(draftViewer).toHaveCount(0);
+  // Escape while focused inside composer textarea must NOT close the preview.
+  await editor.focus();
   await editor.press("Escape");
+  await expect(viewer).toBeVisible();
+  await editor.blur();
+  await page.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
   await expect(editor).toHaveValue("保留退出前的草稿");
 });
@@ -1321,7 +1307,7 @@ test("previews file URLs with spaces and balanced parentheses", async ({page}, i
   await expect(reply).toContainText("图)");
   expect(calls).toEqual([base+"效果(终稿).png"]);
   await reply.getByRole("button",{name:"报告"}).click();
-  await expect(page.locator(".artifact-dialog pre")).toHaveText("preview");
+  await expect(page.locator(".right-pane-preview pre")).toHaveText("preview");
   expect(calls.at(-1)).toBe(base+"测试 报告.txt");
   await page.screenshot({path:info.outputPath("message-file.png")});
 });
@@ -1404,7 +1390,7 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
 });
 
 test("expires chat errors five seconds after the latest failure including repeats and dismissals", async ({page},info) => {
-  await page.route("**/api/message-files*", route => route.fulfill({status:403, json:{
+  await page.route("**/api/message-files**", route => route.fulfill({status:500, json:{
     message:route.request().postDataJSON().url.endsWith(".txt") ? "Other error" : "File access denied",
   }}));
   const editor = page.locator(".composer textarea");
@@ -1467,16 +1453,21 @@ test("opens only the clicked local absolute reference without granting inline ac
     expect(requests).toEqual([true]);
     for (const name of ["路径","文件"]) {
       await reply.getByRole("button",{name,exact:true}).click();
-      await expect(page.locator(".artifact-dialog h1")).toHaveText("Click preview");
+      await expect(page.locator(".right-pane-preview h1")).toHaveText("Click preview");
       await page.screenshot({path:info.outputPath(name+".png")});
       await page.keyboard.press("Escape");
     }
     await photo.click();
-    await expect(page.getByRole("dialog",{name:"private.png"}).locator("img")).toHaveJSProperty("naturalWidth",1);
+    await expect(page.getByRole("region",{name:"private.png"}).locator("img")).toHaveJSProperty("naturalWidth",1);
     await page.reload();
     await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
     await reply.getByRole("button",{name:"缺失"}).click();
-    await expect(page.locator(".toast.workspace-alert")).toHaveText("File not found");
+    const missingDialog = page.getByRole("region", { name: "报告 test.md.missing" });
+    await expect(missingDialog.getByRole("alert")).toHaveText("File not found");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await missingDialog.getByRole("button", { name: "复制路径" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(file + ".missing");
+    await page.keyboard.press("Escape");
   } finally { await rm(root,{recursive:true,force:true}); }
 });
 
@@ -1512,5 +1503,12 @@ test("never retries remote message files locally on denial, absence or disconnec
     });
     await expect(button).toBeEnabled();
     expect(local).toEqual([]);
+    if (status === 403 || status === 404) {
+      const dialog = page.locator(".right-pane-preview");
+      await expect(dialog.getByRole("alert")).toHaveText("File unavailable");
+      await expect(dialog.getByRole("button", { name: "复制路径" })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
   }
 });

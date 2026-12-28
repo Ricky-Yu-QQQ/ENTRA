@@ -18,6 +18,8 @@
     "allow-pick-runner-executable",
     "allow-stream-events",
     "allow-close-stream",
+    "allow-open-file-with-system",
+    "allow-reveal-file-in-manager",
     "allow-desktop-update-check",
     "allow-desktop-update-install",
     {

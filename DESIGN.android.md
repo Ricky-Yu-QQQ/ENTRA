@@ -147,3 +147,61 @@ motion:
 - **Usage:** The 7, 30 (default), 90 and 365 day filters change totals and breakdowns. Keep an independent 365-day UTC calendar ending immediately before the exclusive API end. Reuse the annual report for the 365-day totals. Use 2dp corners, neutral empty cells and four #18C964 steps at 25%, 50%, 75% and 100% opacity by fraction of the daily peak. Show a matching 少 / 多 legend. Cache hit rate uses #18C964 on dark surfaces and #08763B on light surfaces. Use the activity waveform for empty usage and sparkles for skills.
 
 - **Goals:** Use a blue pill for active goals. Reserve running indicators for active tasks. Use an 18sp title, 15sp section headings, 14sp body and an outlined edit pill with a pencil icon.
+
+## Markdown Hierarchy, Syntax Highlighting & File Chips
+
+Mobile mirrors the desktop 4-level Markdown hierarchy, 8-color syntax palette, and file-link chip specification using pure Kotlin and Compose drawing without heavy third-party highlighters.
+
+### 4-Level Hierarchy & Lists
+
+- **L1 Body prose:** `#DDDDE1` (dark) / `#242428` (light).
+- **L2 Emphasis (`**bold**`, `h1`–`h4`):** `#FFFFFF` (dark) / `#111112` (light), `SemiBold` (`600`). Heading scale: `h1` `1.26em`, `h2` `1.15em`, `h3` `1.06em`, `h4` `1em`.
+- **L3 Inline code capsule (`` `code` ``):** dark text `#A6B5C9`, fill `#25262B` on bubbles / `#1D1F24` on canvas, border `white/7%`; light text `#3B4C63`, fill `#E6EBF2` on bubbles / `#EEF1F6` on canvas, border `black/7%`. Rendered via `drawBehind` `4dp` rounded capsules with `1dp` border, `0.88em`, `tabular-nums`.
+- **L4 Focal metrics (`` **`code`** ``):** recursive `inStrong` flag distinguishes bold inline code with `#FFFFFF` (dark) / `#0E1116` (light), `SemiBold` (`600`), reusing the L3 capsule fill and border.
+- **Nested lists:** level-1 bullet `•`, level-2+ bullet `◦`, vertical spacing `6dp` (top-level) / `4dp` (nested), markers rendered in secondary text color (`onSurfaceVariant`).
+
+```yaml
+markdown-mobile:
+  dark-body: "#DDDDE1"
+  dark-strong: "#FFFFFF"
+  dark-code-text: "#A6B5C9"
+  dark-strong-code-text: "#FFFFFF"
+  dark-md-code-bg: "#25262B"
+  dark-md-code-bg-canvas: "#1D1F24"
+  dark-code-border: "rgba(255, 255, 255, 0.07)"
+  light-body: "#242428"
+  light-strong: "#111112"
+  light-code-text: "#3B4C63"
+  light-strong-code-text: "#0E1116"
+  light-md-code-bg: "#E6EBF2"
+  light-md-code-bg-canvas: "#EEF1F6"
+  light-code-border: "rgba(0, 0, 0, 0.07)"
+```
+
+### Pure Kotlin Code Highlighting (`CodeSyntaxHighlighter.kt`)
+
+- Single-pass lexical scanner supporting ~28 common languages and aliases, zero external highlighting dependencies.
+- Results cached with `remember`; unknown languages or blocks exceeding `12,000` chars safely degrade to plain text.
+- Preserves existing `>= 600` char code-block collapse (`展开` / `收起`) and adds header language label + `复制` / `已复制` feedback.
+
+```yaml
+syntax-mobile:
+  dark-bg: "#141518"
+  light-bg: "#F5F6F8"
+  keyword: ["#C792EA", "#7C3AED"]
+  string: ["#8FD19E", "#1B7A43"]
+  number-literal: ["#F0B27A", "#B45309"]
+  function-title: ["#8AB4F8", "#1A64B8"]
+  type-class: ["#7DD3C8", "#0E7490"]
+  attr-property: ["#E6C07B", "#9A5B13"]
+  comment-italic: ["#7F8694", "#6B7280"]
+  addition-diff: ["#7CE38B", "#166534"]
+  deletion-diff: ["#F48771", "#B91C1C"]
+```
+
+### File Chips, Line-Number Anchors & Preview Dialog
+
+- Inline `14dp` category-colored glyphs drawn via Compose `Canvas` inside `InlineTextContent` (previewable `file:///` and `/...` links use `#8AB4F8` dark / `#1A64B8` light; relative `./...` references use `#9DA7B8` dark / `#525C6C` light and copy path on tap).
+- Category colors match desktop: image `#C084FC` / `#7C3AED`, video `#60A5FA` / `#2563EB`, audio `#22D3EE` / `#0891B2`, data (`json`/`yaml`/`yml`/`toml`/`csv`/`xml`) `#FBBF24` / `#B45309`, Markdown/doc `#8AB4F8` / `#1A64B8`, PDF `#F87171` / `#DC2626`, source files by language, fallback document `#9CA3AF` / `#6B7280`.
+- Strictly parses and strips trailing `#L10`, `#L10-L20`, `#L10-20` anchors while rejecting `?`, invalid `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters.
+- Preview requests use `POST /api/message-files` (with `inline: false`), highlight source files via `CodeSyntaxHighlighter`, scroll to and highlight the requested line range, and show clear `403` / `404` / `413` error cards with an inverse-pill `复制路径` action.

@@ -34,7 +34,7 @@
 .chat-panel {
   position: relative;
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
@@ -201,6 +201,16 @@
 .assistant-chat-bubble {
   background: var(--bg-bot-reply);
   color: var(--text-bot-reply);
+}
+.feed[data-workbench] .message-turn.assistant:not(.workspace-origin-message) .bubble,
+.process-comment,
+:root[data-reply-background="off"] :is(
+  .message-turn.assistant .bubble,
+  .message-turn.collaboration-message .bubble,
+  .channel-message:not(.channel-user) .channel-bubble,
+  .assistant-chat-bubble
+) {
+  --md-code-surface: var(--md-code-bg-canvas);
 }
 .feed[data-workbench] .message-turn.assistant:not(.workspace-origin-message) .bubble,
 :root[data-reply-background="off"] :is(
@@ -1101,7 +1111,7 @@ details[open].timeline-tasks > .timeline-link {
 }
 .channels-page { position: relative; }
 .channels-page[hidden] { display: none; }
-.channel-room { flex-direction: column; background: var(--bg-canvas); }
+.channel-room { flex: 1 1 0; flex-direction: column; background: var(--bg-canvas); }
 .channel-details-toggle > .channel-avatar { --channel-avatar-size: var(--chat-title-avatar-size); }
 .channel-details-toggle[aria-expanded="false"] > .bot-details-hint { display: block; }
 .channel-feed {
@@ -1394,51 +1404,6 @@ details[open].timeline-tasks > .timeline-link {
 }
 
 
-.chat-image-mode > .chat-identity-bar,
-.chat-history-collapsed > .transcript { display: none; }
-.chat-image-viewer {
-  flex: 1 1 55%;
-  min-height: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  margin: 8px var(--chat-gutter) 4px;
-  padding: 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  background: var(--bg-surface);
-}
-.chat-image-viewer .modal-head { margin-bottom: 6px; }
-.chat-image-viewer .modal-head h2 { font-size: 13px; }
-.chat-image-mode > .transcript { flex: 1 1 28%; min-height: 0; }
-.chat-image-mode > .transcript .feed { padding-block: 12px; }
-.chat-image-mode .chat-dock::before { display: none; }
-.chat-image-mode .composer { margin-bottom: 8px; }
-.chat-image-mode .composer :is(textarea, .inline-draft) { max-height: 80px; }
-.chat-image-history {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin-inline: auto;
-  padding: 6px 10px;
-  color: var(--text-secondary);
-}
-.chat-image-history:hover { color: var(--text); }
-.chat-image-history[aria-expanded="true"] > svg { rotate: 180deg; }
-/* Keep the history button under the pointer when an image stays open
-   and a run starts or finishes between mouse-down and mouse-up. */
-.chat-history-collapsed { --history-toggle-width: min(40%, 260px); }
-.chat-history-collapsed:has(.chat-dock > .composer-activity:first-child) > .chat-image-history {
-  max-width: var(--history-toggle-width);
-}
-.chat-history-collapsed .chat-image-history > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-history-collapsed .chat-dock > .composer-activity:first-child {
-  position: absolute;
-  bottom: 100%;
-  left: max(var(--chat-gutter), (100% - var(--chat-flow-width)) / 2);
-  width: calc((min(100% - 2 * var(--chat-gutter), var(--chat-flow-width)) - var(--history-toggle-width)) / 2);
-  padding-block: 4px;
-}
 .queued-chat-prompts {
   width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
   max-height: min(128px, 20vh);
@@ -1582,24 +1547,59 @@ details[open].timeline-tasks > .timeline-link {
 }
 
 .message-file-link {
-  max-width: 100%; padding: 0; border: 0; background: none; font: inherit;
-  color: var(--accent); cursor: pointer; text-decoration: underline; overflow-wrap: anywhere;
+  appearance: none;
+  display: inline;
+  max-width: 100%;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  color: var(--md-file-link);
+  text-align: start;
+  cursor: pointer;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.message-file-link:hover:not(:disabled),
+.message-file-link:focus-visible {
+  background: var(--md-file-link-hover);
+}
+.message-file-link:has(> img) {
+  padding: 0;
+  background: transparent;
 }
 .message-file-link img { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; }
 
+.markdown-web-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-inline-start: 3px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  vertical-align: -3px;
+  cursor: pointer;
+}
+.markdown-web-trigger:hover,
+.markdown-web-trigger:focus-visible {
+  background: var(--md-file-link-hover);
+  border-color: var(--border-subtle);
+  color: var(--md-file-link);
+}
+
 .wake-controls {
   width: min(var(--chat-flow-width), calc(100% - 2 * var(--chat-gutter)));
-  margin: 0 auto 4px;
+  margin: 0 auto 6px;
   max-height: 28vh;
   overflow: auto;
-  font-size: 12px;
-  color: var(--text-secondary);
 }
-.wake-controls article { background: var(--bg-sidebar); border-radius: 14px; padding: 10px 14px; margin-bottom: 6px; }
-.wake-controls strong { color: var(--text); margin-right: 12px; }
-.wake-controls summary { cursor: pointer; padding: 6px 0; }
-.wake-controls details { overflow-wrap: anywhere; }
-.wake-controls button, .wake-controls input { color: var(--text); background: var(--control); border-radius: 12px; padding: 5px 10px; margin-right: 6px; }
-.wake-controls input { width: 84px; margin-left: 8px; }
-.wake-controls > button { background: transparent; color: inherit; }
-.wake-controls button:hover { background: var(--bg-surface-hover); }
