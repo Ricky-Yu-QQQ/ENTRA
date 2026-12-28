@@ -1,3 +1,4 @@
 <paths>
     <cache-path name="verified-updates" path="android-updates/" />
+    <cache-path name="preview-share" path="preview-share/" />
 </paths>

@@ -147,3 +147,117 @@ motion:
 - **Usage:** The 7, 30 (default), 90 and 365 day filters change totals and breakdowns. Keep an independent 365-day UTC calendar ending immediately before the exclusive API end. Reuse the annual report for the 365-day totals. Use 2dp corners, neutral empty cells and four #18C964 steps at 25%, 50%, 75% and 100% opacity by fraction of the daily peak. Show a matching 少 / 多 legend. Cache hit rate uses #18C964 on dark surfaces and #08763B on light surfaces. Use the activity waveform for empty usage and sparkles for skills.
 
 - **Goals:** Use a blue pill for active goals. Reserve running indicators for active tasks. Use an 18sp title, 15sp section headings, 14sp body and an outlined edit pill with a pencil icon.
+
+## Markdown Hierarchy, Syntax Highlighting & File Chips
+
+Mobile mirrors the desktop 4-level Markdown hierarchy, 8-color syntax palette, and file-link chip specification using pure Kotlin and Compose drawing without heavy third-party highlighters.
+
+### 4-Level Hierarchy & Lists
+
+- **L1 Body prose:** `#DDDDE1` (dark) / `#242428` (light).
+- **L2 Emphasis (`**bold**`, `h1`–`h4`):** `#FFFFFF` (dark) / `#111112` (light), `SemiBold` (`600`). Heading scale: `h1` `1.26em`, `h2` `1.15em`, `h3` `1.06em`, `h4` `1em`.
+- **L3 Inline code capsule (`` `code` ``):** dark text `#A6B5C9`, fill `#25262B` on bubbles / `#1D1F24` on canvas, border `white/7%`; light text `#3B4C63`, fill `#E6EBF2` on bubbles / `#EEF1F6` on canvas, border `black/7%`. Rendered via `drawBehind` `4dp` rounded capsules with `1dp` border, `0.88em`, `tabular-nums`.
+- **L4 Focal metrics (`` **`code`** ``):** recursive `inStrong` flag distinguishes bold inline code with `#FFFFFF` (dark) / `#0E1116` (light), `SemiBold` (`600`), reusing the L3 capsule fill and border.
+- **Nested lists:** level-1 bullet `•`, level-2+ bullet `◦`, vertical spacing `6dp` (top-level) / `4dp` (nested), markers rendered in secondary text color (`onSurfaceVariant`).
+
+```yaml
+markdown-mobile:
+  dark-body: "#DDDDE1"
+  dark-strong: "#FFFFFF"
+  dark-code-text: "#A6B5C9"
+  dark-strong-code-text: "#FFFFFF"
+  dark-md-code-bg: "#25262B"
+  dark-md-code-bg-canvas: "#1D1F24"
+  dark-code-border: "rgba(255, 255, 255, 0.07)"
+  light-body: "#242428"
+  light-strong: "#111112"
+  light-code-text: "#3B4C63"
+  light-strong-code-text: "#0E1116"
+  light-md-code-bg: "#E6EBF2"
+  light-md-code-bg-canvas: "#EEF1F6"
+  light-code-border: "rgba(0, 0, 0, 0.07)"
+```
+
+### Pure Kotlin Code Highlighting (`CodeSyntaxHighlighter.kt`)
+
+- Single-pass lexical scanner supporting ~28 common languages and aliases, zero external highlighting dependencies.
+- Results cached with `remember`; unknown languages or blocks exceeding `12,000` chars safely degrade to plain text.
+- Preserves existing `>= 600` char code-block collapse (`展开` / `收起`) and adds header language label + `复制` / `已复制` feedback.
+
+```yaml
+syntax-mobile:
+  dark-bg: "#141518"
+  light-bg: "#F5F6F8"
+  keyword: ["#C792EA", "#7C3AED"]
+  string: ["#8FD19E", "#1B7A43"]
+  number-literal: ["#F0B27A", "#B45309"]
+  function-title: ["#8AB4F8", "#1A64B8"]
+  type-class: ["#7DD3C8", "#0E7490"]
+  attr-property: ["#E6C07B", "#9A5B13"]
+  comment-italic: ["#7F8694", "#6B7280"]
+  addition-diff: ["#7CE38B", "#166534"]
+  deletion-diff: ["#F48771", "#B91C1C"]
+```
+
+### File Chips, Line-Number Anchors & Preview Dialog
+
+- Inline `14dp` category-colored glyphs drawn via Compose `Canvas` inside `InlineTextContent` (previewable `file:///` and `/...` links use `#8AB4F8` dark / `#1A64B8` light; relative `./...` references use `#9DA7B8` dark / `#525C6C` light and copy path on tap).
+- Category colors match desktop: image `#C084FC` / `#7C3AED`, video `#60A5FA` / `#2563EB`, audio `#22D3EE` / `#0891B2`, data (`json`/`yaml`/`yml`/`toml`/`csv`/`xml`) `#FBBF24` / `#B45309`, Markdown/doc `#8AB4F8` / `#1A64B8`, PDF `#F87171` / `#DC2626`, source files by language, fallback document `#9CA3AF` / `#6B7280`.
+- Strictly parses and strips trailing `#L10`, `#L10-L20`, `#L10-20` anchors while rejecting `?`, invalid `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters.
+- Preview requests use `POST /api/message-files` (with `inline: false`) or `POST /api/message-files/streams` for Range-streamed audio/video, highlight source files via `CodeSyntaxHighlighter`, scroll to and highlight the requested line range, and show clear `403` / `404` / `413` error cards with an inverse-pill `复制路径` action.
+
+## Full-Screen Preview, Streaming Media & Web Reader
+
+Mobile intentionally avoids a desktop right-side split preview pane. Images, attachments, message files, streaming audio/video, and external web articles all share a unified full-screen preview container (`FullScreenPreviewContainer`) that respects system bars and supports header drag-down dismissal.
+
+### Lifecycle & Cancellation Boundaries
+
+- Closing a preview or switching conversations (`remember(chat)`) unmounts the active preview immediately, pauses and releases any active `MediaPlayer`, detaches `TextureView` `Surface`, aborts in-flight OkHttp calls via `awaitCancellable()` / `cancel()`, and sends a best-effort `DELETE /api/message-files/streams/:id` cleanup for temporary streams.
+- App pause (`Lifecycle.Event.ON_PAUSE`) pauses active media playback immediately.
+
+### Enhanced Image Viewer
+
+- Low-contrast transparency checkerboard behind raster images and safe SVG previews: dark `#1A1A1E` / `#232329`, light `#F0F0F3` / `#E4E4E9` (`12dp` tiles).
+- Two-finger pinch zoom (`1x`–`8x`), double-tap smooth zoom (`1x` ↔ `2.5x` toward tap focal point), clamped drag panning recalculated across `0°` / `90°` / `180°` / `270°` rotations, smooth `180ms` ±90° rotation controls, and fit-to-window reset.
+- Multi-image attachments use `HorizontalPager`; single-finger horizontal swipes page naturally at `1x` zoom and lock to panning once zoomed in (`> 1.01x`).
+
+### Structured, Code & Safe SVG Preview
+
+- Reuses the `#374` 4-level Markdown hierarchy, 8-color syntax palette, `JetBrains Mono` `tabular-nums` line-number gutter, and line-anchor auto-scroll/highlight.
+- **Markdown:** `渲染` / `源码` toggle (defaults to `源码` when a `#L` line anchor is present).
+- **Code / Text:** Syntax highlighting, line numbers, soft-wrap / horizontal-scroll toggle, and one-tap copy (`复制` / `已复制`).
+- **Diff / Patch:** Line-numbered unified diff view with addition (`#7CE38B` / `#166534`), deletion (`#F48771` / `#B91C1C`), hunk, and header tinting.
+- **JSON / NDJSON:** `格式化` (2-space indented with key/item/line summary) / `源码` toggle with safe fallback for oversized (`> 200k` chars) or non-standard JSONC files.
+- **CSV / TSV:** RFC-4180 `表格` (row-numbered horizontally scrollable grid, capped at 500 rows × 50 cols with truncation notice) / `源码` toggle.
+- **SVG:** `安全预览` / `源码` toggle. Rendered via a pure-Kotlin zero-DTD XML parser onto Compose `Canvas` over the checkerboard with zoom/pan/rotation.
+
+### Range-Streaming Audio & Video
+
+- Audio and video attachments/files stream directly through the authenticated Tailnet-aware `OkHttpClient` via `GET / HEAD /api/artifacts/:id` (or `/api/message-files/streams/:id` with `404` fallback to `POST /api/message-files` artifact IDs), using `Accept-Ranges: bytes`, `206 Partial Content`, and `416` EOF handling through `MediaDataSource` with a bounded 256 KiB × 12 chunk LRU cache (~3 MiB RAM cap). Large media files are never buffered as base64 in memory.
+- Provides play/pause, scrubbing `Slider` with independent drag state, `-10s` / `+10s` seek (using `SEEK_CLOSEST` on Android 8+), mute toggle, `tabular-nums` timestamps, and clear error cards with retry and fallback actions (`外部应用打开`, `分享`, `保存文件`).
+
+### External Web Reader Mode
+
+- Tapping external `http(s)://` links (including Markdown links and bare URLs with trailing punctuation stripped, excluding credentialed or non-HTTP schemes) opens `WebReaderSheet` calling `POST /api/web-reader` with device Bearer auth.
+- Renders extracted article content natively via `MessageText` (title, `siteName`, `byline`, selectable `finalUrl`, amber truncation notice when `truncated: true`, and in-sheet back navigation history).
+- Covers all server failure codes (`invalid_url`, `blocked_address`, `response_too_large`, `login_required`, `anti_bot_blocked`, `unsupported_content_type`, `unextractable_content`, `too_many_requests`, `too_many_redirects`, `fetch_failed`, `timeout`) plus `404`/offline inside a `14dp` error card with clear Chinese explanations, retry, and a one-tap inverse-pill `在外部浏览器打开` button.
+
+### Security Boundaries
+
+- **SVG safety:** No `WebView` and no JavaScript execution. `<!DOCTYPE>` / `<!ENTITY>` / processing instructions are ignored (eliminating XXE). Active/external tags (`script`, `foreignObject`, `iframe`, `object`, `embed`, `applet`, `style`, SMIL animation tags, `handler`, `listener`, media tags), all `on*` event attributes, non-local `href` / `xlink:href` / `src` / `action` URLs, and dangerous inline `style` expressions (`url(...)`, `expression(...)`, `javascript:`, `@import`) are stripped and flagged with an amber notice banner.
+- **Web Reader safety:** Never loads or executes raw HTML or remote scripts; only sanitized server-extracted Markdown is rendered natively. External browser launch validates `http`/`https` without embedded credentials.
+- **External open & share:** Streams files to app-private `cacheDir/preview-share/` and grants scoped read-only `content://` URIs via `FileProvider` (`FLAG_GRANT_READ_URI_PERMISSION`), never passing device Bearer tokens to external apps.
+
+```yaml
+preview-mobile:
+  dark-checker-a: "#1A1A1E"
+  dark-checker-b: "#232329"
+  light-checker-a: "#F0F0F3"
+  light-checker-b: "#E4E4E9"
+  media-chunk-bytes: 262144
+  media-cache-chunks: 12
+  csv-max-rows: 500
+  csv-max-cols: 50
+  svg-max-nodes: 2000
+  svg-max-depth: 64
+```

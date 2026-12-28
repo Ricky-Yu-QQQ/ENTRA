@@ -27,7 +27,7 @@ const referenceFields = new Set([
   "targetRunId", "messageId", "editableMessageId", "focusMessageId",
 ]);
 const referenceLists = new Set(["memberIds", "targetAgentIds", "waitingConversationIds", "artifactIds", "taskIds", "routineIds", "unavailableConversationIds"]);
-const idMaps = new Set(["notifications", "previews", "replySeqs", "replyParts", "replyPositions", "traceRefs", "promptFailures", "usages"]);
+const idMaps = new Set(["notifications", "previews", "replySeqs", "replyParts", "replyPositions", "replyTargets", "traceRefs", "promptFailures", "usages"]);
 const opaqueFields = new Set([
   "a2uiSurfaces", "surface", "args", "output", "parameters", "interaction", "availableDecisions", "traceSteps", "avatarDesign", "cloudIdentity",
 ]);
@@ -41,7 +41,7 @@ export function routedRequest(resource: string, body: unknown) {
   if (segments[0] === "channels") return { resource, body };
   const params = new URLSearchParams(query);
   const fields = body && typeof body === "object" && !Array.isArray(body) ? Object.entries(body) : [];
-  const bodyScope = fields.flatMap(([key, value]) => bodyRoutes.has(key) || path === "message-files" && key === "messageId" ? [value] : []);
+  const bodyScope = fields.flatMap(([key, value]) => bodyRoutes.has(key) || (path === "message-files" || path === "message-files/streams") && key === "messageId" ? [value] : []);
   const scope = [...segments, ...params.values(), ...bodyScope]
     .map(parseWorkspaceItemId).find(Boolean);
   if (!scope) return { resource, body };
@@ -66,7 +66,7 @@ export function addressWorkspaceData<T>(hostId: string, value: T): T {
     if (Array.isArray(value)) return value.map((item) => visit(item, parent));
     if (!value || typeof value !== "object") return value;
     const fields = value as Record<string, unknown>;
-    if (parent && idMaps.has(parent)) return Object.fromEntries(Object.entries(fields).map(([id, item]) => [qualify(id), parent === "notifications" ? visit(item) : item]));
+    if (parent && idMaps.has(parent)) return Object.fromEntries(Object.entries(fields).map(([id, item]) => [qualify(id), parent === "notifications" || parent === "replyTargets" ? visit(item) : item]));
     const recordId = "agentId" in fields || "authorAgentId" in fields || "conversationId" in fields || "mimeType" in fields || "spaceId" in fields ||
       "workspacePath" in fields || "leadAgentId" in fields || "taskId" in fields || "runId" in fields ||
       "seq" in fields && ("type" in fields || "role" in fields) ||

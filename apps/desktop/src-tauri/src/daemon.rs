@@ -19,6 +19,9 @@ use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 use uuid::Uuid;
 
 const MAX_CHAT_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;
+const MEDIA_DEFAULT_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const MEDIA_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOCAL_FILE_PATH_LEN: usize = 4096;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Workspace {
@@ -580,6 +583,245 @@ impl Daemon {
             stream.take();
         }
     }
+
+    pub(crate) async fn handle_media_scheme_request(
+        &self,
+        webview_label: &str,
+        request: &tauri::http::Request<Vec<u8>>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        if webview_label != "main" {
+            return media_error_response(403, "Main window required");
+        }
+        if request.uri().query().is_some() {
+            return media_error_response(403, "Query strings are not allowed");
+        }
+        let range = request
+            .headers()
+            .get("range")
+            .and_then(|value| value.to_str().ok());
+        self.media_proxy(request.method().as_str(), request.uri().path(), range)
+            .await
+    }
+
+    pub(crate) async fn media_proxy(
+        &self,
+        method: &str,
+        path: &str,
+        range: Option<&str>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        let verb = match method {
+            "GET" => Method::GET,
+            "HEAD" => Method::HEAD,
+            _ => return media_error_response(405, "Method Not Allowed"),
+        };
+        if let Err(message) = validate_media_proxy_path(path) {
+            return media_error_response(403, message);
+        }
+        let mut request = match self.workspace_request(verb.clone(), path) {
+            Ok(builder) => builder,
+            Err(_) => return media_error_response(503, "Local workspace is not connected"),
+        };
+        if let Some(value) = bound_media_range(range) {
+            request = request.header("Range", value);
+        }
+        let mut response = match request.send().await {
+            Ok(resp) => resp,
+            Err(_) => return media_error_response(502, "Daemon connection interrupted"),
+        };
+        let status = response.status().as_u16();
+        let mut builder = tauri::http::Response::builder()
+            .status(status)
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Disposition", "attachment");
+        for name in ["content-type", "content-range", "accept-ranges"] {
+            if let Some(value) = response.headers().get(name).and_then(|v| v.to_str().ok()) {
+                builder = builder.header(name, value);
+            }
+        }
+        if verb == Method::HEAD {
+            if let Some(value) = response
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+            {
+                builder = builder.header("content-length", value);
+            }
+            return builder
+                .body(Vec::new())
+                .expect("valid media response");
+        }
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len().saturating_add(chunk.len()) > MEDIA_MAX_RESPONSE_BYTES {
+                        return media_error_response(
+                            413,
+                            "Requested media range exceeds proxy chunk limit",
+                        );
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => return media_error_response(502, "Failed reading media stream"),
+            }
+        }
+        builder = builder.header("content-length", body.len().to_string());
+        builder.body(body).expect("valid media response")
+    }
+}
+
+fn media_error_response(status: u16, message: &str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(message.as_bytes().to_vec())
+        .unwrap()
+}
+
+pub(crate) fn validate_media_proxy_path(path: &str) -> Result<(), &'static str> {
+    if path.contains(['?', '#', '\\']) || path.contains("..") {
+        return Err("Invalid media path");
+    }
+    let id = path
+        .strip_prefix("/api/artifacts/")
+        .or_else(|| path.strip_prefix("/api/message-files/streams/"))
+        .ok_or("Media path is not allowed")?;
+    if id.contains('/') || Uuid::parse_str(id).is_err() {
+        return Err("Invalid media identifier");
+    }
+    Ok(())
+}
+
+pub(crate) fn bound_media_range(range: Option<&str>) -> Option<String> {
+    let raw = range?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let spec = raw
+        .strip_prefix("bytes=")
+        .or_else(|| raw.strip_prefix("BYTES="))
+        .map(str::trim);
+    let Some(spec) = spec else {
+        return Some(raw.to_owned());
+    };
+    if spec.contains(',') {
+        return Some(raw.to_owned());
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return Some(raw.to_owned());
+    };
+    if start_str.is_empty() || !start_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(raw.to_owned());
+    }
+    let Ok(start) = start_str.parse::<u64>() else {
+        return Some(raw.to_owned());
+    };
+    if end_str.is_empty() {
+        let end = start.saturating_add(MEDIA_DEFAULT_CHUNK_BYTES - 1);
+        return Some(format!("bytes={start}-{end}"));
+    }
+    if !end_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(raw.to_owned());
+    }
+    let Ok(end) = end_str.parse::<u64>() else {
+        return Some(raw.to_owned());
+    };
+    let max_end = start.saturating_add(MEDIA_MAX_RESPONSE_BYTES as u64 - 1);
+    if end > max_end {
+        return Some(format!("bytes={start}-{max_end}"));
+    }
+    Some(raw.to_owned())
+}
+
+fn has_uri_scheme(raw: &str) -> bool {
+    let Some((scheme, _)) = raw.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    scheme.len() >= 2
+        && first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+}
+
+pub(crate) fn validate_local_file_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() || raw.len() > MAX_LOCAL_FILE_PATH_LEN {
+        return Err("无效的本地文件路径".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("文件路径包含非法控制字符".into());
+    }
+    let candidate = if raw
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+    {
+        let parsed = Url::parse(raw).map_err(|_| "无效的文件链接")?;
+        if parsed.host_str().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("仅支持本地文件路径".into());
+        }
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| "无法解析本地文件路径")?;
+        if path.to_string_lossy().chars().any(char::is_control) {
+            return Err("文件路径包含非法控制字符".into());
+        }
+        path
+    } else if has_uri_scheme(raw) {
+        return Err("仅支持本地文件路径".into());
+    } else if raw.starts_with("//") || raw.starts_with("\\\\") {
+        return Err("不支持网络路径".into());
+    } else {
+        PathBuf::from(raw)
+    };
+    if !candidate.is_absolute() {
+        return Err("需要本地绝对路径".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(prefix)) = candidate.components().next() {
+            if matches!(
+                prefix.kind(),
+                Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) | Prefix::DeviceNS(_)
+            ) {
+                return Err("不支持网络或设备路径".into());
+            }
+        }
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err("路径不允许包含上级目录跳转".into());
+    }
+    let meta = match fs::symlink_metadata(&candidate) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err("文件不存在".into());
+        }
+        Err(_) => return Err("无法访问目标文件".into()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("不支持打开符号链接".into());
+    }
+    if !meta.is_file() {
+        return Err("目标不是本地文件".into());
+    }
+    let canonical = dunce::canonicalize(&candidate).map_err(|_| "无法解析目标文件".to_owned())?;
+    let canonical_meta = fs::metadata(&canonical).map_err(|_| "无法访问目标文件".to_owned())?;
+    if !canonical_meta.is_file() {
+        return Err("目标不是本地文件".into());
+    }
+    Ok(canonical)
 }
 
 #[derive(Deserialize)]
@@ -886,6 +1128,32 @@ pub async fn stream_events(
 #[tauri::command]
 pub fn close_stream(daemon: State<'_, Daemon>, id: u32) {
     daemon.close_stream(id);
+}
+
+#[tauri::command]
+pub fn open_file_with_system<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    path: String,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Main window required".into());
+    }
+    let canonical = validate_local_file_path(&path)?;
+    tauri_plugin_opener::open_path(&canonical, None::<&str>)
+        .map_err(|_| "无法使用系统默认应用打开文件".to_owned())
+}
+
+#[tauri::command]
+pub fn reveal_file_in_manager<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    path: String,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Main window required".into());
+    }
+    let canonical = validate_local_file_path(&path)?;
+    tauri_plugin_opener::reveal_item_in_dir(&canonical)
+        .map_err(|_| "无法在文件管理器中定位文件".to_owned())
 }
 
 #[cfg(test)]

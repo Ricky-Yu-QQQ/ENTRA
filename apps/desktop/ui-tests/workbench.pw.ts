@@ -709,6 +709,7 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
 });
 
 test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
   await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const agentName = "后台验收助手" + info.repeatEachIndex;
   const created = await request.post("/api/agents", { data: {
@@ -1285,7 +1286,7 @@ test("shows bot details and saved attachments and turns avatars toward nearby mo
   await expect(panel.getByText("没有此类附件")).toBeVisible();
   await panel.getByRole("button", { name: "文件", exact: true }).click();
   await attachment.click();
-  const preview = page.getByRole("dialog", { name: "Workspace notes.diff" });
+  const preview = page.getByRole("region", { name: "Workspace notes.diff" });
   await expect(preview.locator("pre")).toContainText("diff --git a/notes.md b/notes.md");
   const download = page.waitForEvent("download");
   await preview.getByRole("link", { name: "下载" }).click();

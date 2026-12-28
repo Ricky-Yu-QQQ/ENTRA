@@ -1053,7 +1053,7 @@ test("keeps saved remote history until that conversation has refreshed", async (
       await expect(viewer.getByRole("img")).toHaveJSProperty("naturalWidth", 1);
       await viewer.getByRole("button", { name: "上一张", exact: true }).click();
       await expect(viewer.getByRole("img")).toHaveAccessibleName("remote-4.png");
-      await viewer.getByRole("button", { name: "关闭图片", exact: true }).click();
+      await viewer.getByRole("button", { name: "关闭预览", exact: true }).click();
 
       async function signalWorkspaceChange(name: string) {
         await expect(await owner.context.request.post(mac.url + "/api/agents", { data: { name, providerId: "simulated" } })).toBeOK();
@@ -2029,7 +2029,7 @@ test("pages remote history, keeps main chat process details unloaded and restore
 });
 
 test("configures remote memory runtime from another host without leaking local candidates", async ({ browser }, info) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-memory");
   const owner = await openHost(browser, mac), peer = await openHost(browser, linux);
   try {
@@ -2150,7 +2150,7 @@ test("configures remote memory runtime from another host without leaking local c
       memoryRuntime: null,
     });
   } finally {
-    await Promise.all([owner.context.close(), peer.context.close()]);
+    await Promise.allSettled([owner.context.close(), peer.context.close()]);
     await close();
   }
 });

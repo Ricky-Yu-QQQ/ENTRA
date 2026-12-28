@@ -1,4 +1,4 @@
-import { AutomaticWakes } from "./automatic-wakes";
+import { AutomaticWakeBanner } from "./automatic-wakes";
 import { UsageRing } from "./usage-ring";
 import { createChatScroll } from "./chat-scroll";
 import { TaskRow } from "./task-row";
@@ -19,7 +19,8 @@ import {
   X,
 } from "./icons";
 import { Markdown } from "./markdown";
-import { ArtifactPreview, ArtifactTile, DraftAttachment, DraftImagePreview, isPreviewImage } from "./artifact-preview";
+import { ArtifactTile, DraftAttachment, isPreviewImage } from "./artifact-preview";
+import { usePreview } from "./preview";
 import { AssistantChatPane } from "./assistant-chat";
 import { botColor, resolveAvatarColor } from "./avatar";
 import { parseWorkspaceItemId, type ArtifactRef, type AssistantInteraction, type MemoryItem, type Task, type Message, type WorkspaceDelegation } from "@entra/contracts";
@@ -30,6 +31,7 @@ import { continueOrderedList, trackDraftDeletions } from "./chat-editor";
 import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
+import { resolveReplyPreview, stripInteractionPrefix } from "./reply-preview";
 import { elapsedBetween, RunProcess, TraceReading, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
@@ -42,10 +44,7 @@ export type MessageFocus = {
 };
 
 function messageText(message: Message): string {
-  const peer = message.assistantInteraction;
-  if (!peer) return message.content;
-  const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
-  return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+  return stripInteractionPrefix(message.content, message.assistantInteraction);
 }
 
 const timestampGap = 30 * 60_000;
@@ -147,35 +146,10 @@ export function Chat(p: {
   let lastId = "",
     unreadOnOpen: string | undefined,
     composing = false;
-  const [artifact, setArtifact] = createSignal<ArtifactRef>();
-  const [previewImage, setPreviewImage] = createSignal<{ file: File } | { item: ArtifactRef; items: ArtifactRef[] }>();
-  const [historyExpanded, setHistoryExpanded] = createSignal(false);
-  const imageMode = () => !!previewImage();
-  const historyVisible = () => !imageMode() || historyExpanded();
-  const scrolling = createChatScroll(() => scroll, () => p.active && historyVisible(), () => {
+  const preview = usePreview();
+  const scrolling = createChatScroll(() => scroll, () => p.active, () => {
     if (w.hasOlder() && !w.loadingOlder() && !w.olderFailed()) void earlier();
   });
-  const historyToggle = () => historyExpanded() ? t("收起聊天记录", "Collapse chat history") : t("展开聊天记录", "Expand chat history");
-
-  function openImage(image: NonNullable<ReturnType<typeof previewImage>>) {
-    if (!imageMode()) {
-      scrolling.remember();
-      setHistoryExpanded(false);
-    }
-    setPreviewImage(image);
-  }
-  function closeImage() {
-    setPreviewImage(undefined);
-    surface()?.focus({ preventScroll: true });
-  }
-  createEffect(on(historyVisible, (visible) => {
-    if (!visible) return;
-    const frame = requestAnimationFrame(() => {
-      if (scrolling.state.follow) scrolling.toEnd();
-      else scrolling.toOffset(scrolling.state.lastOffset);
-    });
-    onCleanup(() => cancelAnimationFrame(frame));
-  }, { defer: true }));
   const workbench = createMemo(() => w.threadFor(w.id())?.kind === "side");
   const [assistantChat, setAssistantChat] = createSignal<{
     conversationId: string; messageId: string; trigger: HTMLButtonElement;
@@ -450,6 +424,7 @@ export function Chat(p: {
     return true;
   }
   async function jump(messageId: string, partIndex?: number) {
+    scrolling.state.follow = false;
     while (!messagesById().has(messageId) && w.hasOlder()) {
       if (!await earlier()) return;
     }
@@ -468,10 +443,7 @@ export function Chat(p: {
       </button>
     );
   }
-  createEffect(on(() => [w.id(), p.active], () => {
-    setArtifact(undefined);
-    setPreviewImage(undefined);
-    setHistoryExpanded(false);
+  createEffect(on(() => `${w.id()}\0${p.active}`, () => {
     setAssistantChat(undefined);
     setEditing(undefined);
     mentions.dismiss();
@@ -569,7 +541,7 @@ export function Chat(p: {
           scrolling.reset();
           unreadOnOpen = unread();
         }
-        if (!active || !historyVisible() || (!scrolling.state.follow && previous?.[0])) return;
+        if (!active || (!scrolling.state.follow && previous?.[0])) return;
         const frame = requestAnimationFrame(() => {
           if (!p.active) return;
           if (unreadOnOpen && jumpToMessage(scroll, unreadOnOpen)) {
@@ -626,33 +598,10 @@ export function Chat(p: {
         if (p.active && writable() && !assistantChat() && w.agent()) void attach(Array.from(event.dataTransfer.files));
       }}
       data-bot-tone={resolveAvatarColor(w.agent()?.avatarId, w.agent()?.id)}
-      classList={{ "chat-image-mode": imageMode(), "chat-history-collapsed": !historyVisible() }}
-      onKeyDown={(event) => {
-        if (imageMode() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !composing &&
-            !(event.target instanceof Element && event.target.closest("dialog[open]"))) {
-          event.stopPropagation();
-          closeImage();
-        }
-      }}
       style={{ "--bot-color": botColor(w.agent()) }}>
       <header class="chat-identity-bar">
         <div class="chat-header-row" classList={{ "native-chat-header": native }} data-tauri-drag-region>{p.identity}</div>
       </header>
-      <Show when={previewImage()} keyed>
-        {(image) => "file" in image
-          ? <DraftImagePreview file={image.file} files={w.attachments()} close={closeImage} />
-          : <ArtifactPreview item={image.item} items={image.items} close={closeImage} inline />}
-      </Show>
-      <Show when={imageMode()}>
-        <button class="chat-image-history" type="button" aria-label={historyToggle()} aria-expanded={historyExpanded()}
-          onClick={() => {
-            if (historyExpanded()) scrolling.remember();
-            setHistoryExpanded(!historyExpanded());
-          }}>
-          <span><Show when={w.chat()} fallback={w.agent()?.name}>{(conversation) => w.chatTitle(conversation())}</Show></span>
-          <ChevronDown size={15} aria-hidden="true" />
-        </button>
-      </Show>
       <div
         ref={scroll}
         class="transcript"
@@ -706,10 +655,7 @@ export function Chat(p: {
                 const inlineImage = (text: string) => m.role === "user" && !!m.replyToMessageId && !!text &&
                   m.artifacts?.length === 1 && isPreviewImage(m.artifacts[0].mimeType);
                 const attachment = (item: ArtifactRef, compact = false) =>
-                  <ArtifactTile item={item} compact={compact} open={() => {
-                    if (isPreviewImage(item.mimeType)) openImage({ item, items: m.artifacts });
-                    else setArtifact(item);
-                  }} />;
+                  <ArtifactTile item={item} compact={compact} open={() => preview.openArtifact(item, m.artifacts)} />;
                 const previous = () => messagesById().get(timeline().ids[i() - 1]);
                 const next = () => messagesById().get(timeline().ids[i() + 1]);
                 const runId = () => m.runId ?? peer()?.traceRunId;
@@ -729,12 +675,12 @@ export function Chat(p: {
                 };
                 const openLinkedMessage = () => openLinkedInteraction(peer());
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
-                const workspaceResult = () => {
-                  const interaction = original()?.assistantInteraction;
-                  return m.role === "assistant" && interaction?.kind === "reply" && interaction.workspaceTitle &&
-                    !interaction.taskNeedsUserInput &&
-                    interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
-                };
+                const replyPreview = () => resolveReplyPreview(
+                  m,
+                  original(),
+                  m.replyToMessageId ? w.replyTarget(m.replyToMessageId) : undefined,
+                  { agentId: w.agent()?.id, agentName: w.agent()?.name || t("助手", "Assistant"), hasOlder: w.hasOlder() },
+                );
                 const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
                   || (partIndex === 0 && unread() === m.id);
                 const actions = (text = body, partIndex?: number) => {
@@ -767,16 +713,14 @@ export function Chat(p: {
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
-                      <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput && !workspaceResult()?.taskId}>
-                        <ReplyPreview author={original() ? author(original()!) : undefined}
-                          content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
-                            : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
-                          jump={original() || w.hasOlder() ? () => {
-                            const result = workspaceResult();
-                            if (result) openLinkedInteraction(result);
-                            else jump(m.replyToMessageId!, m.replyToPart?.index);
+                      <Show when={replyPreview()}>{(preview) => (
+                        <ReplyPreview author={preview().author} content={preview().content}
+                          jump={preview().canJump ? () => {
+                            const linked = preview().openInteraction;
+                            if (linked) openLinkedInteraction(linked);
+                            else void jump(m.replyToMessageId!, m.replyToPart?.index);
                           } : undefined} />
-                      </Show>
+                      )}</Show>
                       <div class="message-line">
                         <div class="message-content">
                           <Show when={text()}>
@@ -1048,8 +992,8 @@ export function Chat(p: {
           </Show>
         </div>
       </Show>
-      <Show when={p.active && !imageMode() && w.id() && !dot() && !disconnected() && !parseWorkspaceItemId(w.id()) && w.threadFor(w.id())?.kind==="main"}>
-        <AutomaticWakes revision={w.revision()} running={!!w.running()} />
+      <Show when={p.active && w.id() && !dot() && !disconnected() && !parseWorkspaceItemId(w.id()) && w.threadFor(w.id())?.kind==="main"}>
+        <AutomaticWakeBanner revision={w.revision()} running={!!w.running()} />
       </Show>
       <Show when={!execution() && w.sending() && !w.stopping()}>
         <div class="composer-activity" role="status">{t("发送中…", "Sending…")}</div>
@@ -1139,7 +1083,7 @@ export function Chat(p: {
         )}</Show>
         <Show when={w.attachments().length}>
           <div class="composer-files">
-            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => openImage({ file })}
+            <For each={w.attachments()}>{(file) => <DraftAttachment file={file} open={() => preview.openDraft(file, w.attachments())}
               remove={() => { w.removeAttachment(file); surface().focus(); }} />}</For>
           </div>
         </Show>
@@ -1190,9 +1134,6 @@ export function Chat(p: {
       </form>
       </Show>
       </div>
-      <Show when={artifact()} keyed>
-        {(item) => <ArtifactPreview item={item} close={() => setArtifact(undefined)} />}
-      </Show>
       <Show when={editing()} keyed>{(message) =>
         <ReprocessMessage message={message} close={() => setEditing(undefined)} submit={w.reprocess} />
       }</Show>

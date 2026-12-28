@@ -226,7 +226,7 @@ test("sends a channel attachment without text and downloads the original bytes",
   await expect(tile).toBeVisible();
   await page.screenshot({ path: info.outputPath("group-files.png") });
   await tile.click();
-  const preview = page.getByRole("dialog", { name: file.name });
+  const preview = page.getByRole("region", { name: file.name });
   await expect(preview).toContainText("ENTRA 群聊文件");
   const downloading = page.waitForEvent("download");
   await preview.locator("a[download]").click();

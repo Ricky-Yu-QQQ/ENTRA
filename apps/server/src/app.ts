@@ -1,13 +1,17 @@
 import { WakeSettingsSchema, WakeControlSchema } from "@entra/contracts";
 import {conversationNotifications,deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
+import { isolatedDiagnosticFromError } from "./isolated-codex.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
 import { taskLedger } from "@entra/core";
 import { privateWork } from "./private-work.js";
 import { firstReceipt } from "./first-receipt.js";
-import { sendArtifact } from "./execution-files.js";
-import { readMessageFile } from "./message-files.js";
+import { sendArtifact, sendStoredArtifact } from "./execution-files.js";
+import { openMessageFile, readMessageFile, reopenVerifiedFile } from "./message-files.js";
+import { MessageFileStreamRegistry } from "./message-file-streams.js";
+import { sendFileHandleRange } from "./range-stream.js";
+import { createWebReader, WebReaderError } from "./web-reader.js";
 import { delimiter } from "node:path";
 import { processEvent, processQuery, processView } from "./process-view.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -77,7 +81,7 @@ export interface EntraServerOptions {
   dataDir?: string;
   webDir?: string;
   simulatedProviders?: boolean;
-  logger?: boolean;
+  logger?: boolean | { stream: NodeJS.WritableStream };
   authToken?: string;
   localDebug?: boolean;
   allowedHosts?: readonly string[];
@@ -313,6 +317,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     pluginTimeout: 180_000,
     routerOptions: { maxParamLength: 193 },
     logger: options.logger ? {
+      ...(typeof options.logger === "object" ? options.logger : {}),
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
   });
@@ -321,6 +326,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     throw Error("Found an isolated execution.sqlite. Preserve this directory and select the original ENTRA data directory before starting.");
   }
   const artifacts = new RunArtifacts(files);
+  const messageFileStreams = new MessageFileStreamRegistry();
   let dot = options.externalChat;
   let dotId: string | undefined;
   let worker: PersonalWorker | undefined;
@@ -541,7 +547,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     void completion.then(remove, remove);
     return job;
   };
-  const logDreamError = (err: unknown) => { app.log.warn({ err }, "Background Dream run failed"); };
+  const logDreamError = (err: unknown, cancelled = false) => {
+    const diagnostic = isolatedDiagnosticFromError(err, cancelled);
+    if (diagnostic.category === "cancelled") {
+      app.log.info({ diagnostic }, "Background memory consolidation cancelled");
+      return;
+    }
+    app.log.warn({ diagnostic }, "Background memory consolidation failed");
+  };
 
   // Admin and paired devices are credentials for the same local workspace user.
   const memoryContexts = (agentId?: string) => agentId === undefined
@@ -590,7 +603,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
       agents = createAgentService(database, files, { ...options, acpProviders });
-      nativeMemory = new NativeMemory(agents,database,signal);
+      nativeMemory = new NativeMemory(agents, database, signal, {
+        excludedLocalPorts: () => {
+          const address = app.server.address();
+          return address && typeof address === "object"
+            ? new Set([address.port])
+            : new Set();
+        },
+      });
       runnerUpdates = new RunnerUpdates(files, agents, !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1"), options.runnerFetch);
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
@@ -899,17 +919,22 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             return;
           }
           void Promise.resolve().then(async () => {
+            if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
             if (runtime) await validateRuntimeModel(agents,runtime);
+            if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
             const backgroundProvider = runtime && adapter ? memoryProvider(runtime,job.signal,agentId,conversationId) : undefined;
             if (runtime && !backgroundProvider) throw new Error("Missing memory runtime");
-            return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider,
+            return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider, signal: job.signal,
             range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
           }).completion;
           }).catch(error => {
-            jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
-            if (!job.signal.aborted) logDreamError(error);
+            const diagnostic = isolatedDiagnosticFromError(error, job.signal.aborted);
+            if (diagnostic.category !== "cancelled") {
+              jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
+            }
+            logDreamError(error, job.signal.aborted);
           });
         }, Math.min(idleMs, 5000)).unref();
       }
@@ -962,6 +987,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     };
     try {
       clearInterval(dreamTimer);
+      messageFileStreams.clear();
       idleJobs?.stop();
       await Promise.allSettled(compacting);
       await stop(stopIngress);
@@ -1106,6 +1132,24 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const { url } = parseBody(z.object({ url: z.string().max(4096).url().regex(/^https?:\/\//i) }).strict(), request.body);
       reply.header("Cache-Control", "no-store");
       return previewLink(url);
+    });
+    const readWebPage = createWebReader();
+    routes.post("/api/web-reader", { bodyLimit: 8192 }, async (request, reply) => {
+      const { url } = parseBody(z.object({ url: z.string().trim().min(1).max(4096) }).strict(), request.body);
+      reply.header("Cache-Control", "no-store");
+      try {
+        return await readWebPage(url);
+      } catch (error) {
+        if (error instanceof WebReaderError) {
+          return reply.code(error.statusCode).send({
+            code: error.code,
+            message: error.message,
+            url,
+            ...(error.finalUrl ? { finalUrl: error.finalUrl } : {}),
+          });
+        }
+        throw error;
+      }
     });
     const personalStatus = () => ({
       mode: worker ? "worker" : dot ? "external" : localDebug ? "debug" : "available",
@@ -2131,8 +2175,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       try {
         return { run: await completion };
       } catch (error) {
-        request.log.warn({ err: error, runId: run.id }, "Dream run failed");
-        throw new ServiceError(502, `Dream run ${run.id} failed`);
+        const diagnostic = isolatedDiagnosticFromError(error);
+        request.log.warn({ diagnostic }, "Dream run failed");
+        throw new ServiceError(502, "Dream run consolidation failed");
       }
     }
     routes.post("/api/dream/trigger", (request, reply) => {
@@ -2468,34 +2513,103 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       if (!run) throw new ServiceError(404, "Run not found");
       return { run: { id: run.id, taskId: run.taskId } };
     });
-    routes.post<{ Querystring: { open?: string } }>("/api/message-files", async (request,reply) => {
+    const resolveMessageFileAccess = async (
+      request: FastifyRequest,
+      messageId: string,
+      inline: boolean,
+      openQuery?: string,
+    ) => {
       requireAdmin(request);
-      const {messageId,url,inline} = parseBody(z.object({
-        messageId:z.string().uuid(), url:z.string().max(4096), inline:z.boolean(),
-      }).strict(),request.body);
       const message = database!.getMessage(messageId);
       const channel = database!.getChannelMessage(messageId);
       const runId = message?.runId ?? channel?.runId;
       const run = runId && database!.getTaskRun(runId);
-      if (privacy.hidden(runId) || privacy.hidden(message?.conversationId)) throw new ServiceError(404,"File not found");
+      if (privacy.hidden(runId) || privacy.hidden(message?.conversationId)) throw new ServiceError(404, "File not found");
       if (!run || (message ? message.role !== "assistant" || message.conversationId !== run.conversationId
           : !channel?.authorAgentId || channel.authorAgentId !== run.agentId))
-        throw new ServiceError(403,"Unverified file source");
+        throw new ServiceError(403, "Unverified file source");
       const roots = (process.env.ENTRA_MESSAGE_FILE_ROOTS ?? "").split(delimiter);
       const workspace = run.worktreePath || database!.getConversation(run.conversationId)?.workspacePath;
       if (workspace && !request.headers["x-entra-receipt"]) roots.push(workspace);
-      const localOpen = !inline && request.query.open === "local" && !request.headers["x-entra-receipt"]
+      const localOpen = !inline && openQuery === "local" && !request.headers["x-entra-receipt"]
         && isLocalDebugRequest(request, app.server.address()) && (localDebug || await canDebugLocally(getPort()));
-      const file = await readMessageFile(message?.content ?? channel!.content,url,roots,inline,localOpen);
+      return {
+        content: message?.content ?? channel!.content,
+        roots,
+        localOpen,
+        runId: run.id,
+        conversationId: message?.conversationId,
+      };
+    };
+    routes.post<{ Querystring: { open?: string } }>("/api/message-files", async (request,reply) => {
+      const {messageId,url,inline} = parseBody(z.object({
+        messageId:z.string().uuid(), url:z.string().max(4096), inline:z.boolean(),
+      }).strict(),request.body);
+      const access = await resolveMessageFileAccess(request, messageId, inline, request.query.open);
+      const file = await readMessageFile(access.content,url,access.roots,inline,access.localOpen);
       reply.header("Cache-Control","no-store");
       if (inline) return {src:"data:"+file.mime+";base64,"+file.buffer.toString("base64")};
       // A local selection is private to this response, never a shareable artifact.
       if (file.privatePreview) return {name:file.name,mimeType:file.mime,content:file.buffer.toString("base64")};
       return artifacts.importArtifact(file.name,"file",file.buffer,file.mime,maxChatAttachmentBytes);
     });
-    routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", ({ params, query }, reply) => {
-      return sendArtifact(reply, artifacts.read(params.id), query.encoding);
+    routes.post<{ Querystring: { open?: string } }>("/api/message-files/streams", async (request, reply) => {
+      const { messageId, url } = parseBody(z.object({
+        messageId: z.string().uuid(),
+        url: z.string().max(4096),
+      }).strict(), request.body);
+      const access = await resolveMessageFileAccess(request, messageId, false, request.query.open);
+      const opened = await openMessageFile(access.content, url, access.roots, false, access.localOpen);
+      await opened.handle.close().catch(() => undefined);
+      reply.header("Cache-Control", "no-store");
+      return messageFileStreams.register({
+        path: opened.path,
+        dev: opened.dev,
+        ino: opened.ino,
+        name: opened.name,
+        mimeType: opened.mime,
+        sizeBytes: opened.size,
+        privatePreview: opened.privatePreview,
+        runId: access.runId,
+        conversationId: access.conversationId,
+      });
     });
+    const serveMessageFileStream = async (
+      request: FastifyRequest<{ Params: { id: string } }>,
+      reply: FastifyReply,
+    ) => {
+      requireAdmin(request);
+      const entry = messageFileStreams.get(request.params.id);
+      if (!entry) throw new ServiceError(404, "File not found");
+      if (privacy.hidden(entry.runId) || privacy.hidden(entry.conversationId)) {
+        throw new ServiceError(404, "File not found");
+      }
+      if (entry.privatePreview) {
+        const localAllowed = !request.headers["x-entra-receipt"]
+          && isLocalDebugRequest(request, app.server.address())
+          && (localDebug || await canDebugLocally(getPort()));
+        if (!localAllowed) throw new ServiceError(403, "File access denied");
+      }
+      const reopened = await reopenVerifiedFile(entry);
+      return sendFileHandleRange(request, reply, {
+        handle: reopened.handle,
+        size: reopened.size,
+        mimeType: entry.mimeType,
+      });
+    };
+    routes.get<{ Params: { id: string } }>("/api/message-files/streams/:id", { exposeHeadRoute: false }, serveMessageFileStream);
+    routes.head<{ Params: { id: string } }>("/api/message-files/streams/:id", serveMessageFileStream);
+    routes.delete<{ Params: { id: string } }>("/api/message-files/streams/:id", (request, reply) => {
+      requireAdmin(request);
+      messageFileStreams.delete(request.params.id);
+      return reply.code(204).send();
+    });
+    const serveArtifact = (
+      request: FastifyRequest<{ Params: { id: string }; Querystring: { encoding?: string } }>,
+      reply: FastifyReply,
+    ) => sendStoredArtifact(request, reply, files, request.params.id, request.query.encoding);
+    routes.get<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", { exposeHeadRoute: false }, serveArtifact);
+    routes.head<{ Params: { id: string }; Querystring: { encoding?: string } }>("/api/artifacts/:id", serveArtifact);
     routes.get<{ Params: { id: string } }>("/api/approvals/:id/memory", ({ params }, reply) => {
       reply.header("Cache-Control", "no-store");
       return conversations.getMemoryApprovalPreview(params.id);

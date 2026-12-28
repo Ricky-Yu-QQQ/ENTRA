@@ -1,9 +1,43 @@
 import { createHash } from "node:crypto";
-import type { Message, ReplyPosition, TraceStep } from "@entra/contracts";
+import type { Message, ReplyPosition, ReplyTarget, TraceStep } from "@entra/contracts";
 import { ServiceError } from "@entra/core";
 
 export function traceVersion(steps: TraceStep[]) {
   return createHash("sha256").update(JSON.stringify(steps)).digest("hex");
+}
+
+function stripInteractionPrefix(message: Message): string {
+  const peer = message.assistantInteraction;
+  if (!peer) return message.content;
+  const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
+  return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+}
+
+export function toReplyTarget(message: Message): ReplyTarget {
+  const body = stripInteractionPrefix(message);
+  return {
+    role: message.role,
+    content: Array.from(body).slice(0, 240).join(""),
+    ...(message.artifacts.length && {
+      attachmentCount: message.artifacts.length,
+      firstAttachmentName: message.artifacts[0]?.name,
+    }),
+    ...(message.assistantInteraction && { assistantInteraction: message.assistantInteraction }),
+  };
+}
+
+function collectReplyTargets(all: readonly Message[], visible: readonly Message[]): Record<string, ReplyTarget> {
+  const visibleIds = new Set(visible.map(message => message.id));
+  const needed = new Set<string>();
+  for (const message of visible) {
+    if (message.replyToMessageId && !visibleIds.has(message.replyToMessageId)) needed.add(message.replyToMessageId);
+  }
+  if (!needed.size) return {};
+  const targets: Record<string, ReplyTarget> = {};
+  for (const message of all) {
+    if (needed.has(message.id)) targets[message.id] = toReplyTarget(message);
+  }
+  return targets;
 }
 
 // Offsets refer to the whole authenticated prefix, never to the size of the client's window.
@@ -34,7 +68,9 @@ export function historyPage(messages: Message[], parts: Record<string, string[]>
       traceRefs[message.id] = { version: traceVersion(steps), count: steps.length };
       return { ...message, traceSteps: [] };
     }) : rows;
+    const replyTargets = collectReplyTargets(messages, visible);
     return { messages: visible, ...(compact && { traceRefs }), ...(historyVersion && { historyVersion, from }),
+      ...(Object.keys(replyTargets).length && { replyTargets }),
       replyParts: parts, replyPositions: positions };
   }
   const end = page.before ? messages.findIndex(m => m.id === page.before) : messages.length;
@@ -58,9 +94,12 @@ export function historyPage(messages: Message[], parts: Record<string, string[]>
     start--;
   }
   const pick = <T>(map: Record<string, T>) => Object.fromEntries(rows.flatMap(({ id }) => Object.hasOwn(map, id) ? [[id, map[id]]] : []));
+  const visible = rows.reverse();
+  const replyTargets = collectReplyTargets(messages, visible);
   return {
-    messages: rows.reverse(), ...(historyVersion && { historyVersion, from: start === lower ? lower : 0 }),
+    messages: visible, ...(historyVersion && { historyVersion, from: start === lower ? lower : 0 }),
     pageStart: start, traceRefs: refs,
+    ...(Object.keys(replyTargets).length && { replyTargets }),
     replyParts: pick(parts), replyPositions: pick(positions),
   };
 }

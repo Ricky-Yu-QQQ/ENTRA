@@ -35,22 +35,22 @@ test("previews image and UTF-8 attachments, and downloads binary files intact", 
   await details.getByRole("button", { name: "附件", exact: true }).click();
   await details.getByRole("button", { name: "媒体", exact: true }).click();
   await details.getByRole("button", { name: /像素\.png/u }).click();
-  const image = page.getByRole("dialog", { name: "像素.png" });
+  const image = page.getByRole("region", { name: "像素.png" });
   try { await expect(image.getByRole("status")).toHaveText("正在读取文件…"); }
   finally { releaseImage.resolve(); }
   await expect(image.getByRole("img", { name: "像素.png" })).toHaveJSProperty("naturalWidth", 1);
   await page.screenshot({ path: info.outputPath("artifact-image.png") });
-  await image.getByRole("button", { name: "关闭" }).click();
+  await image.getByRole("button", { name: "关闭预览" }).click();
 
   await details.getByRole("button", { name: "文件", exact: true }).click();
   await details.getByRole("button", { name: /记录\.bin/u }).click();
-  await expect(page.getByRole("dialog", { name: "记录.bin" }).locator("pre")).toHaveText("归档记录");
+  await expect(page.getByRole("region", { name: "记录.bin" }).locator("pre")).toHaveText("归档记录");
   await page.keyboard.press("Escape");
   await details.getByRole("button", { name: /运行日志\.bin/u }).click();
-  await expect(page.getByRole("dialog", { name: "运行日志.bin" }).getByText("保存后可打开此文件。")).toBeVisible();
+  await expect(page.getByRole("region", { name: "运行日志.bin" }).getByText("保存后可打开此文件。")).toBeVisible();
   await page.keyboard.press("Escape");
   await details.getByRole("button", { name: /归档\.bin/u }).click();
-  const binary = page.getByRole("dialog", { name: "归档.bin" });
+  const binary = page.getByRole("region", { name: "归档.bin" });
   await expect(binary.getByText("保存后可打开此文件。")).toBeVisible();
   const downloaded = page.waitForEvent("download");
   await binary.getByRole("link", { name: "下载" }).click();
@@ -59,8 +59,8 @@ test("previews image and UTF-8 attachments, and downloads binary files intact", 
   expect(await readFile(await file.path())).toEqual(files[2].bytes);
   await page.keyboard.press("Escape");
   await details.getByRole("button", { name: /过期记录\.txt/u }).click();
-  await expect(page.getByRole("dialog", { name: "过期记录.txt" }).getByRole("alert")).toHaveText("附件已过期");
-  await expect(page.getByRole("dialog", { name: "过期记录.txt" }).getByRole("link", { name: "下载" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "过期记录.txt" }).getByRole("alert")).toHaveText("附件已过期");
+  await expect(page.getByRole("region", { name: "过期记录.txt" }).getByRole("link", { name: "下载" })).toHaveCount(0);
 });
 
 test("opens transcript media in the preview and keeps large videos out of the inline player", async ({ page, request }) => {
@@ -117,7 +117,7 @@ test("opens transcript media in the preview and keeps large videos out of the in
   await expect(long.locator("video")).toHaveCount(0);
   expect(mediaRequests).toEqual(["clip"]);
   await long.click();
-  const player = page.getByRole("dialog", { name: "完整录像.webm" }).locator("video");
+  const player = page.getByRole("region", { name: "完整录像.webm" }).locator("video");
   await expect(player).toHaveJSProperty("videoWidth", 16);
   await expect(player).toHaveJSProperty("controls", true);
   expect(mediaRequests).toEqual(["clip", "long-clip"]);
@@ -126,7 +126,7 @@ test("opens transcript media in the preview and keeps large videos out of the in
   const recording = transcript.getByRole("button", { name: "录音.wav", exact: true });
   await expect(recording).toContainText("2.0 KB");
   await recording.click();
-  await expect(page.getByRole("dialog", { name: "录音.wav" }).locator("audio")).toHaveJSProperty("duration", 0.01);
+  await expect(page.getByRole("region", { name: "录音.wav" }).locator("audio")).toHaveJSProperty("duration", 0.01);
   await page.keyboard.press("Escape");
   const missing = transcript.getByRole("button", { name: "失效附件.png", exact: true });
   await expect(missing.locator("img")).toHaveCount(0);

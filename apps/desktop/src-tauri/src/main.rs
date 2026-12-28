@@ -101,6 +101,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("entra-media", |ctx, req, responder| {
+            let (label, app) = (ctx.webview_label().to_owned(), ctx.app_handle().clone());
+            tauri::async_runtime::spawn(async move {
+                responder.respond(app.state::<daemon::Daemon>().handle_media_scheme_request(&label, &req).await);
+            });
+        })
         .setup(move |app| {
             #[cfg(windows)]
             windows_tray::install(app.handle())?;
@@ -195,6 +201,8 @@ fn desktop_commands<R: tauri::Runtime>(
         daemon::pick_runner_executable,
         daemon::stream_events,
         daemon::close_stream,
+        daemon::open_file_with_system,
+        daemon::reveal_file_in_manager,
         desktop_updates::desktop_update_check,
         desktop_updates::desktop_update_install,
     ]
@@ -203,3 +211,7 @@ fn desktop_commands<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "tests/ipc.rs"]
 mod ipc_tests;
+
+#[cfg(test)]
+#[path = "tests/csp.rs"]
+mod csp_tests;

@@ -20,7 +20,12 @@ import javax.net.SocketFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -28,6 +33,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
@@ -38,6 +44,36 @@ internal class ApiError(val status: Int, message: String) : IOException(message)
 internal class TailnetLogin(val url: HttpUrl) : IOException("请登录 Tailscale 后重新连接工作区")
 
 internal data class PairedWorkspace(val credentials: Credentials, val connection: Connection)
+internal data class MediaProbeResult(val totalSize: Long, val mimeType: String?, val supportsRanges: Boolean)
+internal data class WebReaderHttpResult(val status: Int, val body: String)
+
+private val contentRangeTotalRegex = Regex("^bytes\\s+(?:\\*|\\d+-\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
+
+internal fun parseContentRangeTotal(header: String?): Long? {
+    val value = header?.trim() ?: return null
+    val match = contentRangeTotalRegex.matchEntire(value) ?: return null
+    return match.groupValues[1].toLongOrNull()?.takeIf { it >= 0L }
+}
+
+internal suspend fun Call.awaitCancellable(): Response = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation {
+        runCatching { cancel() }
+    }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (cont.isActive) cont.resumeWithException(e)
+        }
+
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        override fun onResponse(call: Call, response: Response) {
+            if (cont.isActive) {
+                cont.resume(response) { response.close() }
+            } else {
+                response.close()
+            }
+        }
+    })
+}
 
 private fun HttpUrl.isLocal() = host in setOf("127.0.0.1", "localhost", "::1", "10.0.2.2")
 
@@ -211,9 +247,10 @@ internal class Connection(
     private val readClient = client.newBuilder().retryOnConnectionFailure(true).build()
 
     private fun request(path: String, query: Map<String, String> = emptyMap()): Request.Builder {
+        val cleanPath = path.trimStart('/')
         val url = host.newBuilder().apply {
             encodedPath(host.encodedPath.trimEnd('/') + "/")
-            path.split('/').forEach(::addPathSegment)
+            if (cleanPath.isNotEmpty()) cleanPath.split('/').forEach(::addPathSegment)
             query.forEach(::addQueryParameter)
         }.build()
         return Request.Builder().url(url).apply { token?.let { header("Authorization", "Bearer $it") } }
@@ -288,6 +325,131 @@ internal class Connection(
                 if (source.request(8L * 1024 * 1024 + 1)) null else decodeAttachment(source.readByteArray(), maxSide)
             }
         }
+
+    fun readArtifactBytes(id: String, maxBytes: Long = 8L * 1024 * 1024): ByteArray? =
+        readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "无法读取文件内容（${response.code}）")
+            response.body?.source()?.let { source ->
+                if (source.request(maxBytes + 1)) null else source.readByteArray()
+            }
+        }
+
+    fun readMessageFile(messageId: String, url: String): JSONObject =
+        call("api/message-files", json("messageId" to messageId, "url" to url, "inline" to false))
+
+    suspend fun readImageCancellable(id: String, maxSide: Int) =
+        readClient.newCall(request("api/artifacts/$id").build()).awaitCancellable().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "无法预览图片")
+            response.body?.source()?.let { source ->
+                if (source.request(8L * 1024 * 1024 + 1)) null else decodeAttachment(source.readByteArray(), maxSide)
+            }
+        }
+
+    suspend fun readPathBytesCancellable(path: String, maxBytes: Long = 8L * 1024 * 1024): ByteArray? =
+        readClient.newCall(request(path).build()).awaitCancellable().use { response ->
+            if (!response.isSuccessful) {
+                val raw = response.body?.string().orEmpty()
+                val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
+                throw ApiError(response.code, detail ?: "无法读取文件内容（${response.code}）")
+            }
+            response.body?.source()?.let { source ->
+                if (source.request(maxBytes + 1)) null else source.readByteArray()
+            }
+        }
+
+    suspend fun streamPathToFile(path: String, output: java.io.OutputStream): Long =
+        readClient.newCall(request(path).build()).awaitCancellable().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "附件下载失败（${response.code}）")
+            val body = response.body ?: throw IOException("附件为空")
+            body.byteStream().use { input -> input.copyTo(output) }
+        }
+
+    suspend fun probePath(path: String): MediaProbeResult {
+        val headRequest = request(path).head().build()
+        val headResult = readClient.newCall(headRequest).awaitCancellable().use { response ->
+            if (!response.isSuccessful) {
+                val detail = if (response.code == 404) "文件不存在" else "无法访问媒体资源（${response.code}）"
+                throw ApiError(response.code, detail)
+            }
+            val length = response.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+            val mime = response.header("Content-Type")?.substringBefore(';')?.trim()?.takeIf(String::isNotBlank)
+            val supportsRanges = response.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+            if (length != null) MediaProbeResult(length, mime, supportsRanges) else null
+        }
+        if (headResult != null) return headResult
+
+        val rangeRequest = request(path).header("Range", "bytes=0-0").build()
+        return readClient.newCall(rangeRequest).awaitCancellable().use { response ->
+            if (response.code != 200 && response.code != 206) {
+                throw ApiError(response.code, "无法探测媒体大小（${response.code}）")
+            }
+            val mime = response.header("Content-Type")?.substringBefore(';')?.trim()?.takeIf(String::isNotBlank)
+            val supportsRanges = response.code == 206 ||
+                response.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+            val total = if (response.code == 206) {
+                parseContentRangeTotal(response.header("Content-Range"))
+            } else {
+                response.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+            } ?: throw ApiError(502, "服务端未返回媒体大小")
+            MediaProbeResult(total, mime, supportsRanges)
+        }
+    }
+
+    fun openRangeCall(path: String, start: Long, endInclusive: Long): Call =
+        readClient.newCall(request(path).header("Range", "bytes=$start-$endInclusive").build())
+
+    suspend fun readMessageFileCancellable(messageId: String, url: String): JSONObject {
+        val body = json("messageId" to messageId, "url" to url, "inline" to false)
+        val req = request("api/message-files")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return client.newCall(req).awaitCancellable().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
+                throw ApiError(response.code, detail ?: "请求失败（${response.code}）")
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
+    suspend fun openMessageFileStreamCancellable(messageId: String, url: String): JSONObject {
+        val body = json("messageId" to messageId, "url" to url)
+        val req = request("api/message-files/streams")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return client.newCall(req).awaitCancellable().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = runCatching { JSONObject(raw).string("message") ?: JSONObject(raw).string("error") }.getOrNull()
+                throw ApiError(response.code, detail ?: "请求失败（${response.code}）")
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }
+    }
+
+    fun closeMessageFileStreamAsync(streamId: String) {
+        val cleanId = streamId.trim()
+        if (cleanId.isEmpty()) return
+        val req = request("api/message-files/streams/$cleanId").delete().build()
+        client.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = Unit
+            override fun onResponse(call: Call, response: Response) { response.close() }
+        })
+    }
+
+    suspend fun readWebPageCancellable(url: String): WebReaderHttpResult {
+        val readerClient = client.newBuilder()
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val req = request("api/web-reader")
+            .post(json("url" to url).toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return readerClient.newCall(req).awaitCancellable().use { response ->
+            WebReaderHttpResult(response.code, response.body?.string().orEmpty())
+        }
+    }
 
     fun artifact(id: String, output: java.io.OutputStream) {
         readClient.newCall(request("api/artifacts/$id").build()).execute().use { response ->

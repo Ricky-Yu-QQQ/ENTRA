@@ -12,7 +12,17 @@ import {
   Quote,
   RefreshCw,
 } from "./icons";
-import type { Agent, DreamProposal, DreamRun, MemoryItem, MemoryScope, MemoryType } from "@entra/contracts";
+import {
+  DreamRunDiagnosticSchema,
+  type Agent,
+  type DreamProposal,
+  type DreamRun,
+  type IsolatedRunErrorCategory,
+  type IsolatedRunTerminationCause,
+  type MemoryItem,
+  type MemoryScope,
+  type MemoryType,
+} from "@entra/contracts";
 import { api, ApiError } from "./api";
 import { t } from "./preferences";
 import { IconButton, Modal, options, textField } from "./ui";
@@ -280,7 +290,7 @@ export function AgentMemory(p: AgentSectionProps) {
 }
 
 type Proposal = DreamProposal & { createdMemoryId?: string };
-type Run = Omit<DreamRun, "proposals"> & { failureReason?: string; proposals: Proposal[] };
+type Run = Omit<DreamRun, "proposals"> & { proposals: Proposal[] };
 const triggerName = (v: DreamRun["trigger"]) =>
   ({
     manual: t("手动整理", "Manual"),
@@ -288,7 +298,12 @@ const triggerName = (v: DreamRun["trigger"]) =>
     event: t("对话后整理", "After conversation"),
   })[v];
 const runState = (v: DreamRun["status"]) =>
-  ({ running: t("整理中", "Running"), completed: t("已完成", "Completed"), failed: t("失败", "Failed") })[v];
+  ({
+    running: t("整理中", "Running"),
+    completed: t("已完成", "Completed"),
+    failed: t("失败", "Failed"),
+    cancelled: t("已取消", "Cancelled"),
+  })[v] ?? t("失败", "Failed");
 const actionName = (v: Proposal["action"]) =>
   ({ create: t("新建", "Create"), update: t("更新", "Update"), delete: t("删除", "Delete") })[v];
 const runTitle = (r: Run) => triggerName(r.trigger) + " · " + date(r.startedAt);
@@ -312,8 +327,78 @@ const auditReasons: Record<string, readonly [string, string]> = {
     "The shared text does not appear in the cited evidence",
   ],
   run_failed: ["本次整理执行失败", "The consolidation run failed"],
+  daemon_restarted: ["daemon_restarted", "daemon_restarted"],
+  run_cancelled: ["本次整理已取消", "The consolidation run was cancelled"],
+  isolated_non_zero_exit: ["隔离执行以非零状态退出", "Isolated run exited with non-zero status"],
+  isolated_signal_terminated: ["隔离执行被信号终止", "Isolated run was terminated by a signal"],
+  isolated_timeout: ["隔离执行超时", "Isolated run timed out"],
+  isolated_cancelled: ["隔离执行已取消", "Isolated run was cancelled"],
+  isolated_output_limit_exceeded: ["隔离执行输出超出限制", "Isolated run exceeded the output limit"],
+  isolated_invalid_output: ["隔离执行返回无效结果", "Isolated run returned an invalid response"],
+  isolated_unknown: ["隔离执行异常中断", "Isolated run ended with an unknown error"],
 };
-const auditReason = (key: string) => (Object.hasOwn(auditReasons, key) ? t(...auditReasons[key]) : key);
+const auditReason = (key: string) =>
+  Object.hasOwn(auditReasons, key)
+    ? t(...auditReasons[key])
+    : t("本次整理执行失败", "The consolidation run failed");
+
+const categoryLabels: Record<IsolatedRunErrorCategory, readonly [string, string]> = {
+  non_zero_exit: ["非零退出", "Non-zero exit"],
+  signal_terminated: ["信号终止", "Terminated by signal"],
+  timeout: ["超时", "Timeout"],
+  cancelled: ["主动取消", "Cancelled"],
+  output_limit_exceeded: ["输出超限", "Output limit exceeded"],
+  invalid_output: ["输出无效", "Invalid output"],
+  unknown: ["未知", "Unknown"],
+};
+const terminationCauseLabels: Record<IsolatedRunTerminationCause, readonly [string, string]> = {
+  timeout: ["超时", "Timeout"],
+  cancelled: ["主动取消", "Cancelled"],
+  output_limit_exceeded: ["输出超限", "Output limit exceeded"],
+};
+function diagnosticEntries(raw: unknown): [string, string][] {
+  const parsed = DreamRunDiagnosticSchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const d = parsed.data;
+  const entries: [string, string][] = [
+    [t("错误分类", "Error category"), t(...categoryLabels[d.category])],
+    [
+      t("退出码", "Exit code"),
+      d.exitCodeMissing || d.exitCode === null ? t("缺失", "Missing") : String(d.exitCode),
+    ],
+    [
+      t("终止信号", "Signal"),
+      d.signalUnknown
+        ? t("未知信号", "Unknown signal")
+        : d.signalMissing || d.signal === null
+          ? t("缺失", "Missing")
+          : d.signal,
+    ],
+  ];
+  if (d.firstTerminationCause !== null) {
+    entries.push([
+      t("首个终止原因", "First termination cause"),
+      t(...terminationCauseLabels[d.firstTerminationCause]),
+    ]);
+  }
+  return entries;
+}
+function launchErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return t("无权发起这次记忆整理", "Not authorized to start consolidation");
+    if (error.status === 404) return t("找不到目标助手或来源对话", "Target agent or conversation not found");
+    if (error.status === 409) {
+      if (error.message === "已有整理任务正在运行" || error.message === "A consolidation run is already active") {
+        return t("已有整理任务正在运行", "A consolidation run is already active");
+      }
+      if (error.message === "Dot manages its own memory") {
+        return t("该助手自行管理记忆", "This agent manages its own memory");
+      }
+      return t("当前配置暂不支持发起记忆整理", "Memory consolidation is unavailable for this configuration");
+    }
+  }
+  return t("启动记忆整理失败，请稍后重试", "Failed to start consolidation. Please try again.");
+}
 
 function DreamLauncher(p: { w: Workspace; agent: Agent; close(): void; started(id: string): void }) {
   const destinations = () => memoryScopes(p.agent);
@@ -338,7 +423,7 @@ function DreamLauncher(p: { w: Workspace; agent: Agent; close(): void; started(i
       );
       p.started(run.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(launchErrorMessage(e));
     } finally {
       setPending(false);
     }
@@ -424,6 +509,7 @@ export function AgentDream(p: AgentSectionProps) {
                     include: (r: Run) => r.rejectedCount > 0,
                   },
                   { id: "failed", label: t("失败", "Failed"), include: (r: Run) => r.status === "failed" },
+                  { id: "cancelled", label: t("已取消", "Cancelled"), include: (r: Run) => r.status === "cancelled" },
                 ]}
                 text={(r) =>
                   [
@@ -456,7 +542,13 @@ export function AgentDream(p: AgentSectionProps) {
                           <span
                             class={
                               "semantic " +
-                              (r.status === "completed" ? "good" : r.status === "failed" ? "bad" : "accent")
+                              (r.status === "completed"
+                                ? "good"
+                                : r.status === "failed"
+                                  ? "bad"
+                                  : r.status === "cancelled"
+                                    ? "warn"
+                                    : "accent")
                             }
                           >
                             {runState(r.status)}
@@ -482,6 +574,7 @@ export function AgentDream(p: AgentSectionProps) {
                       [t("来源对话", "Conversations"), r().transcriptCount],
                       [t("已应用", "Applied"), r().appliedCount],
                       [t("未采纳", "Rejected"), r().rejectedCount],
+                      ...diagnosticEntries(r().diagnostic),
                     ]}
                   />
                   <Show when={r().failureReason}>

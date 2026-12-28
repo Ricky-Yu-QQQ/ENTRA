@@ -1,7 +1,7 @@
-import { MessageSchema, ReplyPositionSchema, TraceStepSchema } from "@entra/contracts";
+import { MessageSchema, ReplyPositionSchema, ReplyTargetSchema, TraceStepSchema } from "@entra/contracts";
 import type { PeerChatCache } from "@entra/storage";
 import { z } from "zod";
-import { traceVersion } from "./history-page.js";
+import { toReplyTarget, traceVersion } from "./history-page.js";
 
 const latestMessageSeq = (messages: readonly { seq?: number }[]) =>
   messages.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
@@ -10,6 +10,7 @@ const pageSchema = z.object({
   messages: MessageSchema.array(), historyVersion: z.string().regex(/^\d+-[\da-f]{64}$/u),
   pageStart: z.number().int().nonnegative(), from: z.number().int().nonnegative(),
   replyParts: z.record(z.string().array()), replyPositions: z.record(ReplyPositionSchema),
+  replyTargets: z.record(ReplyTargetSchema).optional(),
   traceRefs: z.record(z.object({ version: z.string().regex(/^[a-f0-9]{64}$/u), count: z.number().int().positive() })),
   promptFailures: z.record(z.enum(["failed", "routing", "internal", "grok_quota", "agy_config", "agy_missing"])),
 });
@@ -59,7 +60,20 @@ export function rememberPeerRead(cache: PeerChatCache, workspace: string, host: 
     if (!previous || previous.historyVersion !== params.get("historyVersion") ||
       previous.pageStart + previous.messages.length !== page.from) return;
     if (page.historyVersion === previous.historyVersion && !page.messages.length) return;
-    page.messages = previous.messages.concat(page.messages).slice(-30);
+    const combined = previous.messages.concat(page.messages);
+    const kept = combined.slice(-30);
+    const evicted = combined.slice(0, Math.max(0, combined.length - kept.length));
+    const keptIds = new Set(kept.map(({ id }) => id));
+    const neededTargets = new Set<string>();
+    for (const message of kept) {
+      if (message.replyToMessageId && !keptIds.has(message.replyToMessageId)) neededTargets.add(message.replyToMessageId);
+    }
+    const mergedTargets = { ...previous.replyTargets, ...page.replyTargets };
+    for (const message of evicted) {
+      if (neededTargets.has(message.id)) mergedTargets[message.id] = toReplyTarget(message);
+    }
+    const replyTargets = Object.fromEntries(Object.entries(mergedTargets).filter(([id]) => neededTargets.has(id)));
+    page.messages = kept;
     page.pageStart = Number(page.historyVersion.split("-")[0]) - page.messages.length;
     page.from = 0;
     const merge = <T>(a: Record<string, T>, b: Record<string, T>) =>
@@ -70,6 +84,8 @@ export function rememberPeerRead(cache: PeerChatCache, workspace: string, host: 
     page.traceRefs = merge(previous.traceRefs, page.traceRefs);
     page.replyParts = merge(previous.replyParts, page.replyParts);
     page.replyPositions = merge(previous.replyPositions, page.replyPositions);
+    if (Object.keys(replyTargets).length) page.replyTargets = replyTargets;
+    else delete page.replyTargets;
   }
   if (page.pageStart + page.messages.length === Number(page.historyVersion.split("-")[0])) {
     if (previous && latestMessageSeq(page.messages) < latestMessageSeq(previous.messages)) return;

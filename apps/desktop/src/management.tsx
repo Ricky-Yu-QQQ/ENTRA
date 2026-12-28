@@ -13,6 +13,7 @@ import {
 } from "./icons";
 import type { ProviderCapabilities, ProviderProfile, RunnerPermissionMode } from "@entra/contracts";
 import { api } from "./api";
+import { AutomaticWakeSettings } from "./automatic-wakes";
 import { chatFontSize, language, queueOnEnter, setChatFontSize, setQueueOnEnter, reduceMotion, replyBackground, setReplyBackground, setLanguage, setReduceMotion, setTheme, theme, t, type ChatFontSize } from "./preferences";
 import { Avatar, DownloadProgress, IconButton } from "./ui";
 import { checkRunner, connectLabel, RunnerExecutableDialog } from "./runners";
@@ -358,7 +359,7 @@ export function ProvidersPage(p: ManagementProps & { connectRunner(runner: Provi
   );
 }
 
-export function Settings() {
+export function Settings(p: { onWakesChanged?: () => void } = {}) {
   const choices = () => [
     { id: "dark", label: t("深色", "Dark"), icon: Moon },
     { id: "light", label: t("浅色", "Light"), icon: Sun },
@@ -414,6 +415,8 @@ export function Settings() {
               { value: "queue", label: t("排队等待", "Queue for later") }]} />
         </div>
       </div>
+      <h3>{t("自动唤醒", "Automatic wakes")}</h3>
+      <AutomaticWakeSettings onChanged={p.onWakesChanged} />
       <h3>{t("系统通知", "System notifications")}</h3>
       <div class="settings-group">
         <div class="setting">

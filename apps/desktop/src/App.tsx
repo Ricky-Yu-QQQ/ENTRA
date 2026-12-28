@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount, untrack } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { ManagedRunnerIdSchema, parseWorkspaceItemId, resolveBotIdentity, type Agent, type Channel, type Conversation, type ProviderProfile, type RunnerUpdate, type Task } from "@entra/contracts";
 import {
@@ -20,6 +20,7 @@ import {
 import { CreateAgentPane } from "./agent-create";
 import { AvatarConnectivity } from "./avatar";
 import { AgentDetails, agentDetailsId, type DetailSelection } from "./agent-details";
+import { PreviewContext, RightPane, createPreviewController } from "./preview";
 import { ApiError, api, connect, connectionInfo, linuxNative, native, notificationDenied } from "./api";
 import { LinuxTitlebar } from "./linux-titlebar";
 import { Chat, type MessageFocus } from "./chat";
@@ -160,6 +161,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
   const pendingPeer = () => parseWorkspaceItemId(w.id()) ? w.hostFor(w.id()) : undefined;
   const detailsOpen = () => context() && chatActive() && !!w.agent();
   const [detail, setDetail] = createSignal<DetailSelection & { agentId: string }>();
+  const preview = createPreviewController();
   const [sideThreadForm, setSideThreadForm] = createSignal<ActionForm>();
   const [messageFocus, setMessageFocus] = createSignal<MessageFocus>();
   const activeDetail = createMemo(() => detail()?.agentId === w.agent()?.id ? detail() : undefined);
@@ -463,7 +465,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
     setRunnerLogin(runner);
   }
   function keys(e: KeyboardEvent) {
-    if (e.key === "Escape" && detailsOpen() && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
+    if (e.key === "Escape" && detailsOpen() && !preview.isOpen() && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       closeDetails();
     }
@@ -485,6 +487,14 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       || message.assistantInteraction?.kind === "reply" || message.assistantInteraction?.kind === "received");
     if (typeof newest?.seq === "number") w.markRead(id, newest.seq);
   });
+  const previewScopeKey = createMemo(() => {
+    const current = page();
+    if (current === "channels") return `channels\0${channelId() ?? ""}`;
+    if (current === "chat") return `chat\0${w.agent()?.id ?? ""}\0${w.id()}\0${w.sideDraft()?.key ?? ""}`;
+    return current;
+  });
+  createEffect(on(previewScopeKey, () => preview.close(), { defer: true }));
+  onCleanup(() => preview.close());
   createEffect(() => {
     const agentId = view().draftAgentId;
     if (w.sideDraft() || !chatActive() || !agentId || !parseWorkspaceItemId(agentId)) return;
@@ -681,7 +691,8 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
 
   return (
     <AvatarConnectivity.Provider value={connected}>
-    <div class="shell" classList={{ "with-context": detailsOpen(), "with-mobile-list": mobileList(), "with-floating-chat": floatingChat() }}>
+    <PreviewContext.Provider value={preview}>
+    <div class="shell" classList={{ "with-context": detailsOpen(), "with-preview": preview.isOpen(), "with-mobile-list": mobileList(), "with-floating-chat": floatingChat() }}>
       <Show when={mobile() && !floatingChat()}>
         <header class="mobile-header">
           <Show when={!mobileList()} fallback={
@@ -946,14 +957,30 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
                 focus={messageFocus()} clearFocus={() => setMessageFocus(undefined)} branch={addSideThread} identity={chatHeader(agent)} />
             )}
           </Show>
-          <Show when={detailsOpen() && w.agent()}>
-            {(agent) => (
-              <AgentDetails w={w} agent={agent()} provider={provider()}
-                running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
-                close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
-                switchRunner={(trigger, workspace) => openRunner(trigger, workspace ? "workspace" : "details")} runnerOpen={runnerTarget()?.source === "details"} workspaceRunnerOpen={runnerTarget()?.source === "workspace"} />
-            )}
-          </Show>
+          <RightPane
+            active={chatActive()}
+            hasInspector={chatInitialized() && detailsOpen() && !!w.agent()}
+            inspector={
+              <Show when={chatInitialized() && detailsOpen() && w.agent()}>
+                {(agent) => (
+                  <AgentDetails w={w} agent={agent()} provider={provider()}
+                    running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}
+                    close={() => closeDetails()} back={backDetail} open={openDetail} openChat={openChatFromDetails}
+                    switchRunner={(trigger, workspace) => openRunner(trigger, workspace ? "workspace" : "details")} runnerOpen={runnerTarget()?.source === "details"} workspaceRunnerOpen={runnerTarget()?.source === "workspace"} />
+                )}
+              </Show>
+            }
+            report={w.report}
+            insertToDraft={(snippet) => {
+              const thread = w.threadFor(w.id());
+              if (!w.agent() || thread?.archivedAt || thread?.kind === "channel") return false;
+              w.writeDraft([w.draft(), snippet].filter(Boolean).join("\n\n"));
+              requestAnimationFrame(() => {
+                chatHost?.querySelector<HTMLElement>(".composer :is(textarea, .inline-draft):not([hidden])")?.focus({ preventScroll: true });
+              });
+              return true;
+            }}
+          />
         </div>
       </div>
       <Show when={sideThreadForm()} keyed>
@@ -1072,6 +1099,7 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
         <SearchPalette sections={searchSections()} close={() => setSearch(false)} />
       </Show>
     </div>
+    </PreviewContext.Provider>
     </AvatarConnectivity.Provider>
   );
 }

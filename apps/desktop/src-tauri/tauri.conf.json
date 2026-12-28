@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob: entra-media: http://entra-media.localhost http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src blob: http://127.0.0.1:* http://localhost:*"
     }
   },
   "plugins": {

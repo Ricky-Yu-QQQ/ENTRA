@@ -1,6 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DreamProposalSchema, DreamRunSchema, MemoryItemSchema, type DreamProposal, type DreamRun, type MemoryItem, type Message,
+  DreamFailureReasonSchema,
+  DreamProposalSchema,
+  DreamRunDiagnosticSchema,
+  DreamRunSchema,
+  MemoryItemSchema,
+  dreamFailureReasonForCategory,
+  type DreamProposal,
+  type DreamRun,
+  type IsolatedRunErrorCategory,
+  type MemoryItem,
+  type Message,
 } from "@entra/contracts";
 import { EntraDatabase, LocalFileStore } from "@entra/storage";
 import { dreamForgetMarkers } from "./memory-forget.js";
@@ -32,11 +42,69 @@ const auditedProposalSchema = DreamProposalSchema.extend({
 const auditedRunSchema = DreamRunSchema.extend({
   projectId: DreamProposalSchema.shape.id.nullable().optional(),
   proposals: auditedProposalSchema.array().default([]),
-  failureReason: DreamProposalSchema.shape.id.optional(),
 });
 
 export type AuditedDreamProposal = ReturnType<typeof auditedProposalSchema.parse>;
 export type AuditedDreamRun = ReturnType<typeof auditedRunSchema.parse>;
+
+export interface DreamRunStats {
+  total: number;
+  running: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  byCategory: Partial<Record<IsolatedRunErrorCategory, number>>;
+}
+
+function cancelledDiagnostic() {
+  return DreamRunDiagnosticSchema.parse({
+    category: "cancelled",
+    exitCode: null,
+    exitCodeMissing: true,
+    signal: null,
+    signalMissing: true,
+    signalUnknown: false,
+    firstTerminationCause: "cancelled",
+  });
+}
+
+function createAbortError(): Error {
+  const error = new Error("Memory consolidation cancelled");
+  error.name = "AbortError";
+  return error;
+}
+
+function parseAllowlistedDiagnostic(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const parsed = DreamRunDiagnosticSchema.safeParse({
+    category: r.category,
+    exitCode: r.exitCode,
+    exitCodeMissing: r.exitCodeMissing,
+    signal: r.signal,
+    signalMissing: r.signalMissing,
+    signalUnknown: r.signalUnknown,
+    firstTerminationCause: r.firstTerminationCause,
+  });
+  return parsed.success ? parsed.data : undefined;
+}
+
+function sanitizeStoredRun(raw: unknown): AuditedDreamRun {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const record = { ...(raw as Record<string, unknown>) };
+    if (record.failureReason !== undefined) {
+      const parsedReason = DreamFailureReasonSchema.safeParse(record.failureReason);
+      record.failureReason = parsedReason.success ? parsedReason.data : "run_failed";
+    }
+    if (record.diagnostic !== undefined && record.diagnostic !== null) {
+      const parsedDiagnostic = DreamRunDiagnosticSchema.safeParse(record.diagnostic);
+      if (parsedDiagnostic.success) record.diagnostic = parsedDiagnostic.data;
+      else delete record.diagnostic;
+    }
+    return auditedRunSchema.parse(record);
+  }
+  return auditedRunSchema.parse(raw);
+}
 
 export interface DreamModelContext {
   destination: MemoryLocation;
@@ -216,6 +284,7 @@ export interface DreamRunInput extends MemoryAccessContext {
   since?: string;
   /** Internal lease. Its cursor must advance in the same transaction as the audit. */
   backgroundProvider?: DreamModelProvider;
+  signal?: AbortSignal;
   range?: { afterSeq: number; throughSeq: number; commit(): boolean };
 }
 
@@ -290,13 +359,38 @@ export class DreamAgent {
         const scopedTranscripts = this.scopeTranscripts(transcripts, access.agentId, destination);
         if (!scopedTranscripts.length) continue;
         const memories = this.recallMemories(access, destination);
+        if (input.signal?.aborted) throw createAbortError();
         const proposed = await (input.backgroundProvider ?? this.provider).proposeChanges({
           destination: { ...destination }, transcripts: structuredClone(scopedTranscripts), memories, asOf: run.startedAt,
         });
         for (const raw of proposed) candidates.push(this.verifyEvidence(raw, destination, scopedTranscripts));
       }
-      return this.applyWithAudit(access, projectId, run, candidates, input.range);
+      if (input.signal?.aborted) throw createAbortError();
+      return this.applyWithAudit(access, projectId, run, candidates, input.range, input.signal);
     } catch (error) {
+      const diagnostic =
+        error && typeof error === "object" && "diagnostic" in error
+          ? parseAllowlistedDiagnostic((error as { diagnostic?: unknown }).diagnostic)
+          : undefined;
+      let status: "failed" | "cancelled";
+      if (diagnostic) {
+        run.diagnostic = diagnostic;
+        if (diagnostic.category === "cancelled") {
+          status = "cancelled";
+          delete run.failureReason;
+        } else {
+          status = "failed";
+          run.failureReason = dreamFailureReasonForCategory(diagnostic.category);
+        }
+      } else if (input.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        status = "cancelled";
+        run.diagnostic = cancelledDiagnostic();
+        delete run.failureReason;
+      } else {
+        status = "failed";
+        run.failureReason = "run_failed";
+        delete run.diagnostic;
+      }
       run.proposals = this.excludeForgottenCandidates(access.agentId, candidates).map(({ proposal }) => proposal);
       for (const proposal of run.proposals) {
         proposal.applied = false;
@@ -304,10 +398,9 @@ export class DreamAgent {
         delete proposal.previousVersion;
         delete proposal.resultingVersion;
         delete proposal.previousMemory;
-        proposal.rejectionReason ??= "run_failed";
+        proposal.rejectionReason ??= status === "cancelled" ? "run_cancelled" : "run_failed";
       }
-      run.failureReason = "run_failed";
-      this.finishRun(run, "failed");
+      this.finishRun(run, status);
       this.saveRun(access, projectId, run);
       throw error;
     }
@@ -329,7 +422,30 @@ export class DreamAgent {
       WHERE user_id = ? AND agent_id = ? AND project_id IS ?
       ORDER BY started_at DESC, rowid DESC
     `).all(access.userId, access.agentId, agent.projectId ?? null);
-    return rows.map(({ record }) => auditedRunSchema.parse(JSON.parse(String(record))));
+    return rows.map(({ record }) => sanitizeStoredRun(JSON.parse(String(record))));
+  }
+
+  summarizeRuns(access: MemoryAccessContext & { agentId: string }): DreamRunStats {
+    const runs = this.listRuns(access);
+    const stats: DreamRunStats = {
+      total: runs.length,
+      running: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      byCategory: {},
+    };
+    for (const run of runs) {
+      if (run.status === "running") stats.running += 1;
+      else if (run.status === "completed") stats.completed += 1;
+      else if (run.status === "failed") stats.failed += 1;
+      else if (run.status === "cancelled") stats.cancelled += 1;
+      if (run.diagnostic) {
+        stats.byCategory[run.diagnostic.category] =
+          (stats.byCategory[run.diagnostic.category] ?? 0) + 1;
+      }
+    }
+    return stats;
   }
 
   findRunAgent(userId: string, id: string): string | undefined {
@@ -482,9 +598,10 @@ export class DreamAgent {
 
   private applyWithAudit(
     access: MemoryAccessContext & { agentId: string }, projectId: string | null, run: AuditedDreamRun,
-    candidates: readonly Candidate[], range?: DreamRunInput["range"],
+    candidates: readonly Candidate[], range?: DreamRunInput["range"], signal?: AbortSignal,
   ): AuditedDreamRun {
     return this.database.transaction(() => {
+      if (signal?.aborted) throw createAbortError();
       if ((this.database.getAgent(access.agentId)?.projectId ?? null) !== projectId) {
         throw new Error("The Dream agent's project membership changed");
       }
@@ -523,6 +640,7 @@ export class DreamAgent {
           else throw error;
         }
       }
+      if (signal?.aborted) throw createAbortError();
       if (range && !range.commit()) throw Error("Memory lease superseded");
       this.finishRun(run, "completed");
       this.saveRun(access, projectId, run);
@@ -540,7 +658,7 @@ export class DreamAgent {
     });
   }
 
-  private finishRun(run: AuditedDreamRun, status: "completed" | "failed"): void {
+  private finishRun(run: AuditedDreamRun, status: "completed" | "failed" | "cancelled"): void {
     run.status = status;
     run.appliedCount = run.proposals.filter(({ applied }) => applied).length;
     run.rejectedCount = run.proposals.length - run.appliedCount;

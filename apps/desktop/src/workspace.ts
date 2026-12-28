@@ -289,8 +289,8 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean,
   const replyPosition = (messageId: string) => historyState.replyPositions?.[messageId];
   const canReplyToParts = () => historyState.canReplyToParts === true;
   const setHistory = ({
-    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], executionVersion, taskRows, queuedPrompts = [], replyParts = {}, replyPositions = {}, canReplyToParts = false, editableMessageId,
-  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, executionVersion, taskRows, queuedPrompts, replyParts, replyPositions, canReplyToParts, editableMessageId }));
+    messages, pageStart, traceRefs, promptFailures = {}, approvals = [], executionVersion, taskRows, queuedPrompts = [], replyParts = {}, replyPositions = {}, replyTargets = {}, canReplyToParts = false, editableMessageId,
+  }: ChatHistory) => setHistoryState(reconcile({ messages, pageStart, traceRefs, promptFailures, approvals, executionVersion, taskRows, queuedPrompts, replyParts, replyPositions, replyTargets, canReplyToParts, editableMessageId }));
   // Consume the journal synchronously, but render at most one stream snapshot per frame.
   // Start, finish, removal and reset publish immediately, even in a hidden window.
   type LiveIndex = Record<string, LiveRun>;
@@ -602,6 +602,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean,
         traceRefs: { ...cached.traceRefs, ...delta.traceRefs },
         replyParts: { ...cached.replyParts, ...delta.replyParts },
         replyPositions: { ...cached.replyPositions, ...delta.replyPositions },
+        replyTargets: { ...cached.replyTargets, ...delta.replyTargets },
       } : delta;
       if (peer) {
         const existing = latest ?? cached;
@@ -741,6 +742,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean,
       const merged = {
         ...latest, pageStart: page.pageStart, messages: page.messages.concat(latest.messages),
         replyParts: { ...page.replyParts, ...latest.replyParts }, replyPositions: { ...page.replyPositions, ...latest.replyPositions },
+        replyTargets: { ...page.replyTargets, ...latest.replyTargets },
         traceRefs: { ...page.traceRefs, ...latest.traceRefs },
       };
       histories.set(current, merged);
@@ -1690,6 +1692,7 @@ export function createWorkspace(scope: string, restartingDaemon: () => boolean,
     editableMessageId: () => historyState.editableMessageId,
     replyParts,
     replyPosition,
+    replyTarget: (messageId: string) => historyState.replyTargets?.[messageId],
     canReplyToParts,
     run,
     running,

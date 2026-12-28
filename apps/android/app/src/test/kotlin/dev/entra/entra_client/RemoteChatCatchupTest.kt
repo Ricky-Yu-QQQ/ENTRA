@@ -308,4 +308,34 @@ class RemoteChatCatchupTest {
             scope.cancel()
         }
     }
+
+    @Test fun mergesReplyTargetsAcrossIncrementalDeltasAndEarlierPages() {
+        val chat = ChatKey("chat-targets")
+        val initialJson = responseJson(
+            messages = listOf(messageJson("m2", "chat-targets", 2L, "Recent")),
+            historyVersion = version1,
+            from = 0L,
+        ).put("replyTargets", json("m1" to json("role" to "user", "content" to "Earlier quote")))
+        val initial = reconcileTranscriptResponse(chat, false, Transcript(), "0", initialJson, expectedSeq = 2L)
+        val loaded = (initial as TranscriptReconciliation.Apply).transcript
+        assertEquals("Earlier quote", loaded.replyTargets["m1"]?.content)
+
+        val deltaJson = responseJson(
+            messages = listOf(messageJson("m3", "chat-targets", 3L, "Newest")),
+            historyVersion = version2,
+            from = 2L,
+        ).put("replyTargets", json("m0" to json("role" to "system", "content" to "")))
+        val delta = reconcileTranscriptResponse(chat, false, loaded, version1, deltaJson, expectedSeq = 3L)
+        val updated = (delta as TranscriptReconciliation.Apply).transcript
+        assertEquals("Earlier quote", updated.replyTargets["m1"]?.content)
+        assertEquals("system", updated.replyTargets["m0"]?.role)
+
+        val olderJson = responseJson(
+            messages = listOf(messageJson("m1", "chat-targets", 1L, "Earlier quote", role = "user")),
+        ).put("replyTargets", json("m-root" to json("role" to "user", "content" to "Root")))
+        val older = reconcileTranscriptResponse(chat, true, updated, null, olderJson, expectedSeq = 3L)
+        val paged = (older as TranscriptReconciliation.Apply).transcript
+        assertEquals("Root", paged.replyTargets["m-root"]?.content)
+        assertEquals("system", paged.replyTargets["m0"]?.role)
+    }
 }

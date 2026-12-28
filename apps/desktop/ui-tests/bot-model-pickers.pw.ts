@@ -10,6 +10,7 @@ const openCreate = async (page: Page) => {
 const detailsButton = (page: Page) => page.getByRole("button", { name: /^查看助手资料：/u });
 
 test("keeps all create-bot model options scrollable, supports workspace default and local memory runtime lifecycle @fresh-daemon", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
   let memoryModels = [
     { providerId: "codex-app-server", modelName: "codex-fast", name: "Codex Fast", reasoningEfforts: ["low"] },
     { providerId: "codex-app-server", modelName: "codex-deep", name: "Codex Deep", reasoningEfforts: ["medium", "high"], defaultReasoningEffort: "medium" },

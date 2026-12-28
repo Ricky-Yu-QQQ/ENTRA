@@ -88,7 +88,9 @@ internal fun reconcileTranscriptResponse(
     } else {
         previous.historyVersion
     }
-    val updated = parseTranscript(result, chat.group, merged, nextBefore, historyVersion = nextVersion)
+    val incomingTargets = transcriptReplyTargets(result)
+    val nextTargets = if (earlier || retainedEarlier) previous.replyTargets + incomingTargets else incomingTargets
+    val updated = parseTranscript(result, chat.group, merged, nextBefore, historyVersion = nextVersion, replyTargets = nextTargets)
     if (earlier || chat.group) {
         return TranscriptReconciliation.Apply(updated, catchupTargetSeq = null)
     }

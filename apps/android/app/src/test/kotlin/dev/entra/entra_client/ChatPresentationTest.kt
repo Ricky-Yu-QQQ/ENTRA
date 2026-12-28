@@ -48,15 +48,16 @@ class ChatPresentationTest {
         val link = result.getLinkAnnotations(0, result.length).single()
         assertEquals("Issue #73", result.text.substring(link.start, link.end))
         assertEquals(url, (link.item as LinkAnnotation.Url).url)
-        assertTrue(result.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue(result.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold })
         assertTrue(result.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
         assertEquals("Alice", result.getStringAnnotations("member", 0, result.length).single().item)
     }
 
     @Test fun unsupportedLinksNeverLaunchAndIncompleteMarkupIsReadable() {
-        val result = render("[local](file:///secret) [unsafe](javascript:alert) ![photo](https://example.com/p.png)")
-        assertTrue(result.getLinkAnnotations(0, result.length).isEmpty())
-        assertEquals("local unsafe photo", result.text)
+        val result = render("[local](file:///secret) [unsafe](javascript:alert) [trav](file:///a/../b) [badfrag](file:///a.kt#bad) ![photo](https://example.com/p.png)")
+        assertTrue(result.getLinkAnnotations(0, result.length).none { it.item is LinkAnnotation.Url })
+        assertEquals("file:///secret", result.getStringAnnotations(FILE_LINK_TAG, 0, result.length).single().item)
+        assertTrue(result.text.contains("local") && result.text.contains("unsafe") && result.text.contains("photo"))
         assertEquals("[Issue #73](https://", render("[Issue #73](https://").text)
         assertEquals("•  一\n•  二", render("- 一\n- 二").text)
         assertEquals("3. 第三\n4. 第四", render("3. 第三\n4. 第四").text)

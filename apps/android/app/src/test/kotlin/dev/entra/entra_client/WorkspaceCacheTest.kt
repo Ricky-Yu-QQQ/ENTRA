@@ -39,4 +39,37 @@ class WorkspaceCacheTest {
         assertEquals(listOf(newest), restored.messages)
         assertEquals(5L, restored.before)
     }
+
+    @Test fun cachePreservesRoleAndDerivesReplyTargetsForTrimmedMessages() {
+        val systemNotice = Message(
+            id = "notice-1",
+            content = "← Builder\n",
+            mine = false,
+            role = "system",
+            sequence = 1L,
+            assistantInteraction = json(
+                "requestId" to "req-1", "kind" to "reply", "peerAgentId" to "bot-1",
+                "peerName" to "Builder", "peerConversationId" to "side-1",
+                "workspaceTitle" to "Release", "workspaceActivity" to "completed",
+            ),
+        )
+        val large = Message("big", "旧".repeat(1_500_000), mine = false, role = "assistant", sequence = 2L)
+        val latest = Message(
+            id = "latest",
+            content = "Checked",
+            mine = false,
+            role = "assistant",
+            sequence = 3L,
+            quote = MessageQuote(MessageReference("notice-1"), null),
+        )
+        val stored = Transcript(messages = listOf(systemNotice, large, latest), before = 1L).cacheSnapshot()
+        val restored = JSONObject(stored.toString()).cachedTranscript(group = false)
+
+        assertEquals(listOf("latest"), restored.messages.map(Message::id))
+        assertEquals("assistant", restored.messages.single().role)
+        val target = restored.replyTargets["notice-1"]!!
+        assertEquals("system", target.role)
+        assertEquals("", target.content)
+        assertEquals("Release", target.assistantInteraction?.string("workspaceTitle"))
+    }
 }

@@ -188,3 +188,82 @@ Shares the canonical structure from `@components/avatar.html`, `@components/butt
 Use the shared workspace image in both themes. Settings follow `packages/contracts/workbench.json`. Desktop updates require Tauri. The group library remains reserved until a library view is available. A white field on white requires an outline or a #F7F7F8 fill.
 
 Keep the keyboard focus ring on interactive controls. Use the same neutral focus border for chat and group composers. Empty send is muted, direct chat uses the assistant tone when enabled and group chat uses inverse fill. A stop glyph replaces the arrow during generation. Primary actions and retry use inverse pills. Errors use a tinted, outlined container with a single retry action. Small text uploads insert editable content. Supported image uploads show removable chips.
+
+## Markdown Rendering, Syntax Highlighting & File Chips
+
+Light Mode mirrors the 4-level scanning hierarchy, syntax palette, and inline file chip specification with daylight contrast ratios. Both reply-bubble and borderless-canvas modes keep inline code capsules crisp without heavy fills.
+
+### 4-Level Visual Hierarchy (Light)
+
+- **L1 Body prose:** `#242428` (slightly softer than `#111112` so L2 anchors carry clear weight).
+- **L2 Emphasis (`**bold**`, `h1`–`h4`):** `#111112` at weight `600` (`SemiBold`). Restrained heading scale: `h1` `1.26em`, `h2` `1.15em`, `h3` `1.06em`, `h4` `1em`.
+- **L3 Inline code capsule (`` `code` ``):** text `#3B4C63`, fill `--md-code-bg: #E6EBF2` on reply bubbles or `--md-code-bg-canvas: #EEF1F6` on the borderless canvas / background workbenches, border `rgba(0, 0, 0, 0.07)`, `0.88em`, `1px 5px` padding, `5px` radius (`4dp` on Android), `tabular-nums`.
+- **L4 Focal metrics (`` **`code`** ``):** text `#0E1116` at weight `600` (`SemiBold`), reusing L3 capsule fill and border so numeric deltas (e.g., `19.20 → 13.49`) pop cleanly.
+- **Lists:** `20px` indent, `6px` top-level item gap, `4px` nested item gap, secondary text marker color (`--text-secondary`), `•` (level 1) / `◦` (level 2+).
+
+```yaml
+markdown-light:
+  body: "#242428"
+  strong: "#111112"
+  code-text: "#3B4C63"
+  strong-code-text: "#0E1116"
+  md-code-bg: "#E6EBF2"
+  md-code-bg-canvas: "#EEF1F6"
+  code-border: "rgba(0, 0, 0, 0.07)"
+  code-block-bg: "#F5F6F8"
+```
+
+### Syntax Highlighting Tokens (Light)
+
+Shared 8-color daylight token contract across desktop (`highlight.js/lib/core`, ~25 languages, `20 KB` plain-text fallback, `html: false`) and Android (`CodeSyntaxHighlighter.kt`, pure Kotlin single-pass lexer, `12,000` char plain-text fallback, `>= 600` char collapse toggle).
+
+```yaml
+syntax-light:
+  background: "#F5F6F8"
+  keyword: "#7C3AED"
+  string: "#1B7A43"
+  number-literal: "#B45309"
+  function-title: "#1A64B8"
+  type-class: "#0E7490"
+  attr-property: "#9A5B13"
+  comment: "#6B7280" # italic
+  addition: "#166534" # diff +
+  deletion: "#B91C1C" # diff -
+```
+
+### Inline File Link Chips & Line-Number Anchors
+
+- Render `.message-file-link` (`#1A64B8`, no default underline, subtle hover tint) and `.markdown-file-reference` (`#525C6C`, click copies path) inline with a leading `14px` category-colored icon (`aria-hidden="true"` on web) so chips wrap naturally on narrow viewports.
+- Support RFC 8089 `file:///` links with GitHub-style line anchors `#L10`, `#L10-L20`, and `#L10-20`. Validate and strip only the trailing `#L\d+(?:-L?\d+)?` anchor before resolving the file; reject `?` queries, other `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters, keeping hidden-directory and workspace-boundary `403` guards intact.
+- Clicking a file chip opens the unified RightPane preview workspace, highlighting the targeted line range and scrolling it into view. On `403` / `404` responses, display the specific denial/missing reason alongside a one-click `复制路径` action.
+
+```yaml
+file-chips-light:
+  message-file-link: "#1A64B8"
+  markdown-file-reference: "#525C6C"
+  image: "#7C3AED"
+  video: "#2563EB"
+  audio: "#0891B2"
+  data: "#B45309" # json / yaml / yml / toml / csv / xml
+  markdown-doc: "#1A64B8"
+  pdf: "#DC2626"
+  source-fallback: "#4338CA" # per-language tint for ts/js/py/kt/rs/go/java/swift/c/sh/css/sql
+  document-fallback: "#6B7280"
+```
+
+## Unified RightPane Preview Workspace (Light)
+
+Light Mode mirrors the single-slot RightPane preview workspace, responsive geometry, keyboard isolation, and viewer security invariants using daylight surface and contrast tokens.
+
+- **Surfaces & Chrome:** Preview pane uses `#FFFFFF` (`--bg-canvas`) with `#F7F7F8` (`--bg-sidebar`) header/toolbars and `#E5E5EA` hairline dividers (`--border-subtle`). Image and SVG checkerboard stages use `--preview-checker-a: #F3F3F6` and `--preview-checker-b: #E9E9EE`; PDF canvases and sandboxed HTML frames stay on crisp `#FFFFFF` sheets with soft diffused shadow (`--popup-shadow`).
+- **Viewers & Contrast:** Code, Diff, JSON, CSV/TSV, Markdown, Mermaid, and Web Reader articles reuse the daylight 4-level hierarchy and syntax/diff palette (`--hl-addition: #166534`, `--hl-deletion: #B91C1C`, `--md-line-highlight-bar: #1A64B8`). Sticky CSV/TSV headers sit on solid `#F7F7F8` to avoid bleed-through while scrolling. In-pane search active highlights keep dark `#111112` ink on `--warning` fill for legibility.
+- **Security Parity:** SVG graphics render exclusively via sanitized `blob:` URLs inside `<img>`; local PDFs use the bundled `pdfjs-dist` `.mjs` worker (`isEvalSupported: false`, zero CDN); video/audio stream via HTTP Range (`entra-media://` in Tauri, same-origin in browser) without base64 `data:` URLs; HTML and `localhost` previews stay locked inside `<iframe sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer">`; Web Reader keeps `html: false` and surfaces clear external-browser recovery states.
+
+```yaml
+preview-light:
+  checker-a: "#F3F3F6"
+  checker-b: "#E9E9EE"
+  surface-stage: "#F5F6F8"
+  line-highlight-bg: "rgba(26, 100, 184, 0.10)"
+  line-highlight-bar: "#1A64B8"
+```

@@ -36,10 +36,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -65,6 +68,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -79,6 +83,66 @@ import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
 import org.commonmark.node.ThematicBreak
 import org.json.JSONObject
+
+internal sealed interface QuoteAction {
+    data class Jump(val targetRowId: String) : QuoteAction
+    data class OpenWorkspace(val conversationId: String, val interaction: JSONObject) : QuoteAction
+}
+
+internal data class QuotePresentation(val text: String, val action: QuoteAction?)
+
+internal fun resolveMessageQuote(
+    row: Message,
+    original: Message?,
+    replyTarget: ReplyTarget?,
+    botId: String?,
+    chatId: String,
+    hasEarlier: Boolean,
+): QuotePresentation? {
+    val quote = row.quote ?: return null
+    val interaction = original?.assistantInteraction ?: replyTarget?.assistantInteraction
+    if (interaction?.optBoolean("taskNeedsUserInput") == true) return null
+    val assistantReply = !row.mine && interaction?.text("kind") == "reply"
+    if (assistantReply && interaction.string("taskId") != null) return null
+    if (assistantReply && (interaction.string("workspaceTitle") != null ||
+            interaction.string("workspaceActivity") != null ||
+            interaction.string("peerConversationId") != null)) {
+        val title = interaction.string("workspaceTitle")?.trim()?.takeIf(String::isNotEmpty)
+        val text = if (title != null) "查看工作台回复 · $title" else "查看工作台回复"
+        val peerConversationId = interaction.string("peerConversationId")?.takeIf { it != chatId }
+        val ownPeer = botId == null || interaction.string("peerAgentId") == botId
+        val action = if (peerConversationId != null && ownPeer) {
+            QuoteAction.OpenWorkspace(peerConversationId, interaction)
+        } else if (original != null || hasEarlier) {
+            QuoteAction.Jump(quote.target.rowId)
+        } else null
+        return QuotePresentation(text, action)
+    }
+    val partText = quote.content?.trim().orEmpty()
+    val bodyText = when {
+        original != null -> stripInteractionPrefix(original.content, original.assistantInteraction).trim()
+        replyTarget != null -> stripInteractionPrefix(replyTarget.content, replyTarget.assistantInteraction).trim()
+        else -> ""
+    }
+    val fallbackTitle = interaction?.string("taskTitle")?.trim()?.takeIf(String::isNotEmpty)
+        ?: interaction?.string("workspaceTitle")?.trim()?.takeIf(String::isNotEmpty)
+    val attachmentLabel = when {
+        original != null && original.artifacts.isNotEmpty() ->
+            original.artifacts.first().string("name")?.takeIf(String::isNotBlank) ?: "${original.artifacts.size} 个附件"
+        replyTarget != null && replyTarget.attachmentCount > 0 ->
+            replyTarget.firstAttachmentName?.takeIf(String::isNotBlank) ?: "${replyTarget.attachmentCount} 个附件"
+        else -> null
+    }
+    val text = partText.ifEmpty { bodyText }.ifEmpty { fallbackTitle.orEmpty() }.ifEmpty { attachmentLabel.orEmpty() }
+    if (text.isNotEmpty()) {
+        val action = if (original != null || hasEarlier) QuoteAction.Jump(quote.target.rowId) else null
+        return QuotePresentation(text, action)
+    }
+    if (row.mine && original == null && replyTarget == null && hasEarlier) {
+        return QuotePresentation("查看更早的引用消息", QuoteAction.Jump(quote.target.rowId))
+    }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -160,15 +224,37 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (uri != null && id != null) model.saveArtifact(id, uri)
         artifactId = null
     }
-    var imageViewer by remember(chat) { mutableStateOf<Pair<List<JSONObject>, Int>?>(null) }
+    var activePreview by remember(chat) { mutableStateOf<PreviewTarget?>(null) }
+    @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val saveArtifact: (JSONObject) -> Unit = {
         artifactId = it.text("id")
         download.launch(it.text("name").ifBlank { "entra-attachment" })
     }
+    val handleFileLink: (String?, ParsedFileLink) -> Unit = { msgId, fileLink ->
+        if (fileLink.previewable && msgId != null) {
+            activePreview = PreviewTarget.MessageFile(msgId, fileLink)
+        } else {
+            clipboard.setText(AnnotatedString(fileLink.path))
+            scope.launch { snackbar.showSnackbar("已复制路径：${fileLink.fileName}") }
+        }
+    }
+    val handleWebLink: (String) -> Unit = { url ->
+        activePreview = PreviewTarget.WebPage(url)
+    }
 
-    val openImages: (List<JSONObject>, Int) -> Unit = { list, idx -> imageViewer = list to idx }
-    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) imageViewer = listOf(it) to 0 else saveArtifact(it) }
-    imageViewer?.let { (list, idx) -> AttachmentViewer(model, list, idx, saveArtifact) { imageViewer = null } }
+    val openImages: (List<JSONObject>, Int) -> Unit = { list, idx -> activePreview = PreviewTarget.ImageGallery(list, idx) }
+    val openArtifact: (JSONObject) -> Unit = {
+        activePreview = if (it.previewImage()) PreviewTarget.ImageGallery(listOf(it), 0) else PreviewTarget.Artifact(it)
+    }
+    activePreview?.let { previewTarget ->
+        FullScreenPreviewHost(
+            model = model,
+            target = previewTarget,
+            saveArtifact = saveArtifact,
+            onOpenWebLink = handleWebLink,
+            onNotice = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+        ) { activePreview = null }
+    }
 
     exchange?.let { messageId ->
         AssistantExchange(model, chat, messageId, openArtifact) { exchange = null }
@@ -449,7 +535,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 .border(1.dp, if (focused) colors.onSurfaceVariant else colors.outlineVariant, shape)
                                 .background(colors.surfaceContainer, shape).padding(6.dp)) {
                                 if (replyId != null) {
-                                    val quoted = reply?.content.orEmpty()
+                                    val quoted = reply?.let { stripInteractionPrefix(it.content, it.assistantInteraction) }.orEmpty()
                                     ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
                                 }
                                 if (draftFiles.isNotEmpty()) {
@@ -566,12 +652,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                         ) {
                             if (live != null || running) item("live") {
-                                LiveMessages(live, model, chat, openImages, saveArtifact, isWorkspace = workspace != null)
+                                LiveMessages(live, model, chat, openImages, openArtifact, isWorkspace = workspace != null, onWebLink = handleWebLink)
                             }
                             items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
                                 val source = ChatKey(member.id)
-                                LiveMessages(reply, model, source, openImages, saveArtifact, author = member.botId,
-                                    stop = { model.stop(source) }, memberColors = memberColors, isWorkspace = false)
+                                LiveMessages(reply, model, source, openImages, openArtifact, author = member.botId,
+                                    stop = { model.stop(source) }, memberColors = memberColors, isWorkspace = false, onWebLink = handleWebLink)
                             }
                             for (index in rows.indices.reversed()) {
                                 val row = rows[index]
@@ -606,17 +692,34 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         }
                                         row.quote?.let { quote ->
                                             val original = rowsById[quote.target.rowId] ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }
-                                            if (original?.assistantInteraction?.optBoolean("taskNeedsUserInput") == true) return@let
-                                            if (!row.mine && original?.assistantInteraction?.let {
-                                                    it.text("kind") == "reply" && it.string("taskId") != null
-                                                } == true) return@let
-                                            val quoted = quote.content ?: original?.content
+                                            val presentation = resolveMessageQuote(
+                                                row = row,
+                                                original = original,
+                                                replyTarget = transcript.replyTargets[quote.target.id],
+                                                botId = model.bot(chat)?.id,
+                                                chatId = chat.id,
+                                                hasEarlier = transcript.before != null,
+                                            ) ?: return@let
+                                            val modifier = when (val action = presentation.action) {
+                                                is QuoteAction.OpenWorkspace -> Modifier.clickable(role = Role.Button) {
+                                                    val target = ChatKey(action.conversationId)
+                                                    model.open(target, ChatMessageLink(
+                                                        target,
+                                                        action.interaction.string("peerMessageId"),
+                                                        action.interaction.text("requestId"),
+                                                        "reply",
+                                                        action.interaction.string("traceRunId"),
+                                                    ))
+                                                }
+                                                is QuoteAction.Jump -> Modifier.clickable(role = Role.Button) {
+                                                    jumpTarget = action.targetRowId
+                                                }
+                                                null -> Modifier
+                                            }
                                             Row(Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
-                                                    Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) {
-                                                        jumpTarget = quote.target.rowId
-                                                    }
+                                                Text("引用 · " + presentation.text,
+                                                    Modifier.widthIn(max = 560.dp).then(modifier)
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -629,10 +732,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                 model.connected && model.pendingApproval(approvalId, snapshot) != null) {
                                                 selectedPending = approvalId
                                             }
-                                        } else MessageBubble(row, model, chat, openImages, saveArtifact, showAuthor = !sameGroup(previous) && chat.group,
+                                        } else MessageBubble(row, model, chat, openImages, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
                                             continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
                                             isWorkspace = workspace != null,
                                             memberColors = memberColors,
+                                            onFileLink = handleFileLink,
+                                            onWebLink = handleWebLink,
                                             openExchange = { exchange = row.id },
                                             openPlanning = openPlanningRecord,
                                             select = { selectedRowId = if (selectedRowId == row.rowId) null else row.rowId },
@@ -1026,6 +1131,18 @@ private fun AssistantExchange(
     val rows = history?.objects("messages").orEmpty()
     val participants = history?.objects("participants").orEmpty()
     val focus = history?.string("focusMessageId")
+    var exchangePreview by remember(messageId) { mutableStateOf<PreviewTarget?>(null) }
+    @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
+    val openExchangeWebLink: (String) -> Unit = { url -> exchangePreview = PreviewTarget.WebPage(url) }
+    exchangePreview?.let { previewTarget ->
+        FullScreenPreviewHost(
+            model = model,
+            target = previewTarget,
+            saveArtifact = download,
+            onOpenWebLink = openExchangeWebLink,
+            onNotice = { model.report(it) },
+        ) { exchangePreview = null }
+    }
     LaunchedEffect(messageId, attempt) {
         error = null
         try {
@@ -1089,7 +1206,22 @@ private fun AssistantExchange(
                             border = if (row.text("id") == focus) BorderStroke(1.dp, colors.outlineVariant) else null) {
                             Column(if (model.replyBackground) Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                                 else Modifier.padding(4.dp)) {
-                                SelectionContainer { MessageText(row.text("content")) }
+                                SelectionContainer {
+                                    MessageText(
+                                        row.text("content"),
+                                        onCanvas = !model.replyBackground,
+                                        onFileLink = { fileLink ->
+                                            val rowId = row.text("id")
+                                            if (fileLink.previewable && rowId.isNotBlank()) {
+                                                exchangePreview = PreviewTarget.MessageFile(rowId, fileLink)
+                                            } else {
+                                                clipboard.setText(AnnotatedString(fileLink.path))
+                                                model.report("已复制路径：${fileLink.fileName}")
+                                            }
+                                        },
+                                        onWebLink = openExchangeWebLink,
+                                    )
+                                }
                                 for (file in row.objects("artifacts")) MessageAttachment(model, file, download)
                             }
                         }
@@ -1162,6 +1294,7 @@ private fun LiveMessages(
     openImages: (List<JSONObject>, Int) -> Unit, download: (JSONObject) -> Unit,
     author: String? = null, stop: (() -> Unit)? = null, memberColors: Map<String, Color> = emptyMap(),
     isWorkspace: Boolean = false,
+    onWebLink: ((String) -> Unit)? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (reply != null) {
@@ -1172,12 +1305,12 @@ private fun LiveMessages(
                 key(itemId) {
                     MessageBubble(Message(reply.id, text, mine = false, author = author, run = reply.id),
                         model, chat, openImages, download, transient = true, showAuthor = author != null && index == 0,
-                        isWorkspace = isWorkspace, memberColors = memberColors)
+                        isWorkspace = isWorkspace, onWebLink = onWebLink, memberColors = memberColors)
                 }
             }
             if (reply.surfaces.isNotEmpty()) {
                 MessageBubble(Message(reply.id, "", mine = false, run = reply.id, surfaces = reply.surfaces.values.toList()),
-                    model, chat, openImages, download, transient = true, isWorkspace = isWorkspace)
+                    model, chat, openImages, download, transient = true, isWorkspace = isWorkspace, onWebLink = onWebLink)
             }
         }
         val bot = author?.let(model::botWithAddress)
@@ -1206,6 +1339,8 @@ private fun MessageBubble(
     edit: (() -> Unit)? = null,
     openExchange: (() -> Unit)? = null,
     openPlanning: ((String, String) -> Unit)? = null,
+    onFileLink: ((String?, ParsedFileLink) -> Unit)? = null,
+    onWebLink: ((String) -> Unit)? = null,
     memberColors: Map<String, Color> = emptyMap(),
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1214,8 +1349,7 @@ private fun MessageBubble(
     val own = interaction != null && interaction.string("peerAgentId") == botId
     val linkedThread = interaction?.string("peerConversationId")?.takeIf { own && it != chat.id }
     val kind = interaction?.text("kind")
-    val prefix = if (kind == "sent") "→" else "←"
-    val content = if (interaction == null) message.content else message.content.removePrefix("$prefix ${interaction.text("peerName")}\n")
+    val content = stripInteractionPrefix(message.content, interaction)
     val openLinked = {
         if (linkedThread != null) {
             val target = ChatKey(linkedThread)
@@ -1324,7 +1458,20 @@ private fun MessageBubble(
                     ) {
                         Column(if (plainReply) Modifier.padding(vertical = 4.dp)
                             else Modifier.padding(horizontal = 16.dp, vertical = if (message.mine) 9.dp else 12.dp)) {
-                            if (content.isNotBlank()) SelectionContainer { MessageText(content, memberColors, literal = message.mine) }
+                            if (content.isNotBlank()) {
+                                SelectionContainer {
+                                    MessageText(
+                                        content,
+                                        memberColors,
+                                        literal = message.mine,
+                                        onCanvas = plainReply,
+                                        onFileLink = if (!message.mine) {
+                                            { fileLink -> onFileLink?.invoke(if (transient) null else message.id, fileLink) }
+                                        } else null,
+                                        onWebLink = if (!message.mine) onWebLink else null,
+                                    )
+                                }
+                            }
                             MessageAttachments(model, message.artifacts, openImages, download)
                             for (surface in message.surfaces) key(surface.text("surfaceId")) {
                                 InterfaceCard(surface, model, chat, message.run, if (transient) null else message.id)
@@ -1590,12 +1737,21 @@ private fun TraceStepRow(step: JSONObject, model: Workbench?, traceUrl: String?,
 }
 
 @Composable
-internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyMap(), literal: Boolean = false) {
+internal fun MessageText(
+    text: String,
+    memberColors: Map<String, Color> = emptyMap(),
+    literal: Boolean = false,
+    onCanvas: Boolean = false,
+    onFileLink: ((ParsedFileLink) -> Unit)? = null,
+    onWebLink: ((String) -> Unit)? = null,
+) {
     val dark = LocalDarkAppearance.current
     val chatFont = LocalChatFontSize.current
+    val palette = remember(dark, onCanvas) { markdownPalette(dark, onCanvas) }
     val baseStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = chatFont.sizeSp.sp,
         lineHeight = chatFont.lineHeightSp.sp,
+        color = if (literal) Color.Unspecified else palette.body,
     )
     val names = remember(memberColors) {
         memberColors.keys.filter(String::isNotBlank).sortedByDescending(String::length)
@@ -1604,10 +1760,13 @@ internal fun MessageText(text: String, memberColors: Map<String, Color> = emptyM
             }
     }
     val mono = LocalEntraMono.current
-    val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
-    val linkColor = if (dark) Color(0xFF92C4FF) else Color(0xFF165CAA)
+    val linkColor = palette.link
+    @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
+    val effectiveOnFileLink = remember(onFileLink, clipboard) {
+        onFileLink ?: { fileLink: ParsedFileLink -> clipboard.setText(AnnotatedString(fileLink.path)) }
+    }
     val blocks = remember(text, literal) { markdownBlocks(text, literal) }
-    MarkdownBlockList(blocks, baseStyle, mono, codeBackground, linkColor, names, memberColors, dark && !literal)
+    MarkdownBlockList(blocks, baseStyle, mono, palette, linkColor, names, memberColors, dark && !literal, effectiveOnFileLink, onWebLink, listDepth = 0)
 }
 
 @Composable
@@ -1615,16 +1774,20 @@ private fun MarkdownBlockList(
     blocks: List<Node>,
     baseStyle: TextStyle,
     mono: androidx.compose.ui.text.font.FontFamily,
-    codeBackground: Color,
+    palette: MarkdownPalette,
     linkColor: Color,
     names: Regex?,
     memberColors: Map<String, Color>,
     darkMentions: Boolean,
+    onFileLink: (ParsedFileLink) -> Unit,
+    onWebLink: ((String) -> Unit)?,
+    listDepth: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = LocalDarkAppearance.current
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val blockGap = if (listDepth == 0) 10.dp else 4.dp
+    Column(verticalArrangement = Arrangement.spacedBy(blockGap)) {
         for (block in blocks) {
             when (block) {
                 is TableBlock -> {
@@ -1639,8 +1802,13 @@ private fun MarkdownBlockList(
                                 if (table.headers.isNotEmpty()) {
                                     Row(Modifier.background(colors.surfaceContainerHigh)) {
                                         table.headers.forEachIndexed { colIndex, cell ->
-                                            val text = remember(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
-                                                markdownText(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
+                                                markdownText(
+                                                    cell, mono, linkColor = linkColor,
+                                                    names = names, memberColors = memberColors, dark = dark,
+                                                    palette = palette, highlightMentionsDark = darkMentions,
+                                                    onFileLink = onFileLink, onWebLink = onWebLink,
+                                                )
                                             }
                                             Box(
                                                 Modifier.widthIn(min = 84.dp, max = 240.dp).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1650,11 +1818,18 @@ private fun MarkdownBlockList(
                                                     else -> Alignment.CenterStart
                                                 },
                                             ) {
-                                                Text(text, style = baseStyle.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
-                                                    lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
-                                                ))
+                                                MarkdownInlineText(
+                                                    text,
+                                                    baseStyle.copy(
+                                                        color = palette.strong,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
+                                                        lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
+                                                    ),
+                                                    memberColors,
+                                                    palette,
+                                                    dark,
+                                                )
                                             }
                                         }
                                     }
@@ -1664,8 +1839,13 @@ private fun MarkdownBlockList(
                                     if (rowIndex > 0) HorizontalDivider(color = colors.outlineVariant)
                                     Row {
                                         row.forEachIndexed { colIndex, cell ->
-                                            val text = remember(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
-                                                markdownText(cell, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
+                                                markdownText(
+                                                    cell, mono, linkColor = linkColor,
+                                                    names = names, memberColors = memberColors, dark = dark,
+                                                    palette = palette, highlightMentionsDark = darkMentions,
+                                                    onFileLink = onFileLink, onWebLink = onWebLink,
+                                                )
                                             }
                                             Box(
                                                 Modifier.widthIn(min = 84.dp, max = 240.dp).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1675,10 +1855,16 @@ private fun MarkdownBlockList(
                                                     else -> Alignment.CenterStart
                                                 },
                                             ) {
-                                                Text(text, style = baseStyle.copy(
-                                                    fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
-                                                    lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
-                                                ))
+                                                MarkdownInlineText(
+                                                    text,
+                                                    baseStyle.copy(
+                                                        fontSize = (baseStyle.fontSize.value - 1f).coerceAtLeast(12f).sp,
+                                                        lineHeight = (baseStyle.lineHeight.value - 2f).coerceAtLeast(17f).sp,
+                                                    ),
+                                                    memberColors,
+                                                    palette,
+                                                    dark,
+                                                )
                                             }
                                         }
                                     }
@@ -1688,40 +1874,46 @@ private fun MarkdownBlockList(
                     }
                 }
                 is Heading -> {
-                    val scale = when (block.level) {
-                        1 -> 1.32f
-                        2 -> 1.2f
-                        3 -> 1.12f
-                        4 -> 1.06f
-                        else -> 1.02f
-                    }
+                    val scale = markdownHeadingScale(block.level)
                     val headingStyle = baseStyle.copy(
+                        color = palette.strong,
                         fontSize = (baseStyle.fontSize.value * scale).sp,
                         lineHeight = (baseStyle.lineHeight.value * scale).sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val content = remember(block, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
-                        markdownText(block, mono, codeBackground, linkColor, names, memberColors, darkMentions, scaleHeading = false)
+                    val content = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
+                        markdownText(
+                            block, mono, linkColor = linkColor,
+                            names = names, memberColors = memberColors, dark = dark,
+                            scaleHeading = false, palette = palette, highlightMentionsDark = darkMentions,
+                            onFileLink = onFileLink, onWebLink = onWebLink,
+                        )
                     }
                     if (content.isNotEmpty()) {
-                        MarkdownInlineText(content, headingStyle, memberColors, Modifier.padding(top = 4.dp))
+                        MarkdownInlineText(content, headingStyle, memberColors, palette, dark, Modifier.padding(top = 4.dp))
                     }
                 }
                 is BulletList, is OrderedList -> {
                     var number = (block as? OrderedList)?.markerStartNumber ?: 1
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val itemGap = if (listDepth == 0) 6.dp else 4.dp
+                    val bulletMarker = if (listDepth == 0) "•" else "◦"
+                    Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
                         for (item in generateSequence(block.firstChild) { it.next }.filterIsInstance<ListItem>()) {
-                            val marker = if (block is OrderedList) "${number++}." else "•"
+                            val marker = if (block is OrderedList) "${number++}." else bulletMarker
                             val children = remember(item) { generateSequence(item.firstChild) { it.next }.toList() }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     marker,
                                     Modifier.widthIn(min = if (block is OrderedList) 20.dp else 10.dp),
-                                    style = baseStyle.copy(fontWeight = if (block is OrderedList) FontWeight.Medium else FontWeight.Bold),
-                                    color = if (block is OrderedList) colors.onSurfaceVariant else colors.onSurface,
+                                    style = baseStyle.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.onSurfaceVariant,
                                 )
                                 Box(Modifier.weight(1f)) {
-                                    MarkdownBlockList(children, baseStyle, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                                    MarkdownBlockList(
+                                        children, baseStyle, mono, palette, linkColor,
+                                        names, memberColors, darkMentions, onFileLink, onWebLink,
+                                        listDepth = listDepth + 1,
+                                    )
                                 }
                             }
                         }
@@ -1736,7 +1928,10 @@ private fun MarkdownBlockList(
                         Box(Modifier.width(3.dp).fillMaxHeight()
                             .background(colors.outline, RoundedCornerShape(2.dp)))
                         Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            MarkdownBlockList(children, baseStyle.copy(color = colors.onSurfaceVariant), mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                            MarkdownBlockList(
+                                children, baseStyle.copy(color = colors.onSurfaceVariant), mono, palette, linkColor,
+                                names, memberColors, darkMentions, onFileLink, onWebLink, listDepth = listDepth,
+                            )
                         }
                     }
                 }
@@ -1746,17 +1941,26 @@ private fun MarkdownBlockList(
                         is IndentedCodeBlock -> block.literal.trimEnd('\n')
                         else -> ""
                     }
-                    val language = (block as? FencedCodeBlock)?.info.orEmpty().ifBlank { "代码" }
+                    val rawInfo = (block as? FencedCodeBlock)?.info.orEmpty().trim()
+                    val displayLang = rawInfo.substringBefore(' ').ifBlank { "代码" }
+                    val syntax = remember(dark) { syntaxPalette(dark) }
+                    val highlighted = remember(part, rawInfo, dark) { highlightCode(part, rawInfo, dark) }
                     var expanded by rememberSaveable(part.hashCode()) { mutableStateOf(part.length < 600) }
                     var copied by remember { mutableStateOf(false) }
-                    Surface(color = codeBackground, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
+                    LaunchedEffect(copied) {
+                        if (copied) {
+                            delay(1500)
+                            copied = false
+                        }
+                    }
+                    Surface(color = syntax.background, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(language, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                Text(displayLang, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                                 TextButton({
                                     clipboard.setText(AnnotatedString(part))
                                     copied = true
@@ -1774,9 +1978,14 @@ private fun MarkdownBlockList(
                             if (expanded) {
                                 HorizontalDivider(color = colors.outlineVariant)
                                 Text(
-                                    part,
+                                    highlighted,
                                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono, lineHeight = 19.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = mono,
+                                        fontFeatureSettings = "tnum",
+                                        lineHeight = 19.sp,
+                                        color = syntax.plain,
+                                    ),
                                 )
                             }
                         }
@@ -1786,11 +1995,16 @@ private fun MarkdownBlockList(
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
                 }
                 else -> {
-                    val paragraph = remember(block, mono, codeBackground, linkColor, names, memberColors, darkMentions) {
-                        markdownText(block, mono, codeBackground, linkColor, names, memberColors, darkMentions)
+                    val paragraph = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
+                        markdownText(
+                            block, mono, linkColor = linkColor,
+                            names = names, memberColors = memberColors, dark = dark,
+                            palette = palette, highlightMentionsDark = darkMentions,
+                            onFileLink = onFileLink, onWebLink = onWebLink,
+                        )
                     }
                     if (paragraph.isNotEmpty()) {
-                        MarkdownInlineText(paragraph, baseStyle, memberColors)
+                        MarkdownInlineText(paragraph, baseStyle, memberColors, palette, dark)
                     }
                 }
             }
@@ -1803,16 +2017,48 @@ private fun MarkdownInlineText(
     paragraph: AnnotatedString,
     style: TextStyle,
     memberColors: Map<String, Color>,
+    palette: MarkdownPalette,
+    dark: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val inlineCodes = paragraph.getStringAnnotations(INLINE_CODE_TAG, 0, paragraph.length)
     val underlines = paragraph.getStringAnnotations("member", 0, paragraph.length)
+    val inlineContent = remember(dark) { fileChipInlineContent(dark) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
-        paragraph, style = style, onTextLayout = { layout = it },
-        modifier = if (underlines.isEmpty()) modifier else modifier.drawBehind {
+        text = paragraph,
+        style = style,
+        inlineContent = inlineContent,
+        onTextLayout = { layout = it },
+        modifier = if (underlines.isEmpty() && inlineCodes.isEmpty()) modifier else modifier.drawBehind {
             val measured = layout ?: return@drawBehind
             if (measured.layoutInput.text != paragraph) return@drawBehind
+            val corner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            val hPad = 2.dp.toPx()
+            val vInset = 1.dp.toPx()
+            val stroke = Stroke(width = 1.dp.toPx())
+            for (code in inlineCodes) {
+                if (code.start >= code.end) continue
+                val firstLine = measured.getLineForOffset(code.start)
+                val lastLine = measured.getLineForOffset(code.end - 1)
+                for (line in firstLine..lastLine) {
+                    val start = maxOf(code.start, measured.getLineStart(line))
+                    val end = minOf(code.end, measured.getLineEnd(line, visibleEnd = true))
+                    if (start >= end) continue
+                    val bounds = measured.getPathForRange(start, end).getBounds()
+                    val left = bounds.left - hPad
+                    val right = bounds.right + hPad
+                    val top = measured.getLineTop(line) + vInset
+                    val bottom = measured.getLineBottom(line) - vInset
+                    if (right <= left || bottom <= top) continue
+                    val topLeft = Offset(left, top)
+                    val rectSize = Size(right - left, bottom - top)
+                    drawRoundRect(color = palette.codeBg, topLeft = topLeft, size = rectSize, cornerRadius = corner)
+                    drawRoundRect(color = palette.codeBorder, topLeft = topLeft, size = rectSize, cornerRadius = corner, style = stroke)
+                }
+            }
             for (member in underlines) {
+                if (member.start >= member.end) continue
                 val firstLine = measured.getLineForOffset(member.start)
                 val lastLine = measured.getLineForOffset(member.end - 1)
                 for (line in firstLine..lastLine) {
