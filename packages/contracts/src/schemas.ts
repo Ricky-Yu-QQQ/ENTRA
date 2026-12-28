@@ -680,18 +680,108 @@ export const DreamProposalSchema = z.object({
 });
 export type DreamProposal = z.infer<typeof DreamProposalSchema>;
 
+export const IsolatedRunSignalSchema = z.enum([
+  "SIGHUP",
+  "SIGINT",
+  "SIGQUIT",
+  "SIGILL",
+  "SIGTRAP",
+  "SIGABRT",
+  "SIGBUS",
+  "SIGFPE",
+  "SIGKILL",
+  "SIGUSR1",
+  "SIGSEGV",
+  "SIGUSR2",
+  "SIGPIPE",
+  "SIGALRM",
+  "SIGTERM",
+  "SIGCHLD",
+  "SIGCONT",
+  "SIGSTOP",
+  "SIGTSTP",
+  "SIGTTIN",
+  "SIGTTOU",
+  "SIGURG",
+  "SIGXCPU",
+  "SIGXFSZ",
+  "SIGVTALRM",
+  "SIGPROF",
+  "SIGWINCH",
+  "SIGIO",
+  "SIGSYS",
+]);
+export type IsolatedRunSignal = z.infer<typeof IsolatedRunSignalSchema>;
+
+export const IsolatedRunErrorCategorySchema = z.enum([
+  "non_zero_exit",
+  "signal_terminated",
+  "timeout",
+  "cancelled",
+  "output_limit_exceeded",
+  "invalid_output",
+  "unknown",
+]);
+export type IsolatedRunErrorCategory = z.infer<typeof IsolatedRunErrorCategorySchema>;
+
+export const IsolatedRunTerminationCauseSchema = z.enum([
+  "timeout",
+  "cancelled",
+  "output_limit_exceeded",
+]);
+export type IsolatedRunTerminationCause = z.infer<typeof IsolatedRunTerminationCauseSchema>;
+
+export const DreamRunDiagnosticSchema = z.object({
+  category: IsolatedRunErrorCategorySchema,
+  exitCode: z.number().int().nullable(),
+  exitCodeMissing: z.boolean(),
+  signal: IsolatedRunSignalSchema.nullable(),
+  signalMissing: z.boolean(),
+  signalUnknown: z.boolean(),
+  firstTerminationCause: IsolatedRunTerminationCauseSchema.nullable(),
+}).strict();
+export type DreamRunDiagnostic = z.infer<typeof DreamRunDiagnosticSchema>;
+
+export const DreamFailureReasonSchema = z.enum([
+  "run_failed",
+  "daemon_restarted",
+  "isolated_non_zero_exit",
+  "isolated_signal_terminated",
+  "isolated_timeout",
+  "isolated_cancelled",
+  "isolated_output_limit_exceeded",
+  "isolated_invalid_output",
+  "isolated_unknown",
+  "run_cancelled",
+]);
+export type DreamFailureReason = z.infer<typeof DreamFailureReasonSchema>;
+
+export function dreamFailureReasonForCategory(category: IsolatedRunErrorCategory): DreamFailureReason {
+  switch (category) {
+    case "non_zero_exit": return "isolated_non_zero_exit";
+    case "signal_terminated": return "isolated_signal_terminated";
+    case "timeout": return "isolated_timeout";
+    case "cancelled": return "isolated_cancelled";
+    case "output_limit_exceeded": return "isolated_output_limit_exceeded";
+    case "invalid_output": return "isolated_invalid_output";
+    case "unknown": return "isolated_unknown";
+  }
+}
+
 export const DreamRunSchema = z.object({
   id: z.string(),
   agentId: z.string().optional(),
   scope: MemoryScopeSchema.optional(),
   trigger: z.enum(["event", "schedule", "manual"]),
-  status: z.enum(["running", "completed", "failed"]),
+  status: z.enum(["running", "completed", "failed", "cancelled"]),
   transcriptCount: z.number().int().nonnegative(),
   proposals: z.array(DreamProposalSchema).default([]),
   appliedCount: z.number().int().nonnegative(),
   rejectedCount: z.number().int().nonnegative(),
   startedAt: z.string(),
   finishedAt: z.string().nullable().optional(),
+  failureReason: DreamFailureReasonSchema.optional(),
+  diagnostic: DreamRunDiagnosticSchema.nullable().optional(),
 });
 export type DreamRun = z.infer<typeof DreamRunSchema>;
 

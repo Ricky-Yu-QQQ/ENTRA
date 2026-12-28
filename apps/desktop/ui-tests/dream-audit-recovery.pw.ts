@@ -5,8 +5,8 @@ import { DreamRunSchema, type Agent, type Conversation, type DreamProposal, type
 import { localUserId } from "@entra/core";
 import { expect, test } from "./fixtures.js";
 
-const auditSchema = DreamRunSchema.extend({ failureReason: DreamRunSchema.shape.id.optional() });
-type Audit = DreamRun & { failureReason?: string };
+const auditSchema = DreamRunSchema;
+type Audit = DreamRun;
 
 test("retries the missing Dream endpoint and reviews persisted failed and rejected audits", { tag: "@fresh-daemon" }, async ({ page, request }, info) => {
   const create = await request.post("/api/agents", { data: {
@@ -127,6 +127,129 @@ test("retries the missing Dream endpoint and reviews persisted failed and reject
     expect(audits.map(({ id, status }) => [id, status])).toEqual([
       [running.id, "failed"], [afterRestart.id, "failed"], [completed.id, "completed"],
     ]);
+  } finally {
+    database.close();
+  }
+});
+
+test("separates cancelled runs, renders allowlisted diagnostics, and redacts unexpected errors", { tag: "@fresh-daemon" }, async ({ page, request }) => {
+  const create = await request.post("/api/agents", { data: {
+    name: "诊断脱敏助手", providerId: "codex-app-server", modelName: "codex-fast", memoryScopes: ["agent.private"],
+  } });
+  await expect(create).toBeOK();
+  const { agent } = await create.json() as { agent: Agent };
+  const data = dirname(dirname(agent.workspacePath));
+  const databasePath = join(data, "entra.sqlite");
+  await access(databasePath);
+  const database = new DatabaseSync(databasePath);
+  try {
+    database.exec("PRAGMA busy_timeout = 2000");
+    const upsert = database.prepare(`
+      INSERT INTO cognition_dream_runs (id, user_id, agent_id, project_id, started_at, record)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET record = excluded.record
+    `);
+    const persist = (input: Record<string, unknown>) => {
+      upsert.run(
+        String(input.id),
+        localUserId,
+        agent.id,
+        agent.projectId ?? null,
+        String(input.startedAt),
+        JSON.stringify(input),
+      );
+    };
+    persist({
+      id: "diag-cancelled-run",
+      agentId: agent.id,
+      trigger: "schedule",
+      status: "cancelled",
+      transcriptCount: 1,
+      proposals: [],
+      appliedCount: 0,
+      rejectedCount: 0,
+      startedAt: "2026-12-09T10:00:00.000Z",
+      finishedAt: "2026-12-09T10:00:05.000Z",
+      diagnostic: {
+        category: "cancelled",
+        exitCode: null,
+        exitCodeMissing: true,
+        signal: "SIGTERM",
+        signalMissing: false,
+        signalUnknown: false,
+        firstTerminationCause: "cancelled",
+      },
+    });
+    persist({
+      id: "diag-timeout-run",
+      agentId: agent.id,
+      trigger: "schedule",
+      status: "failed",
+      transcriptCount: 1,
+      proposals: [],
+      appliedCount: 0,
+      rejectedCount: 0,
+      startedAt: "2026-12-09T09:00:00.000Z",
+      finishedAt: "2026-12-09T09:01:00.000Z",
+      failureReason: "CANARY_RAW_FAILURE_TEXT_777",
+      diagnostic: {
+        category: "timeout",
+        exitCode: null,
+        exitCodeMissing: true,
+        signal: null,
+        signalMissing: false,
+        signalUnknown: true,
+        firstTerminationCause: "timeout",
+      },
+      extraSecret: "CANARY_EXTRA_SECRET_888",
+    });
+
+    await page.route(`**/api/agents/${agent.id}/dream/runs`, async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 502,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "CANARY_HTTP_502_LEAK_999" }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto(`/#agents/${agent.id}`);
+    const panel = page.getByRole("complementary", { name: "助手资料", exact: true });
+    await panel.getByRole("button", { name: "记忆整理", exact: true }).click();
+    const filters = panel.getByRole("group", { name: "筛选", exact: true });
+    await expect(filters.getByRole("button", { name: /^失败\s+1$/u })).toBeVisible();
+    await expect(filters.getByRole("button", { name: /^已取消\s+1$/u })).toBeVisible();
+
+    const runs = panel.locator(".run-list");
+    const record = panel.locator(".context-record");
+    await filters.getByRole("button", { name: /^已取消\s+1$/u }).click();
+    await expect(runs.getByRole("button")).toHaveCount(1);
+    await runs.getByRole("button").click();
+    await expect(record.getByText("已取消", { exact: true })).toBeVisible();
+    await expect(record.getByText("SIGTERM", { exact: true })).toBeVisible();
+    await expect(record.getByText("缺失", { exact: true })).toBeVisible();
+
+    await panel.getByRole("button", { name: "返回列表", exact: true }).click();
+    await filters.getByRole("button", { name: /^失败\s+1$/u }).click();
+    await expect(runs.getByRole("button")).toHaveCount(1);
+    await runs.getByRole("button").click();
+    await expect(record.getByText("超时", { exact: true }).first()).toBeVisible();
+    await expect(record.getByText("未知信号", { exact: true })).toBeVisible();
+    await expect(record.getByText("本次整理执行失败", { exact: true })).toBeVisible();
+
+    await panel.getByRole("button", { name: "返回列表", exact: true }).click();
+    await panel.getByRole("button", { name: "开始整理", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /^开始整理/u });
+    await dialog.getByRole("button", { name: "开始整理", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText("启动记忆整理失败，请稍后重试");
+
+    const text = await page.locator("body").innerText();
+    expect(text).not.toContain("CANARY_RAW_FAILURE_TEXT_777");
+    expect(text).not.toContain("CANARY_EXTRA_SECRET_888");
+    expect(text).not.toContain("CANARY_HTTP_502_LEAK_999");
   } finally {
     database.close();
   }
