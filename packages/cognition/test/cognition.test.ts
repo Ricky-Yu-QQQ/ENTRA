@@ -846,3 +846,146 @@ it("merges over-limit notes by net bytes and keeps both sources eligible",()=>{
  expect(memories.getMemory(publicAccess,merged.id)?.sources).toHaveLength(2);
  expect(memories.saveNote(publicAccess,"own",0,{...input,requestId:"reuse",target:{...target,expectedVersion:2},sourceMessageId:"own-1"}).version).toBe(3);
 });
+
+it("separates cancelled Dream runs from failures, persists allowlisted diagnostics, and sanitizes legacy rows", async () => {
+  const { database, files, memories, transcript } = setup();
+  const quote = "I prefer concise status updates.";
+  transcript("transcript", "global", [quote]);
+
+  // 1. Active cancellation via AbortSignal applies zero mutations and records status='cancelled'.
+  const cancelController = new AbortController();
+  const cancelDream = new DreamAgent({
+    database,
+    files,
+    provider: {
+      async proposeChanges() {
+        cancelController.abort();
+        return [proposal("would-apply", quote, privateMemory("global"))];
+      },
+    },
+  });
+  await expect(
+    cancelDream.run({
+      ...publicAccess,
+      scope: "agent.private",
+      trigger: "schedule",
+      signal: cancelController.signal,
+    }),
+  ).rejects.toThrow();
+
+  // 2. Structured isolated error diagnostic persists category/exitCode/signal and applies zero mutations.
+  const structuredError = Object.assign(new Error("CANARY_RAW_ERR_TEXT"), {
+    diagnostic: {
+      category: "non_zero_exit",
+      exitCode: 42,
+      exitCodeMissing: false,
+      signal: null,
+      signalMissing: true,
+      signalUnknown: false,
+      firstTerminationCause: null,
+      extraLeak: "CANARY_EXTRA_FIELD",
+    },
+  });
+  const failDream = new DreamAgent({
+    database,
+    files,
+    provider: {
+      async proposeChanges() {
+        throw structuredError;
+      },
+    },
+  });
+  await expect(
+    failDream.run({
+      ...publicAccess,
+      scope: "agent.private",
+      trigger: "schedule",
+    }),
+  ).rejects.toThrow();
+
+  // 3. Cancellation diagnostic without signal still records cancelled (not failed).
+  const cancelledDiagError = Object.assign(new Error("CANARY_CANCEL_ERR"), {
+    diagnostic: {
+      category: "cancelled",
+      exitCode: null,
+      exitCodeMissing: true,
+      signal: "SIGTERM",
+      signalMissing: false,
+      signalUnknown: false,
+      firstTerminationCause: "cancelled",
+    },
+  });
+  const cancelByDiagDream = new DreamAgent({
+    database,
+    files,
+    provider: {
+      async proposeChanges() {
+        throw cancelledDiagError;
+      },
+    },
+  });
+  await expect(
+    cancelByDiagDream.run({
+      ...publicAccess,
+      scope: "agent.private",
+      trigger: "schedule",
+    }),
+  ).rejects.toThrow();
+
+  expect(memories.listMemories(publicAccess, privateMemory("global"))).toEqual([]);
+  const runs = failDream.listRuns(publicAccess);
+  expect(runs).toHaveLength(3);
+  expect(runs.map((r) => r.status).sort()).toEqual(["cancelled", "cancelled", "failed"]);
+  const failedRun = runs.find((r) => r.status === "failed")!;
+  expect(failedRun.failureReason).toBe("isolated_non_zero_exit");
+  expect(failedRun.diagnostic).toEqual({
+    category: "non_zero_exit",
+    exitCode: 42,
+    exitCodeMissing: false,
+    signal: null,
+    signalMissing: true,
+    signalUnknown: false,
+    firstTerminationCause: null,
+  });
+  expect(JSON.stringify(runs)).not.toContain("CANARY_");
+
+  expect(failDream.summarizeRuns(publicAccess)).toEqual({
+    total: 3,
+    running: 0,
+    completed: 0,
+    failed: 1,
+    cancelled: 2,
+    byCategory: { cancelled: 2, non_zero_exit: 1 },
+  });
+
+  // 4. Legacy/corrupted stored row with raw failureReason is sanitized on read.
+  database.sqlite
+    .prepare(
+      "INSERT INTO cognition_dream_runs (id, user_id, agent_id, project_id, started_at, record) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .run(
+      "legacy-bad-run",
+      "user",
+      "global",
+      null,
+      "2026-01-01T00:00:00.000Z",
+      JSON.stringify({
+        id: "legacy-bad-run",
+        agentId: "global",
+        trigger: "schedule",
+        status: "failed",
+        transcriptCount: 0,
+        proposals: [],
+        appliedCount: 0,
+        rejectedCount: 0,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        failureReason: "CANARY_RAW_FAILURE_REASON",
+        diagnostic: { stderr: "CANARY_RAW_DIAG" },
+      }),
+    );
+  const legacy = failDream.listRuns(publicAccess).find((r) => r.id === "legacy-bad-run")!;
+  expect(legacy.failureReason).toBe("run_failed");
+  expect(legacy.diagnostic).toBeUndefined();
+  expect(JSON.stringify(legacy)).not.toContain("CANARY_");
+});

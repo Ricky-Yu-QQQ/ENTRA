@@ -4,7 +4,12 @@ import {
   ApprovalSchema,
   ConversationSchema,
   DailyTokenUsageSchema,
+  DreamFailureReasonSchema,
+  DreamRunDiagnosticSchema,
   DreamRunSchema,
+  IsolatedRunErrorCategorySchema,
+  IsolatedRunSignalSchema,
+  dreamFailureReasonForCategory,
   MemoryItemSchema,
   OutcomeSchema,
   PairingPayloadSchema,
@@ -344,5 +349,101 @@ describe("@entra/contracts", () => {
     expect(supportsConnectorCapability({ providerId: "external-dot-mcp", connectorCapabilities: ["gmail"] }, "gmail")).toBe(true);
     expect(supportsConnectorCapability({ providerId: "codex-app-server" }, "gmail")).toBe(true);
     expect(supportsConnectorCapability({ providerId: "codex-app-server", connectorCapabilities: ["github"] }, "gmail")).toBe(false);
+  });
+
+  it("validates allowlisted DreamRun diagnostics, failure reasons, and cancelled status", () => {
+    const now = new Date().toISOString();
+    for (const category of IsolatedRunErrorCategorySchema.options) {
+      const diagnostic = DreamRunDiagnosticSchema.parse({
+        category,
+        exitCode: category === "non_zero_exit" ? 1 : null,
+        exitCodeMissing: category !== "non_zero_exit",
+        signal: category === "signal_terminated" ? "SIGTERM" : null,
+        signalMissing: category !== "signal_terminated",
+        signalUnknown: false,
+        firstTerminationCause:
+          category === "timeout" || category === "cancelled" || category === "output_limit_exceeded"
+            ? category
+            : null,
+      });
+      const reason = dreamFailureReasonForCategory(category);
+      expect(DreamFailureReasonSchema.options).toContain(reason);
+      expect(
+        DreamRunSchema.parse({
+          id: "dream-diag",
+          trigger: "schedule",
+          status: category === "cancelled" ? "cancelled" : "failed",
+          transcriptCount: 1,
+          appliedCount: 0,
+          rejectedCount: 0,
+          startedAt: now,
+          finishedAt: now,
+          ...(category === "cancelled" ? {} : { failureReason: reason }),
+          diagnostic,
+        }),
+      ).toMatchObject({ diagnostic });
+    }
+
+    // Legacy records without diagnostic/failureReason continue to parse.
+    expect(
+      DreamRunSchema.parse({
+        id: "dream-legacy",
+        trigger: "manual",
+        status: "failed",
+        transcriptCount: 0,
+        appliedCount: 0,
+        rejectedCount: 0,
+        startedAt: now,
+      }).diagnostic,
+    ).toBeUndefined();
+
+    // Missing/unknown signal and strict allowlist enforcement.
+    expect(
+      DreamRunDiagnosticSchema.parse({
+        category: "unknown",
+        exitCode: null,
+        exitCodeMissing: true,
+        signal: null,
+        signalMissing: false,
+        signalUnknown: true,
+        firstTerminationCause: null,
+      }).signal,
+    ).toBeNull();
+    expect(
+      DreamRunDiagnosticSchema.safeParse({
+        category: "unknown",
+        exitCode: 0,
+        exitCodeMissing: false,
+        signal: null,
+        signalMissing: true,
+        signalUnknown: false,
+        firstTerminationCause: null,
+        stderr: "CANARY_SECRET",
+      }).success,
+    ).toBe(false);
+    expect(
+      DreamRunDiagnosticSchema.safeParse({
+        category: "non_zero_exit",
+        exitCode: 1.5,
+        exitCodeMissing: false,
+        signal: null,
+        signalMissing: true,
+        signalUnknown: false,
+        firstTerminationCause: null,
+      }).success,
+    ).toBe(false);
+    expect(IsolatedRunSignalSchema.safeParse("SIGFAKE_CANARY").success).toBe(false);
+    expect(
+      DreamRunSchema.safeParse({
+        id: "dream-raw-reason",
+        trigger: "schedule",
+        status: "failed",
+        transcriptCount: 0,
+        appliedCount: 0,
+        rejectedCount: 0,
+        startedAt: now,
+        failureReason: "raw error text with secret",
+      }).success,
+    ).toBe(false);
   });
 });

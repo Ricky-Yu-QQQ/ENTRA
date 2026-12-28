@@ -1,6 +1,7 @@
 import { WakeSettingsSchema, WakeControlSchema } from "@entra/contracts";
 import {conversationNotifications,deliveryDecision,deliveryInput} from "./notification-delivery.js";
 import { NativeMemory } from "./runtime-dream-provider.js";
+import { isolatedDiagnosticFromError } from "./isolated-codex.js";
 import { actionSummary, checkExternalAction } from "./external-write.js";
 import { IdleJobScheduler } from "./idle-jobs.js";
 import { taskLedger } from "@entra/core";
@@ -80,7 +81,7 @@ export interface EntraServerOptions {
   dataDir?: string;
   webDir?: string;
   simulatedProviders?: boolean;
-  logger?: boolean;
+  logger?: boolean | { stream: NodeJS.WritableStream };
   authToken?: string;
   localDebug?: boolean;
   allowedHosts?: readonly string[];
@@ -316,6 +317,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     pluginTimeout: 180_000,
     routerOptions: { maxParamLength: 193 },
     logger: options.logger ? {
+      ...(typeof options.logger === "object" ? options.logger : {}),
       serializers: { req: (request) => ({ method: request.method, url: request.url?.split("?", 1)[0] }) },
     } : false,
   });
@@ -545,7 +547,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     void completion.then(remove, remove);
     return job;
   };
-  const logDreamError = (err: unknown) => { app.log.warn({ err }, "Background Dream run failed"); };
+  const logDreamError = (err: unknown, cancelled = false) => {
+    const diagnostic = isolatedDiagnosticFromError(err, cancelled);
+    if (diagnostic.category === "cancelled") {
+      app.log.info({ diagnostic }, "Background memory consolidation cancelled");
+      return;
+    }
+    app.log.warn({ diagnostic }, "Background memory consolidation failed");
+  };
 
   // Admin and paired devices are credentials for the same local workspace user.
   const memoryContexts = (agentId?: string) => agentId === undefined
@@ -594,7 +603,14 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       journal = new A2uiActionJournal(database, files);
       const acpProviders = options.acpProviders ?? readExternalAcpProviders();
       agents = createAgentService(database, files, { ...options, acpProviders });
-      nativeMemory = new NativeMemory(agents,database,signal);
+      nativeMemory = new NativeMemory(agents, database, signal, {
+        excludedLocalPorts: () => {
+          const address = app.server.address();
+          return address && typeof address === "object"
+            ? new Set([address.port])
+            : new Set();
+        },
+      });
       runnerUpdates = new RunnerUpdates(files, agents, !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1"), options.runnerFetch);
       memories = new MemoryService(database, files);
       const baseURL = process.env.ENTRA_DREAM_MODEL_URL;
@@ -903,17 +919,22 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
             return;
           }
           void Promise.resolve().then(async () => {
+            if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
             if (runtime) await validateRuntimeModel(agents,runtime);
+            if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
             const backgroundProvider = runtime && adapter ? memoryProvider(runtime,job.signal,agentId,conversationId) : undefined;
             if (runtime && !backgroundProvider) throw new Error("Missing memory runtime");
-            return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider,
+            return queueDream({agentId, conversationId, userId:localUserId, trigger:"schedule", scope:"agent.private", backgroundProvider, signal: job.signal,
             range:{afterSeq:job.afterSeq,throughSeq:job.throughSeq,commit:()=>available() && jobs.finish(job)}
           }).completion;
           }).catch(error => {
-            jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
-            if (!job.signal.aborted) logDreamError(error);
+            const diagnostic = isolatedDiagnosticFromError(error, job.signal.aborted);
+            if (diagnostic.category !== "cancelled") {
+              jobs.fail(job,Date.now(),Math.max(idleMs,60_000));
+            }
+            logDreamError(error, job.signal.aborted);
           });
         }, Math.min(idleMs, 5000)).unref();
       }
@@ -2154,8 +2175,9 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       try {
         return { run: await completion };
       } catch (error) {
-        request.log.warn({ err: error, runId: run.id }, "Dream run failed");
-        throw new ServiceError(502, `Dream run ${run.id} failed`);
+        const diagnostic = isolatedDiagnosticFromError(error);
+        request.log.warn({ diagnostic }, "Dream run failed");
+        throw new ServiceError(502, "Dream run consolidation failed");
       }
     }
     routes.post("/api/dream/trigger", (request, reply) => {
