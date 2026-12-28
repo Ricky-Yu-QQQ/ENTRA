@@ -204,4 +204,60 @@ syntax-mobile:
 - Inline `14dp` category-colored glyphs drawn via Compose `Canvas` inside `InlineTextContent` (previewable `file:///` and `/...` links use `#8AB4F8` dark / `#1A64B8` light; relative `./...` references use `#9DA7B8` dark / `#525C6C` light and copy path on tap).
 - Category colors match desktop: image `#C084FC` / `#7C3AED`, video `#60A5FA` / `#2563EB`, audio `#22D3EE` / `#0891B2`, data (`json`/`yaml`/`yml`/`toml`/`csv`/`xml`) `#FBBF24` / `#B45309`, Markdown/doc `#8AB4F8` / `#1A64B8`, PDF `#F87171` / `#DC2626`, source files by language, fallback document `#9CA3AF` / `#6B7280`.
 - Strictly parses and strips trailing `#L10`, `#L10-L20`, `#L10-20` anchors while rejecting `?`, invalid `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters.
-- Preview requests use `POST /api/message-files` (with `inline: false`), highlight source files via `CodeSyntaxHighlighter`, scroll to and highlight the requested line range, and show clear `403` / `404` / `413` error cards with an inverse-pill `复制路径` action.
+- Preview requests use `POST /api/message-files` (with `inline: false`) or `POST /api/message-files/streams` for Range-streamed audio/video, highlight source files via `CodeSyntaxHighlighter`, scroll to and highlight the requested line range, and show clear `403` / `404` / `413` error cards with an inverse-pill `复制路径` action.
+
+## Full-Screen Preview, Streaming Media & Web Reader
+
+Mobile intentionally avoids a desktop right-side split preview pane. Images, attachments, message files, streaming audio/video, and external web articles all share a unified full-screen preview container (`FullScreenPreviewContainer`) that respects system bars and supports header drag-down dismissal.
+
+### Lifecycle & Cancellation Boundaries
+
+- Closing a preview or switching conversations (`remember(chat)`) unmounts the active preview immediately, pauses and releases any active `MediaPlayer`, detaches `TextureView` `Surface`, aborts in-flight OkHttp calls via `awaitCancellable()` / `cancel()`, and sends a best-effort `DELETE /api/message-files/streams/:id` cleanup for temporary streams.
+- App pause (`Lifecycle.Event.ON_PAUSE`) pauses active media playback immediately.
+
+### Enhanced Image Viewer
+
+- Low-contrast transparency checkerboard behind raster images and safe SVG previews: dark `#1A1A1E` / `#232329`, light `#F0F0F3` / `#E4E4E9` (`12dp` tiles).
+- Two-finger pinch zoom (`1x`–`8x`), double-tap smooth zoom (`1x` ↔ `2.5x` toward tap focal point), clamped drag panning recalculated across `0°` / `90°` / `180°` / `270°` rotations, smooth `180ms` ±90° rotation controls, and fit-to-window reset.
+- Multi-image attachments use `HorizontalPager`; single-finger horizontal swipes page naturally at `1x` zoom and lock to panning once zoomed in (`> 1.01x`).
+
+### Structured, Code & Safe SVG Preview
+
+- Reuses the `#374` 4-level Markdown hierarchy, 8-color syntax palette, `JetBrains Mono` `tabular-nums` line-number gutter, and line-anchor auto-scroll/highlight.
+- **Markdown:** `渲染` / `源码` toggle (defaults to `源码` when a `#L` line anchor is present).
+- **Code / Text:** Syntax highlighting, line numbers, soft-wrap / horizontal-scroll toggle, and one-tap copy (`复制` / `已复制`).
+- **Diff / Patch:** Line-numbered unified diff view with addition (`#7CE38B` / `#166534`), deletion (`#F48771` / `#B91C1C`), hunk, and header tinting.
+- **JSON / NDJSON:** `格式化` (2-space indented with key/item/line summary) / `源码` toggle with safe fallback for oversized (`> 200k` chars) or non-standard JSONC files.
+- **CSV / TSV:** RFC-4180 `表格` (row-numbered horizontally scrollable grid, capped at 500 rows × 50 cols with truncation notice) / `源码` toggle.
+- **SVG:** `安全预览` / `源码` toggle. Rendered via a pure-Kotlin zero-DTD XML parser onto Compose `Canvas` over the checkerboard with zoom/pan/rotation.
+
+### Range-Streaming Audio & Video
+
+- Audio and video attachments/files stream directly through the authenticated Tailnet-aware `OkHttpClient` via `GET / HEAD /api/artifacts/:id` (or `/api/message-files/streams/:id` with `404` fallback to `POST /api/message-files` artifact IDs), using `Accept-Ranges: bytes`, `206 Partial Content`, and `416` EOF handling through `MediaDataSource` with a bounded 256 KiB × 12 chunk LRU cache (~3 MiB RAM cap). Large media files are never buffered as base64 in memory.
+- Provides play/pause, scrubbing `Slider` with independent drag state, `-10s` / `+10s` seek (using `SEEK_CLOSEST` on Android 8+), mute toggle, `tabular-nums` timestamps, and clear error cards with retry and fallback actions (`外部应用打开`, `分享`, `保存文件`).
+
+### External Web Reader Mode
+
+- Tapping external `http(s)://` links (including Markdown links and bare URLs with trailing punctuation stripped, excluding credentialed or non-HTTP schemes) opens `WebReaderSheet` calling `POST /api/web-reader` with device Bearer auth.
+- Renders extracted article content natively via `MessageText` (title, `siteName`, `byline`, selectable `finalUrl`, amber truncation notice when `truncated: true`, and in-sheet back navigation history).
+- Covers all server failure codes (`invalid_url`, `blocked_address`, `response_too_large`, `login_required`, `anti_bot_blocked`, `unsupported_content_type`, `unextractable_content`, `too_many_requests`, `too_many_redirects`, `fetch_failed`, `timeout`) plus `404`/offline inside a `14dp` error card with clear Chinese explanations, retry, and a one-tap inverse-pill `在外部浏览器打开` button.
+
+### Security Boundaries
+
+- **SVG safety:** No `WebView` and no JavaScript execution. `<!DOCTYPE>` / `<!ENTITY>` / processing instructions are ignored (eliminating XXE). Active/external tags (`script`, `foreignObject`, `iframe`, `object`, `embed`, `applet`, `style`, SMIL animation tags, `handler`, `listener`, media tags), all `on*` event attributes, non-local `href` / `xlink:href` / `src` / `action` URLs, and dangerous inline `style` expressions (`url(...)`, `expression(...)`, `javascript:`, `@import`) are stripped and flagged with an amber notice banner.
+- **Web Reader safety:** Never loads or executes raw HTML or remote scripts; only sanitized server-extracted Markdown is rendered natively. External browser launch validates `http`/`https` without embedded credentials.
+- **External open & share:** Streams files to app-private `cacheDir/preview-share/` and grants scoped read-only `content://` URIs via `FileProvider` (`FLAG_GRANT_READ_URI_PERMISSION`), never passing device Bearer tokens to external apps.
+
+```yaml
+preview-mobile:
+  dark-checker-a: "#1A1A1E"
+  dark-checker-b: "#232329"
+  light-checker-a: "#F0F0F3"
+  light-checker-b: "#E4E4E9"
+  media-chunk-bytes: 262144
+  media-cache-chunks: 12
+  csv-max-rows: 500
+  csv-max-cols: 50
+  svg-max-nodes: 2000
+  svg-max-depth: 64
+```

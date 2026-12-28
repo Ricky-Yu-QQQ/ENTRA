@@ -165,6 +165,47 @@ internal data class ParsedFileLink(
 
 private val lineAnchorRegex = Regex("^L([1-9][0-9]*)(?:-L?([1-9][0-9]*))?$")
 private val forbiddenEncodedSeparator = Regex("%2f|%5c", RegexOption.IGNORE_CASE)
+private val bareHttpUrlRegex = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
+private val trailingUrlPunctuation = setOf('.', ',', ';', ':', '!', '?', '\'', '"', '。', '，', '；', '：', '！', '？', '】', '》', '」', '』')
+
+internal fun safeExternalHttpUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 4096) return null
+    if (trimmed.any { it.code < 0x20 || it.code == 0x7F || Character.isISOControl(it) }) return null
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    if (parsed.scheme != "http" && parsed.scheme != "https") return null
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+    if (parsed.host.isBlank()) return null
+    return parsed.toString()
+}
+
+internal fun findBareHttpUrls(text: String): List<Pair<IntRange, String>> {
+    if (!text.contains("://")) return emptyList()
+    val results = mutableListOf<Pair<IntRange, String>>()
+    for (match in bareHttpUrlRegex.findAll(text)) {
+        var end = match.range.last + 1
+        while (end > match.range.first) {
+            val ch = text[end - 1]
+            val candidate = text.substring(match.range.first, end)
+            val unbalancedClose = when (ch) {
+                ')' -> candidate.count { it == ')' } > candidate.count { it == '(' }
+                ']' -> candidate.count { it == ']' } > candidate.count { it == '[' }
+                '}' -> candidate.count { it == '}' } > candidate.count { it == '{' }
+                else -> false
+            }
+            if (ch in trailingUrlPunctuation || unbalancedClose) {
+                end--
+            } else {
+                break
+            }
+        }
+        if (end <= match.range.first) continue
+        val rawUrl = text.substring(match.range.first, end)
+        val safeUrl = safeExternalHttpUrl(rawUrl) ?: continue
+        results.add((match.range.first until end) to safeUrl)
+    }
+    return results
+}
 
 internal fun parseLineAnchor(fragment: String): LineRange? {
     val match = lineAnchorRegex.matchEntire(fragment) ?: return null
@@ -325,12 +366,12 @@ internal fun markdownText(
     palette: MarkdownPalette = markdownPalette(dark = dark, onCanvas = false),
     highlightMentionsDark: Boolean = dark,
     onFileLink: ((ParsedFileLink) -> Unit)? = null,
+    onWebLink: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     val effectiveLinkColor = if (linkColor != Color.Unspecified) linkColor else palette.link
-    fun prose(value: String) {
-        val offset = length
-        append(value)
-        for (match in names?.findAll(value).orEmpty()) {
+    val webLinkStyles = TextLinkStyles(SpanStyle(color = effectiveLinkColor, textDecoration = TextDecoration.Underline))
+    fun addMentionStyles(segment: String, offset: Int) {
+        for (match in names?.findAll(segment).orEmpty()) {
             val start = offset + match.range.first
             val end = start + match.value.length
             val accent = memberColors.getValue(match.value)
@@ -338,13 +379,43 @@ internal fun markdownText(
             if (!highlightMentionsDark) addStringAnnotation("member", match.value, start, end)
         }
     }
+    fun prose(value: String, inLink: Boolean) {
+        val bareUrls = if (inLink) emptyList() else findBareHttpUrls(value)
+        if (bareUrls.isEmpty()) {
+            val offset = length
+            append(value)
+            addMentionStyles(value, offset)
+            return
+        }
+        var cursor = 0
+        for ((range, safeUrl) in bareUrls) {
+            if (range.first > cursor) {
+                val plain = value.substring(cursor, range.first)
+                val offset = length
+                append(plain)
+                addMentionStyles(plain, offset)
+            }
+            val display = value.substring(range.first, range.last + 1)
+            val listener = onWebLink?.let { cb -> LinkInteractionListener { cb(safeUrl) } }
+            withLink(LinkAnnotation.Url(safeUrl, webLinkStyles, listener)) {
+                append(display)
+            }
+            cursor = range.last + 1
+        }
+        if (cursor < value.length) {
+            val tail = value.substring(cursor)
+            val offset = length
+            append(tail)
+            addMentionStyles(tail, offset)
+        }
+    }
 
-    fun render(node: Node, depth: Int, inStrong: Boolean, listDepth: Int) {
+    fun render(node: Node, depth: Int, inStrong: Boolean, listDepth: Int, inLink: Boolean) {
         if (depth > 64) { append("…"); return }
-        fun children(childStrong: Boolean = inStrong, childListDepth: Int = listDepth) {
+        fun children(childStrong: Boolean = inStrong, childListDepth: Int = listDepth, childInLink: Boolean = inLink) {
             for (child in generateSequence(node.firstChild) { it.next }) {
                 if (child.previous != null && (child is Block || child is TableRow || child is TableBody) && child !is TableCell) append("\n")
-                render(child, depth + 1, childStrong, childListDepth)
+                render(child, depth + 1, childStrong, childListDepth, childInLink)
             }
         }
         fun emitFileChip(fileLink: ParsedFileLink, fallbackText: String? = null) {
@@ -359,13 +430,13 @@ internal fun markdownText(
             ) {
                 val start = length
                 appendInlineContent("file_icon_${fileLink.chipStyle.id}", "\u200B")
-                if (node.firstChild != null) children() else append(fallbackText ?: fileLink.fileName)
+                if (node.firstChild != null) children(childInLink = true) else append(fallbackText ?: fileLink.fileName)
                 addStringAnnotation(FILE_LINK_TAG, fileLink.rawUrl, start, length)
             }
         }
 
         when (node) {
-            is Text -> prose(node.literal)
+            is Text -> prose(node.literal, inLink)
             is SoftLineBreak, is HardLineBreak -> append("\n")
             is StrongEmphasis, is TableHead -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = palette.strong)) {
                 children(childStrong = true)
@@ -411,7 +482,7 @@ internal fun markdownText(
                 for (item in generateSequence(node.firstChild) { it.next }) {
                     if (item.previous != null) append("\n")
                     append("${number++}. ")
-                    render(item, depth + 1, inStrong, listDepth + 1)
+                    render(item, depth + 1, inStrong, listDepth + 1, inLink)
                 }
             }
             is BulletList -> children(childListDepth = listDepth + 1)
@@ -428,14 +499,14 @@ internal fun markdownText(
                 if (fileLink != null) {
                     emitFileChip(fileLink)
                 } else {
-                    val url = node.destination.toHttpUrlOrNull()
-                    if (url == null || url.username.isNotEmpty() || url.password.isNotEmpty()) children()
-                    else withLink(
-                        LinkAnnotation.Url(
-                            url.toString(),
-                            TextLinkStyles(SpanStyle(color = effectiveLinkColor, textDecoration = TextDecoration.Underline)),
-                        ),
-                    ) { children() }
+                    val safeUrl = safeExternalHttpUrl(node.destination)
+                    if (safeUrl == null) children(childInLink = true)
+                    else {
+                        val listener = onWebLink?.let { cb -> LinkInteractionListener { cb(safeUrl) } }
+                        withLink(LinkAnnotation.Url(safeUrl, webLinkStyles, listener)) {
+                            children(childInLink = true)
+                        }
+                    }
                 }
             }
             is Image -> {
@@ -443,12 +514,12 @@ internal fun markdownText(
                 if (fileLink != null && fileLink.previewable) {
                     emitFileChip(fileLink)
                 } else {
-                    children()
+                    children(childInLink = true)
                 }
             }
             else -> children()
         }
     }
-    render(block, 0, inStrong = false, listDepth = 0)
+    render(block, 0, inStrong = false, listDepth = 0, inLink = false)
 }
 

@@ -1767,19 +1767,152 @@ internal class Workbench(
             connection to id
         }
 
+    internal fun resolveArtifactStream(id: String): Pair<Connection, String>? {
+        val (route, rawId) = peerScopedConnection(id)
+        if (route == null || rawId.isBlank()) return null
+        return route to "api/artifacts/$rawId"
+    }
+
+    suspend fun readImagePreview(id: String, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? {
+        val (route, rawId) = peerScopedConnection(id)
+        if (route == null || rawId.isBlank()) return null
+        val result = withContext(Dispatchers.IO) { route.readImageCancellable(rawId, maxSide) }
+        return result.takeIf { route === artifactConnection(id) }
+    }
+
+    suspend fun loadArtifactPreview(file: JSONObject): ArtifactPreviewState {
+        val id = file.text("id")
+        val name = file.string("displayName") ?: file.text("name").ifBlank { "附件" }
+        val mimeType = file.string("mimeType")?.substringBefore(';')?.trim()?.takeIf(String::isNotBlank)
+            ?: "application/octet-stream"
+        val sizeBytes = ((file.opt("sizeBytes") as? Number)?.toLong()
+            ?: (file.opt("size") as? Number)?.toLong())
+            ?.takeIf { it >= 0L }
+        val (route, rawId) = peerScopedConnection(id)
+        if (route == null || rawId.isBlank()) {
+            return ArtifactPreviewState.Failed(null, "尚未连接工作区，无法预览附件")
+        }
+        val streamPath = "api/artifacts/$rawId"
+        val kind = classifyPreviewKind(name, mimeType)
+        if (kind == PreviewKind.AUDIO || kind == PreviewKind.VIDEO) {
+            return ArtifactPreviewState.MediaStream(
+                route = route,
+                streamPath = streamPath,
+                name = name,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+                artifactId = id,
+            )
+        }
+        if (kind == PreviewKind.BINARY) {
+            return ArtifactPreviewState.Binary(
+                artifactId = id,
+                name = name,
+                mimeType = mimeType,
+                sizeBytes = sizeBytes,
+            )
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                if (kind == PreviewKind.IMAGE) {
+                    val bitmap = route.readImageCancellable(rawId, 3072)
+                        ?: return@withContext ArtifactPreviewState.Failed(413, formatMessageFileError(413, null))
+                    return@withContext ArtifactPreviewState.Ready(
+                        artifactId = id,
+                        name = name,
+                        mimeType = mimeType,
+                        bytes = null,
+                        textContent = null,
+                        image = bitmap,
+                        sizeBytes = sizeBytes,
+                    )
+                }
+                val bytes = route.readPathBytesCancellable(streamPath)
+                    ?: return@withContext ArtifactPreviewState.Failed(413, formatMessageFileError(413, null))
+                val textContent = decodePreviewText(bytes, mimeType)
+                if (textContent == null) {
+                    ArtifactPreviewState.Binary(
+                        artifactId = id,
+                        name = name,
+                        mimeType = mimeType,
+                        sizeBytes = sizeBytes ?: bytes.size.toLong(),
+                    )
+                } else {
+                    ArtifactPreviewState.Ready(
+                        artifactId = id,
+                        name = name,
+                        mimeType = mimeType,
+                        bytes = bytes,
+                        textContent = textContent,
+                        image = null,
+                        sizeBytes = sizeBytes ?: bytes.size.toLong(),
+                    )
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ApiError) {
+            if (route === connection && error.status == 401) connectionRejected()
+            ArtifactPreviewState.Failed(error.status, formatMessageFileError(error.status, error.message))
+        } catch (error: Exception) {
+            ArtifactPreviewState.Failed(null, message(error))
+        }
+    }
+
     suspend fun readMessageFile(messageId: String, link: ParsedFileLink): MessageFilePreviewState {
         val (route, rawMessageId) = peerScopedConnection(messageId)
         if (route == null) return MessageFilePreviewState.Failed(null, "尚未连接工作区，无法预览文件")
         val hostPrefix = if ('~' in messageId) "${messageId.substringBefore('~')}~" else ""
         return try {
             withContext(Dispatchers.IO) {
-                val meta = route.readMessageFile(rawMessageId, link.rawUrl)
+                val hintKind = classifyPreviewKind(link.fileName, null)
+                if (hintKind == PreviewKind.AUDIO || hintKind == PreviewKind.VIDEO) {
+                    val streamMeta = try {
+                        route.openMessageFileStreamCancellable(rawMessageId, link.rawUrl)
+                    } catch (error: ApiError) {
+                        if (error.status != 404) throw error
+                        null
+                    }
+                    if (streamMeta != null) {
+                        val streamPath = streamMeta.string("streamPath")?.trimStart('/')?.takeIf(String::isNotBlank)
+                        val streamId = streamMeta.string("id")?.takeIf(String::isNotBlank)
+                        if (streamPath != null && streamId != null) {
+                            val name = streamMeta.string("name")?.takeIf(String::isNotBlank) ?: link.fileName
+                            val mimeType = streamMeta.string("mimeType")?.takeIf(String::isNotBlank)
+                                ?: if (hintKind == PreviewKind.VIDEO) "video/mp4" else "audio/mpeg"
+                            val sizeBytes = (streamMeta.opt("sizeBytes") as? Number)?.toLong()?.takeIf { it >= 0L }
+                            return@withContext MessageFilePreviewState.MediaStream(
+                                route = route,
+                                streamPath = streamPath,
+                                temporaryStreamId = streamId,
+                                name = name,
+                                mimeType = mimeType,
+                                sizeBytes = sizeBytes,
+                                artifactId = null,
+                            )
+                        }
+                    }
+                }
+                val meta = route.readMessageFileCancellable(rawMessageId, link.rawUrl)
                 val name = meta.string("name")?.takeIf(String::isNotBlank) ?: link.fileName
                 val mimeType = meta.string("mimeType")?.takeIf(String::isNotBlank) ?: "application/octet-stream"
+                val sizeBytes = (meta.opt("sizeBytes") as? Number)?.toLong()?.takeIf { it >= 0L }
+                val remoteId = meta.string("id")
+                val resolvedKind = classifyPreviewKind(name, mimeType)
+                if (remoteId != null && (resolvedKind == PreviewKind.AUDIO || resolvedKind == PreviewKind.VIDEO)) {
+                    return@withContext MessageFilePreviewState.MediaStream(
+                        route = route,
+                        streamPath = "api/artifacts/$remoteId",
+                        temporaryStreamId = null,
+                        name = name,
+                        mimeType = mimeType,
+                        sizeBytes = sizeBytes,
+                        artifactId = "$hostPrefix$remoteId",
+                    )
+                }
                 val artifactId: String?
                 val bytes: ByteArray
                 val inlineBase64 = meta.string("content")
-                val remoteId = meta.string("id")
                 when {
                     inlineBase64 != null -> {
                         artifactId = null
@@ -1787,7 +1920,7 @@ internal class Workbench(
                     }
                     remoteId != null -> {
                         artifactId = "$hostPrefix$remoteId"
-                        bytes = route.readArtifactBytes(remoteId)
+                        bytes = route.readPathBytesCancellable("api/artifacts/$remoteId")
                             ?: return@withContext MessageFilePreviewState.Failed(413, formatMessageFileError(413, null))
                     }
                     else -> return@withContext MessageFilePreviewState.Failed(null, "服务端未返回可预览的文件内容")
@@ -1804,6 +1937,62 @@ internal class Workbench(
             MessageFilePreviewState.Failed(error.status, formatMessageFileError(error.status, error.message))
         } catch (error: Exception) {
             MessageFilePreviewState.Failed(null, message(error))
+        }
+    }
+
+    suspend fun readWebPage(url: String): WebReaderState {
+        val safeTarget = safeExternalHttpUrl(url) ?: url
+        val route = connection ?: rootWorkbench.connection
+            ?: return WebReaderState.Failed(null, null, "尚未连接工作区，可直接在外部浏览器打开。", safeTarget)
+        return try {
+            val result = withContext(Dispatchers.IO) { route.readWebPageCancellable(url) }
+            if (result.status == 401 && route === connection) connectionRejected()
+            parseWebReaderResponse(result.status, result.body, url)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            WebReaderState.Failed(null, null, formatWebReaderError(null, message(error), null), safeTarget)
+        }
+    }
+
+    suspend fun prepareExternalShareFile(
+        artifactId: String?,
+        streamRoute: Connection?,
+        streamPath: String?,
+        fileName: String,
+        inlineBytes: ByteArray?,
+    ): java.io.File = withContext(Dispatchers.IO) {
+        val dir = java.io.File(app.cacheDir, "preview-share").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
+        val existing = dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+        existing.forEachIndexed { idx, f ->
+            if (f.lastModified() < cutoff || idx >= 16) f.delete()
+        }
+        val safeName = sanitizeAttachmentName(fileName)
+        val uniqueDir = java.io.File(dir, UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+        val target = java.io.File(uniqueDir, safeName)
+        try {
+            when {
+                inlineBytes != null -> target.writeBytes(inlineBytes)
+                streamRoute != null && !streamPath.isNullOrBlank() -> {
+                    java.io.FileOutputStream(target).use { out ->
+                        streamRoute.streamPathToFile(streamPath, out)
+                    }
+                }
+                !artifactId.isNullOrBlank() -> {
+                    val (route, path) = resolveArtifactStream(artifactId)
+                        ?: throw IOException("尚未连接工作区，无法获取文件")
+                    java.io.FileOutputStream(target).use { out ->
+                        route.streamPathToFile(path, out)
+                    }
+                }
+                else -> throw IOException("没有可供分享的文件源")
+            }
+            target
+        } catch (error: Throwable) {
+            target.delete()
+            uniqueDir.delete()
+            throw error
         }
     }
 
