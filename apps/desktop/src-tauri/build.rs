@@ -13,6 +13,8 @@ fn main() {
         "pick_runner_executable",
         "stream_events",
         "close_stream",
+        "open_file_with_system",
+        "reveal_file_in_manager",
         "desktop_update_check",
         "desktop_update_install",
     ];

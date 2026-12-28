@@ -86,6 +86,51 @@ it("selects safe media players and rejects renamed text in automatic previews", 
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
+it("maps expanded source, structured, document, and media extensions while blocking inline SVG", async () => {
+  const root = mkdtempSync(join(tmpdir(), "entra-mime-"));
+  try {
+    const cases: Record<string, string> = {
+      diff: "text/x-diff",
+      patch: "text/x-diff",
+      json: "application/json",
+      csv: "text/csv",
+      tsv: "text/tab-separated-values",
+      yaml: "text/yaml",
+      yml: "text/yaml",
+      toml: "application/toml",
+      svg: "image/svg+xml",
+      pdf: "application/pdf",
+      html: "text/html",
+      ts: "text/typescript",
+      tsx: "text/typescript",
+      py: "text/x-python",
+      rs: "text/x-rust",
+      go: "text/x-go",
+      mp4: "video/mp4",
+      webm: "video/webm",
+      mov: "video/quicktime",
+      mp3: "audio/mpeg",
+      wav: "audio/wav",
+      m4a: "audio/mp4",
+      ogg: "audio/ogg",
+      flac: "audio/flac",
+      opus: "audio/opus",
+    };
+    for (const [ext, expectedMime] of Object.entries(cases)) {
+      const file = join(root, `sample.${ext}`);
+      writeFileSync(file, "content");
+      const url = "file://" + file;
+      expect((await readMessageFile(`[x](${url})`, url, [root], false)).mime, ext).toBe(expectedMime);
+    }
+    const svgFile = join(root, "sample.svg");
+    writeFileSync(svgFile, "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
+    const svgUrl = "file://" + svgFile;
+    await expect(readMessageFile(`![x](${svgUrl})`, svgUrl, [root], true)).rejects.toMatchObject({ statusCode: 403 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("limits local opens to the selected absolute file and leaves the allowed roots unchanged", async () => {
   const root = mkdtempSync(join(tmpdir(),"entra-click-"));
   try {

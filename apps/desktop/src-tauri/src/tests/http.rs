@@ -10,6 +10,7 @@ pub(crate) struct Request {
     pub(crate) method: String,
     pub(crate) path: String,
     pub(crate) authorization: Option<String>,
+    pub(crate) range: Option<String>,
     pub(crate) body: Vec<u8>,
 }
 
@@ -22,6 +23,7 @@ impl Request {
         let method = parts.next().unwrap_or_default().to_owned();
         let path = parts.next().unwrap_or_default().to_owned();
         let mut authorization = None;
+        let mut range = None;
         let mut length = 0;
         loop {
             line.clear();
@@ -31,6 +33,9 @@ impl Request {
             let (name, value) = line.split_once(':').unwrap();
             if name.eq_ignore_ascii_case("authorization") {
                 authorization = Some(value.trim().to_owned());
+            }
+            if name.eq_ignore_ascii_case("range") {
+                range = Some(value.trim().to_owned());
             }
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap();
@@ -42,6 +47,7 @@ impl Request {
             method,
             path,
             authorization,
+            range,
             body,
         })
     }
@@ -50,6 +56,7 @@ impl Request {
 pub(crate) struct HttpReply {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
+    pub(crate) content_type: &'static str,
     pub(crate) extra_headers: &'static str,
     pub(crate) advertised_length: Option<usize>,
 }
@@ -59,6 +66,7 @@ impl HttpReply {
         Self {
             status,
             body: body.into(),
+            content_type: "application/json",
             extra_headers: "",
             advertised_length: None,
         }
@@ -74,8 +82,8 @@ impl HttpReply {
         }
         let length = self.advertised_length.unwrap_or(self.body.len());
         socket.write_all(format!(
-            "HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {length}\r\n{}\r\n",
-            self.status, self.extra_headers
+            "HTTP/1.1 {} Fixture\r\nContent-Type: {}\r\nConnection: close\r\nContent-Length: {length}\r\n{}\r\n",
+            self.status, self.content_type, self.extra_headers
         ).as_bytes()).await?;
         socket.write_all(&self.body).await?;
         socket.shutdown().await
