@@ -101,41 +101,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .register_asynchronous_uri_scheme_protocol("entra-media", |ctx, request, responder| {
-            if ctx.webview_label() != "main" {
-                responder.respond(
-                    tauri::http::Response::builder()
-                        .status(403)
-                        .header("Content-Type", "text/plain; charset=utf-8")
-                        .body(b"Main window required".to_vec())
-                        .unwrap(),
-                );
-                return;
-            }
-            if request.uri().query().is_some() {
-                responder.respond(
-                    tauri::http::Response::builder()
-                        .status(403)
-                        .header("Content-Type", "text/plain; charset=utf-8")
-                        .body(b"Query strings are not allowed".to_vec())
-                        .unwrap(),
-                );
-                return;
-            }
-            let method = request.method().as_str().to_owned();
-            let path = request.uri().path().to_owned();
-            let range = request
-                .headers()
-                .get("range")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            let app = ctx.app_handle().clone();
+        .register_asynchronous_uri_scheme_protocol("entra-media", |ctx, req, responder| {
+            let (label, app) = (ctx.webview_label().to_owned(), ctx.app_handle().clone());
             tauri::async_runtime::spawn(async move {
-                let response = app
-                    .state::<daemon::Daemon>()
-                    .media_proxy(&method, &path, range.as_deref())
-                    .await;
-                responder.respond(response);
+                responder.respond(app.state::<daemon::Daemon>().handle_media_scheme_request(&label, &req).await);
             });
         })
         .setup(move |app| {

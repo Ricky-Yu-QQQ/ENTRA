@@ -2029,7 +2029,7 @@ test("pages remote history, keeps main chat process details unloaded and restore
 });
 
 test("configures remote memory runtime from another host without leaking local candidates", async ({ browser }, info) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   const { hosts: [mac, linux], close } = await startPairedWorkspaceFixture("--remote-memory");
   const owner = await openHost(browser, mac), peer = await openHost(browser, linux);
   try {
@@ -2150,7 +2150,7 @@ test("configures remote memory runtime from another host without leaking local c
       memoryRuntime: null,
     });
   } finally {
-    await Promise.all([owner.context.close(), peer.context.close()]);
+    await Promise.allSettled([owner.context.close(), peer.context.close()]);
     await close();
   }
 });

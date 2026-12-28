@@ -584,6 +584,25 @@ impl Daemon {
         }
     }
 
+    pub(crate) async fn handle_media_scheme_request(
+        &self,
+        webview_label: &str,
+        request: &tauri::http::Request<Vec<u8>>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        if webview_label != "main" {
+            return media_error_response(403, "Main window required");
+        }
+        if request.uri().query().is_some() {
+            return media_error_response(403, "Query strings are not allowed");
+        }
+        let range = request
+            .headers()
+            .get("range")
+            .and_then(|value| value.to_str().ok());
+        self.media_proxy(request.method().as_str(), request.uri().path(), range)
+            .await
+    }
+
     pub(crate) async fn media_proxy(
         &self,
         method: &str,
@@ -630,7 +649,7 @@ impl Daemon {
             }
             return builder
                 .body(Vec::new())
-                .unwrap_or_else(|_| media_error_response(500, "Failed to build media response"));
+                .expect("valid media response");
         }
         let mut body = Vec::new();
         loop {
@@ -649,9 +668,7 @@ impl Daemon {
             }
         }
         builder = builder.header("content-length", body.len().to_string());
-        builder
-            .body(body)
-            .unwrap_or_else(|_| media_error_response(500, "Failed to build media response"))
+        builder.body(body).expect("valid media response")
     }
 }
 
@@ -745,8 +762,7 @@ pub(crate) fn validate_local_file_path(raw: &str) -> Result<PathBuf, String> {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
     {
         let parsed = Url::parse(raw).map_err(|_| "无效的文件链接")?;
-        if parsed.scheme() != "file"
-            || parsed.host_str().is_some()
+        if parsed.host_str().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
         {

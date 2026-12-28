@@ -542,6 +542,16 @@ async fn reports_connection_and_protocol_failures_and_honors_socket_close() {
         ),
         "事件流连接失败"
     );
+    daemon.session.lock().unwrap().token = Some("bad\ntoken".into());
+    assert_eq!(
+        error(
+            daemon
+                .stream_events(1, blank_cursor(), frames(sender.clone()))
+                .await
+        ),
+        "令牌格式无效"
+    );
+    daemon.session.lock().unwrap().token = None;
 
     for behavior in ["close", "abort", "receiver-gone"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1058,23 +1068,35 @@ fn validates_local_file_paths_and_rejects_unsafe_inputs() {
     }
 
     let parent_traversal = format!("{}/../{}", temp.path().display(), "demo.txt");
+    let under_regular_file = format!("{}/child.txt", file.display());
     let too_long = format!("/{}", "a".repeat(MAX_LOCAL_FILE_PATH_LEN));
     for bad in [
         "",
         "   ",
         "relative/file.txt",
         "./local.txt",
+        ":leading-colon",
+        "c:short-scheme",
+        "1abc:digit-first",
+        "custom+v1.0-x:path",
+        "bad$scheme:path",
         "https://example.com/file.mp4",
         "http://127.0.0.1:3192/api/artifacts/x",
         "javascript:alert(1)",
         "data:text/plain,hi",
         "smb://server/share/file.txt",
         "file://remote-host/share/file.txt",
+        "file:///tmp/a?q=1",
+        "file:///tmp/a#frag",
+        "file://[invalid",
+        "file:///tmp/%01bad",
         "//network/share/file.txt",
+        "\\\\server\\share\\file.txt",
         "/tmp/bad\0file.txt",
         "/tmp/bad\nfile.txt",
         "/tmp/bad\rfile.txt",
         parent_traversal.as_str(),
+        under_regular_file.as_str(),
         too_long.as_str(),
     ] {
         assert!(validate_local_file_path(bad).is_err(), "expected reject for {bad:?}");
@@ -1086,10 +1108,16 @@ async fn media_proxy_enforces_read_only_allowlist_bounds_ranges_and_attaches_aut
     let temp = tempfile::tempdir().unwrap();
     let artifact_id = Uuid::new_v4().to_string();
     let stream_id = Uuid::new_v4().to_string();
+    let oversized_id = Uuid::new_v4().to_string();
+    let truncated_id = Uuid::new_v4().to_string();
     let artifact_path = format!("/api/artifacts/{artifact_id}");
     let stream_path = format!("/api/message-files/streams/{stream_id}");
+    let oversized_path = format!("/api/artifacts/{oversized_id}");
+    let truncated_path = format!("/api/artifacts/{truncated_id}");
     let expected_artifact = artifact_path.clone();
     let expected_stream = stream_path.clone();
+    let expected_oversized = oversized_path.clone();
+    let expected_truncated = truncated_path.clone();
 
     let server = Loopback::serve(move |req| {
         if req.path == "/health" {
@@ -1135,6 +1163,15 @@ async fn media_proxy_enforces_read_only_allowlist_bounds_ranges_and_attaches_aut
                 advertised_length: None,
             };
         }
+        if req.path == expected_oversized {
+            return HttpReply::raw(200, vec![0u8; MEDIA_MAX_RESPONSE_BYTES + 1]);
+        }
+        if req.path == expected_truncated {
+            return HttpReply {
+                advertised_length: Some(10),
+                ..HttpReply::raw(200, "hi")
+            };
+        }
         HttpReply::raw(404, "not found")
     })
     .await;
@@ -1144,6 +1181,46 @@ async fn media_proxy_enforces_read_only_allowlist_bounds_ranges_and_attaches_aut
 
     let client = daemon(temp.path(), server.port, None);
     client.connect(server.port, Some("media-secret".into())).await.unwrap();
+
+    // URI scheme handler checks webview label, query strings, and forwards valid requests
+    let other_req = tauri::http::Request::builder()
+        .method("GET")
+        .uri(format!("entra-media://localhost{artifact_path}"))
+        .body(Vec::new())
+        .unwrap();
+    let other_resp = client.handle_media_scheme_request("other", &other_req).await;
+    assert_eq!(other_resp.status(), 403);
+    assert_eq!(other_resp.body(), b"Main window required");
+    assert_eq!(other_resp.headers().get("cache-control").unwrap(), "no-store");
+    assert_eq!(other_resp.headers().get("x-content-type-options").unwrap(), "nosniff");
+
+    let query_req = tauri::http::Request::builder()
+        .method("GET")
+        .uri(format!("entra-media://localhost{artifact_path}?x=1"))
+        .body(Vec::new())
+        .unwrap();
+    let query_resp = client.handle_media_scheme_request("main", &query_req).await;
+    assert_eq!(query_resp.status(), 403);
+    assert_eq!(query_resp.body(), b"Query strings are not allowed");
+
+    let valid_get = tauri::http::Request::builder()
+        .method("GET")
+        .uri(format!("entra-media://localhost{artifact_path}"))
+        .header("range", "bytes=0-")
+        .body(Vec::new())
+        .unwrap();
+    let valid_get_resp = client.handle_media_scheme_request("main", &valid_get).await;
+    assert_eq!(valid_get_resp.status(), 206);
+    assert_eq!(valid_get_resp.body(), b"OPEN-CLAMPED");
+
+    let valid_head = tauri::http::Request::builder()
+        .method("HEAD")
+        .uri(format!("entra-media://localhost{artifact_path}"))
+        .body(Vec::new())
+        .unwrap();
+    let valid_head_resp = client.handle_media_scheme_request("main", &valid_head).await;
+    assert_eq!(valid_head_resp.status(), 200);
+    assert!(valid_head_resp.body().is_empty());
 
     // Open-ended range bounded to 2 MiB chunk
     let open = client.media_proxy("GET", &artifact_path, Some("bytes=0-")).await;
@@ -1169,20 +1246,132 @@ async fn media_proxy_enforces_read_only_allowlist_bounds_ranges_and_attaches_aut
     assert_eq!(stream.status(), 206);
     assert_eq!(stream.body(), b"2345");
 
+    // Oversized upstream body rejected with 413
+    let too_large = client.media_proxy("GET", &oversized_path, None).await;
+    assert_eq!(too_large.status(), 413);
+    assert_eq!(too_large.body(), b"Requested media range exceeds proxy chunk limit");
+
+    // Truncated upstream stream returns 502
+    let truncated = client.media_proxy("GET", &truncated_path, None).await;
+    assert_eq!(truncated.status(), 502);
+    assert_eq!(truncated.body(), b"Failed reading media stream");
+
     // Disallowed methods & paths
     assert_eq!(client.media_proxy("POST", &artifact_path, None).await.status(), 405);
     assert_eq!(client.media_proxy("DELETE", &artifact_path, None).await.status(), 405);
+    let extra_slash = format!("/api/artifacts/{artifact_id}/extra");
     for bad in [
         "/api/agents",
         "/api/artifacts/not-a-uuid",
         "/api/artifacts/../agents",
         "/api/message-files",
         "/api/artifacts/00000000-0000-0000-0000-000000000000?encoding=base64",
+        extra_slash.as_str(),
     ] {
         assert_eq!(client.media_proxy("GET", bad, None).await.status(), 403, "{bad}");
     }
-    assert_eq!(
-        bound_media_range(Some("bytes=10-99999999")).as_deref(),
-        Some("bytes=10-4194313")
-    );
+
+    // HEAD response without Content-Length omits the header
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let no_len_port = listener.local_addr().unwrap().port();
+    let no_len_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+        let _ = tokio::io::AsyncWriteExt::write_all(
+            &mut socket,
+            b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+    });
+    let no_len_daemon = daemon(temp.path(), no_len_port, None);
+    no_len_daemon.session.lock().unwrap().connected = true;
+    let no_len_resp = no_len_daemon.media_proxy("HEAD", &artifact_path, None).await;
+    assert_eq!(no_len_resp.status(), 200);
+    assert!(no_len_resp.headers().get("content-length").is_none());
+    no_len_task.await.unwrap();
+
+    // Closed upstream port returns 502
+    drop(server);
+    let offline_resp = client.media_proxy("GET", &artifact_path, None).await;
+    assert_eq!(offline_resp.status(), 502);
+    assert_eq!(offline_resp.body(), b"Daemon connection interrupted");
+
+    // Exhaustive range bounding cases
+    for (input, expected) in [
+        (None, None),
+        (Some(""), None),
+        (Some("   "), None),
+        (Some("BYTES=0-"), Some("bytes=0-2097151")),
+        (Some("items=0-5"), Some("items=0-5")),
+        (Some("bytes=0-1,2-3"), Some("bytes=0-1,2-3")),
+        (Some("bytes=10"), Some("bytes=10")),
+        (Some("bytes=abc-10"), Some("bytes=abc-10")),
+        (
+            Some("bytes=99999999999999999999999999-"),
+            Some("bytes=99999999999999999999999999-"),
+        ),
+        (Some("bytes=0-abc"), Some("bytes=0-abc")),
+        (
+            Some("bytes=0-99999999999999999999999999"),
+            Some("bytes=0-99999999999999999999999999"),
+        ),
+        (Some("bytes=10-99999999"), Some("bytes=10-4194313")),
+    ] {
+        assert_eq!(bound_media_range(input).as_deref(), expected, "range={input:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_replacement_reports_retry_unconfirmed_and_auth_failures() {
+    use crate::daemon_launch::mock_daemon::Fixture;
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(temp.path());
+    let build_id_path = fixture.resources.join("build-id");
+    let valid_build_id = fs::read_to_string(&build_id_path).unwrap();
+    let closed_port = unused_port().await;
+    let daemon = Daemon::with_environment(
+        temp.path().join("config"),
+        Some(fixture.launch()),
+        Some(&closed_port.to_string()),
+        Some(fixture.workspace.clone()),
+    )
+    .unwrap();
+
+    // Closed port triggers a single retry before returning the combined error
+    fs::write(&build_id_path, "invalid").unwrap();
+    let session = daemon.session.lock().unwrap().clone();
+    {
+        let mut lifecycle = daemon.lifecycle.lock().await;
+        let msg = error(daemon.start_replacement(&mut lifecycle, &session).await);
+        assert!(msg.starts_with("旧服务已停止，新版启动和恢复重试均失败："), "{msg}");
+    }
+
+    // Active listener on the port prevents a blind retry
+    let listener = Loopback::serve(|_| HttpReply::json(200, json!({"version": "1.2.0-fixture"}))).await;
+    let mut busy_session = session.clone();
+    busy_session.workspace.port = listener.port;
+    {
+        let mut lifecycle = daemon.lifecycle.lock().await;
+        let msg = error(daemon.start_replacement(&mut lifecycle, &busy_session).await);
+        assert!(msg.starts_with("新版启动失败，端口状态未确认，未重复启动："), "{msg}");
+    }
+    drop(listener);
+
+    // Valid daemon with mismatched token fails reconnect after attaching bearer auth
+    fs::write(&build_id_path, valid_build_id).unwrap();
+    fixture.configure(json!({"token": "fixture-secret", "version": "1.2.0-fixture"}));
+    let mut auth_session = session;
+    auth_session.token = Some("wrong-secret".into());
+    {
+        let mut lifecycle = daemon.lifecycle.lock().await;
+        assert_eq!(
+            error(daemon.start_replacement(&mut lifecycle, &auth_session).await),
+            "新版已启动，但重新连接失败"
+        );
+        if let Some((_, mut process)) = lifecycle.managed.take() {
+            process.stop().await.unwrap();
+        }
+    }
 }

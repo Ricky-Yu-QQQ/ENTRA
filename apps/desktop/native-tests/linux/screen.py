@@ -250,6 +250,8 @@ def new_agent_paints(desktop):
     desktop.wait_for("AT-SPI runtime menu to open", lambda: has_state(runtime, Atspi.StateType.EXPANDED))
     codex = desktop.control("Codex", Atspi.Role.TOGGLE_BUTTON)
     desktop.click(codex)
+    # Move the pointer off the runtime tab so its title tooltip cannot obscure "Codex Fast".
+    command("xdotool", "mousemove", str(desktop.bounds.x + 4), str(desktop.bounds.y + 4))
     menu_label = Rect.from_accessible(desktop.control("Codex Fast", Atspi.Role.TOGGLE_BUTTON))
 
     def has_codex(text):
