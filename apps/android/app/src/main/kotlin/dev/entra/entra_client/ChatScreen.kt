@@ -164,8 +164,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
         if (uri != null && id != null) model.saveArtifact(id, uri)
         artifactId = null
     }
-    var imageViewer by remember(chat) { mutableStateOf<Pair<List<JSONObject>, Int>?>(null) }
-    var filePreview by remember(chat) { mutableStateOf<Pair<String, ParsedFileLink>?>(null) }
+    var activePreview by remember(chat) { mutableStateOf<PreviewTarget?>(null) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     val saveArtifact: (JSONObject) -> Unit = {
         artifactId = it.text("id")
@@ -173,24 +172,28 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
     }
     val handleFileLink: (String?, ParsedFileLink) -> Unit = { msgId, fileLink ->
         if (fileLink.previewable && msgId != null) {
-            filePreview = msgId to fileLink
+            activePreview = PreviewTarget.MessageFile(msgId, fileLink)
         } else {
             clipboard.setText(AnnotatedString(fileLink.path))
             scope.launch { snackbar.showSnackbar("已复制路径：${fileLink.fileName}") }
         }
     }
+    val handleWebLink: (String) -> Unit = { url ->
+        activePreview = PreviewTarget.WebPage(url)
+    }
 
-    val openImages: (List<JSONObject>, Int) -> Unit = { list, idx -> imageViewer = list to idx }
-    val openArtifact: (JSONObject) -> Unit = { if (it.previewImage()) imageViewer = listOf(it) to 0 else saveArtifact(it) }
-    imageViewer?.let { (list, idx) -> AttachmentViewer(model, list, idx, saveArtifact) { imageViewer = null } }
-    filePreview?.let { (msgId, fileLink) ->
-        MessageFilePreviewDialog(
+    val openImages: (List<JSONObject>, Int) -> Unit = { list, idx -> activePreview = PreviewTarget.ImageGallery(list, idx) }
+    val openArtifact: (JSONObject) -> Unit = {
+        activePreview = if (it.previewImage()) PreviewTarget.ImageGallery(listOf(it), 0) else PreviewTarget.Artifact(it)
+    }
+    activePreview?.let { previewTarget ->
+        FullScreenPreviewHost(
             model = model,
-            messageId = msgId,
-            link = fileLink,
+            target = previewTarget,
             saveArtifact = saveArtifact,
-            onCopied = { scope.launch { snackbar.showSnackbar("已复制路径") } },
-        ) { filePreview = null }
+            onOpenWebLink = handleWebLink,
+            onNotice = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+        ) { activePreview = null }
     }
 
     exchange?.let { messageId ->
@@ -589,12 +592,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
                         ) {
                             if (live != null || running) item("live") {
-                                LiveMessages(live, model, chat, openImages, saveArtifact, isWorkspace = workspace != null)
+                                LiveMessages(live, model, chat, openImages, openArtifact, isWorkspace = workspace != null, onWebLink = handleWebLink)
                             }
                             items(groupLive, key = { (_, reply) -> "live:${reply.id}" }) { (member, reply) ->
                                 val source = ChatKey(member.id)
-                                LiveMessages(reply, model, source, openImages, saveArtifact, author = member.botId,
-                                    stop = { model.stop(source) }, memberColors = memberColors, isWorkspace = false)
+                                LiveMessages(reply, model, source, openImages, openArtifact, author = member.botId,
+                                    stop = { model.stop(source) }, memberColors = memberColors, isWorkspace = false, onWebLink = handleWebLink)
                             }
                             for (index in rows.indices.reversed()) {
                                 val row = rows[index]
@@ -652,11 +655,12 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                                 model.connected && model.pendingApproval(approvalId, snapshot) != null) {
                                                 selectedPending = approvalId
                                             }
-                                        } else MessageBubble(row, model, chat, openImages, saveArtifact, showAuthor = !sameGroup(previous) && chat.group,
+                                        } else MessageBubble(row, model, chat, openImages, openArtifact, showAuthor = !sameGroup(previous) && chat.group,
                                             continues = sameGroup(previous), followed = sameGroup(next), selected = selectedRowId == row.rowId,
                                             isWorkspace = workspace != null,
                                             memberColors = memberColors,
                                             onFileLink = handleFileLink,
+                                            onWebLink = handleWebLink,
                                             openExchange = { exchange = row.id },
                                             openPlanning = openPlanningRecord,
                                             select = { selectedRowId = if (selectedRowId == row.rowId) null else row.rowId },
@@ -1050,16 +1054,17 @@ private fun AssistantExchange(
     val rows = history?.objects("messages").orEmpty()
     val participants = history?.objects("participants").orEmpty()
     val focus = history?.string("focusMessageId")
-    var filePreview by remember(messageId) { mutableStateOf<Pair<String, ParsedFileLink>?>(null) }
+    var exchangePreview by remember(messageId) { mutableStateOf<PreviewTarget?>(null) }
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
-    filePreview?.let { (msgId, fileLink) ->
-        MessageFilePreviewDialog(
+    val openExchangeWebLink: (String) -> Unit = { url -> exchangePreview = PreviewTarget.WebPage(url) }
+    exchangePreview?.let { previewTarget ->
+        FullScreenPreviewHost(
             model = model,
-            messageId = msgId,
-            link = fileLink,
+            target = previewTarget,
             saveArtifact = download,
-            onCopied = { model.report("已复制路径") },
-        ) { filePreview = null }
+            onOpenWebLink = openExchangeWebLink,
+            onNotice = { model.report(it) },
+        ) { exchangePreview = null }
     }
     LaunchedEffect(messageId, attempt) {
         error = null
@@ -1131,12 +1136,13 @@ private fun AssistantExchange(
                                         onFileLink = { fileLink ->
                                             val rowId = row.text("id")
                                             if (fileLink.previewable && rowId.isNotBlank()) {
-                                                filePreview = rowId to fileLink
+                                                exchangePreview = PreviewTarget.MessageFile(rowId, fileLink)
                                             } else {
                                                 clipboard.setText(AnnotatedString(fileLink.path))
                                                 model.report("已复制路径：${fileLink.fileName}")
                                             }
                                         },
+                                        onWebLink = openExchangeWebLink,
                                     )
                                 }
                                 for (file in row.objects("artifacts")) MessageAttachment(model, file, download)
@@ -1211,6 +1217,7 @@ private fun LiveMessages(
     openImages: (List<JSONObject>, Int) -> Unit, download: (JSONObject) -> Unit,
     author: String? = null, stop: (() -> Unit)? = null, memberColors: Map<String, Color> = emptyMap(),
     isWorkspace: Boolean = false,
+    onWebLink: ((String) -> Unit)? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (reply != null) {
@@ -1221,12 +1228,12 @@ private fun LiveMessages(
                 key(itemId) {
                     MessageBubble(Message(reply.id, text, mine = false, author = author, run = reply.id),
                         model, chat, openImages, download, transient = true, showAuthor = author != null && index == 0,
-                        isWorkspace = isWorkspace, memberColors = memberColors)
+                        isWorkspace = isWorkspace, onWebLink = onWebLink, memberColors = memberColors)
                 }
             }
             if (reply.surfaces.isNotEmpty()) {
                 MessageBubble(Message(reply.id, "", mine = false, run = reply.id, surfaces = reply.surfaces.values.toList()),
-                    model, chat, openImages, download, transient = true, isWorkspace = isWorkspace)
+                    model, chat, openImages, download, transient = true, isWorkspace = isWorkspace, onWebLink = onWebLink)
             }
         }
         val bot = author?.let(model::botWithAddress)
@@ -1256,6 +1263,7 @@ private fun MessageBubble(
     openExchange: (() -> Unit)? = null,
     openPlanning: ((String, String) -> Unit)? = null,
     onFileLink: ((String?, ParsedFileLink) -> Unit)? = null,
+    onWebLink: ((String) -> Unit)? = null,
     memberColors: Map<String, Color> = emptyMap(),
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1384,6 +1392,7 @@ private fun MessageBubble(
                                         onFileLink = if (!message.mine) {
                                             { fileLink -> onFileLink?.invoke(if (transient) null else message.id, fileLink) }
                                         } else null,
+                                        onWebLink = if (!message.mine) onWebLink else null,
                                     )
                                 }
                             }
@@ -1658,6 +1667,7 @@ internal fun MessageText(
     literal: Boolean = false,
     onCanvas: Boolean = false,
     onFileLink: ((ParsedFileLink) -> Unit)? = null,
+    onWebLink: ((String) -> Unit)? = null,
 ) {
     val dark = LocalDarkAppearance.current
     val chatFont = LocalChatFontSize.current
@@ -1680,7 +1690,7 @@ internal fun MessageText(
         onFileLink ?: { fileLink: ParsedFileLink -> clipboard.setText(AnnotatedString(fileLink.path)) }
     }
     val blocks = remember(text, literal) { markdownBlocks(text, literal) }
-    MarkdownBlockList(blocks, baseStyle, mono, palette, linkColor, names, memberColors, dark && !literal, effectiveOnFileLink, listDepth = 0)
+    MarkdownBlockList(blocks, baseStyle, mono, palette, linkColor, names, memberColors, dark && !literal, effectiveOnFileLink, onWebLink, listDepth = 0)
 }
 
 @Composable
@@ -1694,6 +1704,7 @@ private fun MarkdownBlockList(
     memberColors: Map<String, Color>,
     darkMentions: Boolean,
     onFileLink: (ParsedFileLink) -> Unit,
+    onWebLink: ((String) -> Unit)?,
     listDepth: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1715,12 +1726,12 @@ private fun MarkdownBlockList(
                                 if (table.headers.isNotEmpty()) {
                                     Row(Modifier.background(colors.surfaceContainerHigh)) {
                                         table.headers.forEachIndexed { colIndex, cell ->
-                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink) {
+                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
                                                 markdownText(
                                                     cell, mono, linkColor = linkColor,
                                                     names = names, memberColors = memberColors, dark = dark,
                                                     palette = palette, highlightMentionsDark = darkMentions,
-                                                    onFileLink = onFileLink,
+                                                    onFileLink = onFileLink, onWebLink = onWebLink,
                                                 )
                                             }
                                             Box(
@@ -1752,12 +1763,12 @@ private fun MarkdownBlockList(
                                     if (rowIndex > 0) HorizontalDivider(color = colors.outlineVariant)
                                     Row {
                                         row.forEachIndexed { colIndex, cell ->
-                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink) {
+                                            val text = remember(cell, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
                                                 markdownText(
                                                     cell, mono, linkColor = linkColor,
                                                     names = names, memberColors = memberColors, dark = dark,
                                                     palette = palette, highlightMentionsDark = darkMentions,
-                                                    onFileLink = onFileLink,
+                                                    onFileLink = onFileLink, onWebLink = onWebLink,
                                                 )
                                             }
                                             Box(
@@ -1794,12 +1805,12 @@ private fun MarkdownBlockList(
                         lineHeight = (baseStyle.lineHeight.value * scale).sp,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val content = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink) {
+                    val content = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
                         markdownText(
                             block, mono, linkColor = linkColor,
                             names = names, memberColors = memberColors, dark = dark,
                             scaleHeading = false, palette = palette, highlightMentionsDark = darkMentions,
-                            onFileLink = onFileLink,
+                            onFileLink = onFileLink, onWebLink = onWebLink,
                         )
                     }
                     if (content.isNotEmpty()) {
@@ -1824,7 +1835,7 @@ private fun MarkdownBlockList(
                                 Box(Modifier.weight(1f)) {
                                     MarkdownBlockList(
                                         children, baseStyle, mono, palette, linkColor,
-                                        names, memberColors, darkMentions, onFileLink,
+                                        names, memberColors, darkMentions, onFileLink, onWebLink,
                                         listDepth = listDepth + 1,
                                     )
                                 }
@@ -1843,7 +1854,7 @@ private fun MarkdownBlockList(
                         Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
                             MarkdownBlockList(
                                 children, baseStyle.copy(color = colors.onSurfaceVariant), mono, palette, linkColor,
-                                names, memberColors, darkMentions, onFileLink, listDepth = listDepth,
+                                names, memberColors, darkMentions, onFileLink, onWebLink, listDepth = listDepth,
                             )
                         }
                     }
@@ -1908,12 +1919,12 @@ private fun MarkdownBlockList(
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
                 }
                 else -> {
-                    val paragraph = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink) {
+                    val paragraph = remember(block, mono, palette, linkColor, names, memberColors, dark, darkMentions, onFileLink, onWebLink) {
                         markdownText(
                             block, mono, linkColor = linkColor,
                             names = names, memberColors = memberColors, dark = dark,
                             palette = palette, highlightMentionsDark = darkMentions,
-                            onFileLink = onFileLink,
+                            onFileLink = onFileLink, onWebLink = onWebLink,
                         )
                     }
                     if (paragraph.isNotEmpty()) {

@@ -5,25 +5,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,20 +23,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
@@ -65,15 +50,27 @@ internal sealed class MessageFilePreviewState {
         val image: ImageBitmap?,
     ) : MessageFilePreviewState()
 
+    data class MediaStream(
+        val route: Connection,
+        val streamPath: String,
+        val temporaryStreamId: String?,
+        val name: String,
+        val mimeType: String,
+        val sizeBytes: Long?,
+        val artifactId: String?,
+    ) : MessageFilePreviewState()
+
     data class Failed(val status: Int?, val reason: String) : MessageFilePreviewState()
 }
 
 internal fun decodePreviewText(bytes: ByteArray, mimeType: String): String? {
     val normalized = mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
-    if (normalized.startsWith("image/") || normalized.startsWith("video/") ||
+    if (normalized.startsWith("image/") && normalized != "image/svg+xml") return null
+    if (normalized.startsWith("video/") ||
         normalized.startsWith("audio/") || normalized == "application/pdf"
     ) return null
     val explicitText = normalized.startsWith("text/") ||
+        normalized == "image/svg+xml" ||
         normalized == "application/json" ||
         normalized == "application/xml" ||
         normalized == "application/javascript" ||
@@ -262,6 +259,9 @@ internal fun MessageFilePreviewDialog(
     messageId: String,
     link: ParsedFileLink,
     saveArtifact: (JSONObject) -> Unit,
+    onOpenExternal: (fileName: String, mimeType: String, artifactId: String?, route: Connection?, streamPath: String?, inlineBytes: ByteArray?) -> Unit = { _, _, _, _, _, _ -> },
+    onShare: (fileName: String, mimeType: String, artifactId: String?, route: Connection?, streamPath: String?, inlineBytes: ByteArray?) -> Unit = { _, _, _, _, _, _ -> },
+    onOpenWebLink: ((String) -> Unit)? = null,
     onCopied: () -> Unit,
     close: () -> Unit,
 ) {
@@ -271,6 +271,9 @@ internal fun MessageFilePreviewDialog(
     @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
     var attempt by remember(messageId, link.rawUrl) { mutableIntStateOf(0) }
     var copiedPath by remember { mutableStateOf(false) }
+    var quarterTurns by remember(messageId, link.rawUrl) { mutableIntStateOf(0) }
+    var resetCounter by remember(messageId, link.rawUrl) { mutableIntStateOf(0) }
+
     LaunchedEffect(copiedPath) {
         if (copiedPath) {
             delay(1500)
@@ -296,131 +299,181 @@ internal fun MessageFilePreviewDialog(
         link.lineRange?.let { "${link.path}#${it.label}" } ?: link.path
     }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.onSurface) {
-            Column(Modifier.safeDrawingPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    FullScreenPreviewContainer(
+        title = link.fileName,
+        leading = { FileChipGlyph(link.chipStyle.iconKind, link.chipStyle.color(dark), Modifier.size(16.dp)) },
+        close = close,
+        trailing = {
+            link.lineRange?.let { range ->
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.primaryContainer,
                 ) {
-                    FileChipGlyph(link.chipStyle.iconKind, link.chipStyle.color(dark), Modifier.size(16.dp))
                     Text(
-                        link.fileName,
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        range.label,
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = mono,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.onPrimaryContainer,
                     )
-                    link.lineRange?.let { range ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colors.primaryContainer,
+                }
+            }
+            val current = state
+            if (current is MessageFilePreviewState.Ready && current.image != null) {
+                IconButton(onClick = { quarterTurns++ }) {
+                    MobileIcon(R.drawable.kubai_rotate_cw, 18.dp, colors.onSurface, "旋转 90°")
+                }
+            }
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.surfaceContainerLow)
+                .border(1.dp, colors.outlineVariant, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SelectionContainer(Modifier.weight(1f)) {
+                Text(
+                    displayPath,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TextButton(
+                onClick = copyPath,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                colors = neutralTextColors(),
+            ) {
+                Text(if (copiedPath) "已复制" else "复制路径", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            when (val current = state) {
+                MessageFilePreviewState.Loading -> Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    Text("正在读取文件…", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                is MessageFilePreviewState.Failed -> {
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.errorContainer,
+                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+                    ) {
+                        Column(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                range.label,
-                                Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = mono,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = colors.onPrimaryContainer,
+                                current.reason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onErrorContainer,
                             )
-                        }
-                    }
-                    TextButton(close, colors = neutralTextColors()) { Text("关闭") }
-                }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceContainerLow)
-                        .border(1.dp, colors.outlineVariant, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SelectionContainer(Modifier.weight(1f)) {
-                        Text(
-                            displayPath,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                            color = colors.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(
-                        onClick = copyPath,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        colors = neutralTextColors(),
-                    ) {
-                        Text(if (copiedPath) "已复制" else "复制路径", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    when (val current = state) {
-                        MessageFilePreviewState.Loading -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                            Text("正在读取文件…", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        }
-                        is MessageFilePreviewState.Failed -> {
-                            Surface(
-                                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.errorContainer,
-                                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
-                            ) {
-                                Column(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                            SelectionContainer {
+                                Text(
+                                    displayPath,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = colors.onErrorContainer.copy(alpha = 0.85f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = copyPath, colors = inverseButtonColors()) {
+                                    Text(if (copiedPath) "已复制路径" else "复制路径")
+                                }
+                                OutlinedButton(
+                                    onClick = { attempt++ },
+                                    colors = neutralOutlineColors(),
                                 ) {
-                                    Text(
-                                        current.reason,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.onErrorContainer,
-                                    )
-                                    SelectionContainer {
-                                        Text(
-                                            displayPath,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                            color = colors.onErrorContainer.copy(alpha = 0.85f),
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = copyPath, colors = inverseButtonColors()) {
-                                            Text(if (copiedPath) "已复制路径" else "复制路径")
-                                        }
-                                        OutlinedButton(
-                                            onClick = { attempt++ },
-                                            colors = neutralOutlineColors(),
-                                        ) {
-                                            Text("重试")
-                                        }
-                                    }
+                                    Text("重试")
                                 }
                             }
                         }
-                        is MessageFilePreviewState.Ready -> ReadyFilePreviewBody(
-                            state = current,
-                            lineRange = link.lineRange,
-                            dark = dark,
-                            mono = mono,
-                        )
                     }
                 }
+                is MessageFilePreviewState.MediaStream -> {
+                    val isVideo = classifyPreviewKind(current.name, current.mimeType) == PreviewKind.VIDEO
+                    MediaStreamPlayerBody(
+                        route = current.route,
+                        streamPath = current.streamPath,
+                        temporaryStreamId = current.temporaryStreamId,
+                        name = current.name,
+                        mimeType = current.mimeType,
+                        sizeBytes = current.sizeBytes,
+                        isVideo = isVideo,
+                        dark = dark,
+                        mono = mono,
+                        onOpenExternal = {
+                            onOpenExternal(current.name, current.mimeType, current.artifactId, current.route, current.streamPath, null)
+                        },
+                        onShare = {
+                            onShare(current.name, current.mimeType, current.artifactId, current.route, current.streamPath, null)
+                        },
+                        onSave = current.artifactId?.let { id ->
+                            {
+                                saveArtifact(json("id" to id, "name" to current.name, "mimeType" to current.mimeType))
+                            }
+                        },
+                    )
+                }
+                is MessageFilePreviewState.Ready -> ReadyFilePreviewBody(
+                    state = current,
+                    lineRange = link.lineRange,
+                    dark = dark,
+                    mono = mono,
+                    quarterTurns = quarterTurns,
+                    resetSignal = resetCounter,
+                    onOpenWebLink = onOpenWebLink,
+                    onOpenExternal = {
+                        onOpenExternal(current.name, current.mimeType, current.artifactId, null, null, current.bytes)
+                    },
+                    onShare = {
+                        onShare(current.name, current.mimeType, current.artifactId, null, null, current.bytes)
+                    },
+                    onCopied = onCopied,
+                )
+            }
+        }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+        val current = state
+        if (current !is MessageFilePreviewState.MediaStream) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (current is MessageFilePreviewState.Ready && current.image != null) {
+                    TextButton(
+                        onClick = {
+                            quarterTurns = 0
+                            resetCounter++
+                        },
+                        colors = neutralTextColors(),
+                    ) { Text("适应窗口") }
+                } else {
                     TextButton(onClick = copyPath, colors = neutralTextColors()) {
                         Text(if (copiedPath) "已复制路径" else "复制路径")
                     }
-                    val current = state
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (current is MessageFilePreviewState.Ready) {
+                        TextButton(
+                            onClick = { onShare(current.name, current.mimeType, current.artifactId, null, null, current.bytes) },
+                            colors = neutralTextColors(),
+                        ) { Text("分享") }
+                    }
                     if (current is MessageFilePreviewState.Ready && current.artifactId != null) {
                         TextButton(
                             onClick = {
@@ -447,44 +500,29 @@ private fun ReadyFilePreviewBody(
     lineRange: LineRange?,
     dark: Boolean,
     mono: androidx.compose.ui.text.font.FontFamily,
+    quarterTurns: Int,
+    resetSignal: Int,
+    onOpenWebLink: ((String) -> Unit)?,
+    onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
+    onCopied: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     if (state.image != null) {
-        var zoom by remember(state.name) { mutableFloatStateOf(1f) }
-        var offset by remember(state.name) { mutableStateOf(Offset.Zero) }
-        BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-            val width = constraints.maxWidth
-            val height = constraints.maxHeight
-            val transform = rememberTransformableState { scale, pan, _ ->
-                val nextZoom = (zoom * scale).coerceIn(1f, 8f)
-                zoom = nextZoom
-                val fit = minOf(width.toFloat() / state.image.width, height.toFloat() / state.image.height)
-                val dx = (state.image.width * fit * nextZoom - width).coerceAtLeast(0f) / 2
-                val dy = (state.image.height * fit * nextZoom - height).coerceAtLeast(0f) / 2
-                offset = Offset((offset.x + pan.x).coerceIn(-dx, dx), (offset.y + pan.y).coerceIn(-dy, dy))
-            }
+        ZoomableViewport(
+            contentKey = state.name,
+            contentWidth = state.image.width.toFloat(),
+            contentHeight = state.image.height.toFloat(),
+            dark = dark,
+            quarterTurns = quarterTurns,
+            resetSignal = resetSignal,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Image(
                 bitmap = state.image,
                 contentDescription = state.name,
-                modifier = Modifier.fillMaxSize()
-                    .pointerInput(state.name) {
-                        detectTapGestures(onDoubleTap = {
-                            if (zoom > 1.05f) {
-                                zoom = 1f
-                                offset = Offset.Zero
-                            } else {
-                                zoom = 2.5f
-                                offset = Offset.Zero
-                            }
-                        })
-                    }
-                    .transformable(transform)
-                    .graphicsLayer {
-                        scaleX = zoom
-                        scaleY = zoom
-                        translationX = offset.x
-                        translationY = offset.y
-                    },
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
             )
         }
         return
@@ -495,7 +533,7 @@ private fun ReadyFilePreviewBody(
         Column(
             Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(state.name, style = MaterialTheme.typography.titleMedium)
             Text(
@@ -506,116 +544,27 @@ private fun ReadyFilePreviewBody(
                 color = colors.onSurfaceVariant,
             )
             Text(
-                "暂不支持直接预览此文件，可保存后查看或复制路径。",
+                "暂不支持直接预览此文件，可在外部应用打开、分享或保存后查看。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onOpenExternal, colors = inverseButtonColors()) { Text("外部应用打开") }
+                OutlinedButton(onClick = onShare, colors = neutralOutlineColors()) { Text("分享") }
+            }
         }
         return
     }
 
-    val isMarkdown = state.mimeType.substringBefore(';').equals("text/markdown", ignoreCase = true) ||
-        state.name.endsWith(".md", ignoreCase = true) ||
-        state.name.endsWith(".markdown", ignoreCase = true)
-    var showRendered by remember(state.name, lineRange) { mutableStateOf(isMarkdown && lineRange == null) }
-
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (isMarkdown) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(
-                    selected = showRendered,
-                    onClick = { showRendered = true },
-                    label = { Text("预览") },
-                )
-                FilterChip(
-                    selected = !showRendered,
-                    onClick = { showRendered = false },
-                    label = { Text("源码") },
-                )
-            }
-        }
-        if (showRendered) {
-            SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(4.dp)) {
-                    MessageText(text, onCanvas = true)
-                }
-            }
-        } else {
-            val syntax = remember(dark) { syntaxPalette(dark) }
-            val language = remember(state.name) { languageForFileName(state.name) }
-            val highlightedLines = remember(text, language, dark) {
-                highlightCodeLines(text, language, dark)
-            }
-            val listState = rememberLazyListState()
-            val gutterWidth = remember(highlightedLines.size) {
-                (highlightedLines.size.toString().length.coerceAtLeast(2) * 9 + 12).dp
-            }
-            LaunchedEffect(highlightedLines, lineRange) {
-                if (lineRange != null) {
-                    val target = (lineRange.start - 3).coerceIn(0, (highlightedLines.size - 1).coerceAtLeast(0))
-                    listState.scrollToItem(target)
-                }
-            }
-            Surface(
-                Modifier.fillMaxWidth().weight(1f),
-                shape = RoundedCornerShape(10.dp),
-                color = syntax.background,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                SelectionContainer {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                    ) {
-                        itemsIndexed(highlightedLines) { index, line ->
-                            val lineNumber = index + 1
-                            val highlighted = lineRange != null && lineNumber in lineRange.start..lineRange.end
-                            val rowBg = if (highlighted) {
-                                colors.primary.copy(alpha = if (dark) 0.16f else 0.12f)
-                            } else {
-                                Color.Transparent
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(rowBg),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Box(
-                                    Modifier.width(3.dp).fillMaxHeight()
-                                        .background(if (highlighted) colors.primary else Color.Transparent),
-                                )
-                                Text(
-                                    text = lineNumber.toString(),
-                                    modifier = Modifier.width(gutterWidth).padding(end = 10.dp, top = 1.dp, bottom = 1.dp),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = mono,
-                                        fontFeatureSettings = "tnum",
-                                        fontSize = 11.sp,
-                                        lineHeight = 19.sp,
-                                    ),
-                                    color = if (highlighted) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.65f),
-                                    textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                                Text(
-                                    text = line,
-                                    modifier = Modifier.weight(1f).padding(end = 12.dp, top = 1.dp, bottom = 1.dp),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = mono,
-                                        fontFeatureSettings = "tnum",
-                                        fontSize = 12.sp,
-                                        lineHeight = 19.sp,
-                                    ),
-                                    color = syntax.plain,
-                                    softWrap = true,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    StructuredTextPreviewBody(
+        name = state.name,
+        mimeType = state.mimeType,
+        text = text,
+        lineRange = lineRange,
+        dark = dark,
+        mono = mono,
+        onWebLink = onOpenWebLink,
+        onCopied = onCopied,
+    )
 }
