@@ -9,6 +9,7 @@ import {
   OutcomeSchema,
   PairingPayloadSchema,
   ProviderProfileSchema,
+  ReplyTargetSchema,
   SkillSchema,
   TaskEventSchema,
   TaskSchema,
@@ -344,5 +345,42 @@ describe("@entra/contracts", () => {
     expect(supportsConnectorCapability({ providerId: "external-dot-mcp", connectorCapabilities: ["gmail"] }, "gmail")).toBe(true);
     expect(supportsConnectorCapability({ providerId: "codex-app-server" }, "gmail")).toBe(true);
     expect(supportsConnectorCapability({ providerId: "codex-app-server", connectorCapabilities: ["github"] }, "gmail")).toBe(false);
+  });
+
+  it("validates compact reply target summaries for cross-page quotes", () => {
+    expect(ReplyTargetSchema.parse({ role: "user", content: "Earlier prompt" })).toEqual({
+      role: "user",
+      content: "Earlier prompt",
+    });
+    expect(ReplyTargetSchema.parse({
+      role: "assistant",
+      content: "",
+      attachmentCount: 2,
+      firstAttachmentName: "report.pdf",
+      authorAgentId: "agent-1",
+    })).toEqual({
+      role: "assistant",
+      content: "",
+      attachmentCount: 2,
+      firstAttachmentName: "report.pdf",
+      authorAgentId: "agent-1",
+    });
+    expect(ReplyTargetSchema.parse({
+      role: "system",
+      content: "",
+      assistantInteraction: {
+        requestId: "req-1",
+        kind: "reply",
+        peerAgentId: "agent-1",
+        peerName: "Builder",
+        peerConversationId: "side-1",
+        workspaceTitle: "Release notes",
+        workspaceActivity: "completed",
+      },
+    })).toMatchObject({
+      role: "system",
+      assistantInteraction: { workspaceTitle: "Release notes" },
+    });
+    expect(ReplyTargetSchema.safeParse({ role: "unknown", content: "x" }).success).toBe(false);
   });
 });

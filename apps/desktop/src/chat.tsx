@@ -30,6 +30,7 @@ import { continueOrderedList, trackDraftDeletions } from "./chat-editor";
 import { language, queueOnEnter, t, stamp } from "./preferences";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage, messageExcerpt, messageRowId } from "./message-marks";
+import { resolveReplyPreview, stripInteractionPrefix } from "./reply-preview";
 import { elapsedBetween, RunProcess, TraceReading, type ReplyTrace } from "./run-trace";
 import { Avatar, IconButton, Modal, fitChatEditor } from "./ui";
 import { ConversationCard } from "./structured-message";
@@ -42,10 +43,7 @@ export type MessageFocus = {
 };
 
 function messageText(message: Message): string {
-  const peer = message.assistantInteraction;
-  if (!peer) return message.content;
-  const prefix = `${peer.kind === "sent" ? "→" : "←"} ${peer.peerName}\n`;
-  return message.content.startsWith(prefix) ? message.content.slice(prefix.length) : message.content;
+  return stripInteractionPrefix(message.content, message.assistantInteraction);
 }
 
 const timestampGap = 30 * 60_000;
@@ -450,6 +448,7 @@ export function Chat(p: {
     return true;
   }
   async function jump(messageId: string, partIndex?: number) {
+    scrolling.state.follow = false;
     while (!messagesById().has(messageId) && w.hasOlder()) {
       if (!await earlier()) return;
     }
@@ -729,12 +728,12 @@ export function Chat(p: {
                 };
                 const openLinkedMessage = () => openLinkedInteraction(peer());
                 const original = () => m.replyToMessageId ? messagesById().get(m.replyToMessageId) : undefined;
-                const workspaceResult = () => {
-                  const interaction = original()?.assistantInteraction;
-                  return m.role === "assistant" && interaction?.kind === "reply" && interaction.workspaceTitle &&
-                    !interaction.taskNeedsUserInput &&
-                    interaction.peerAgentId === w.agent()?.id ? interaction : undefined;
-                };
+                const replyPreview = () => resolveReplyPreview(
+                  m,
+                  original(),
+                  m.replyToMessageId ? w.replyTarget(m.replyToMessageId) : undefined,
+                  { agentId: w.agent()?.id, agentName: w.agent()?.name || t("助手", "Assistant"), hasOlder: w.hasOlder() },
+                );
                 const isUnread = (partIndex?: number) => unread() === messageRowId(m.id, partIndex)
                   || (partIndex === 0 && unread() === m.id);
                 const actions = (text = body, partIndex?: number) => {
@@ -767,16 +766,14 @@ export function Chat(p: {
                       style={{ "--bot-color": botColor(speaker()) }}
                       tabIndex={-1} data-message-id={activity === "reply" ? undefined : messageRowId(m.id, partIndex)}
                       data-reply-message-id={partIndex === undefined ? undefined : m.id} data-reply-part-index={partIndex}>
-                      <Show when={m.replyToMessageId && !original()?.assistantInteraction?.taskNeedsUserInput && !workspaceResult()?.taskId}>
-                        <ReplyPreview author={original() ? author(original()!) : undefined}
-                          content={workspaceResult() ? t("查看工作台回复", "View workspace reply")
-                            : m.replyToPart?.content ?? (original() ? messageText(original()!) : "")}
-                          jump={original() || w.hasOlder() ? () => {
-                            const result = workspaceResult();
-                            if (result) openLinkedInteraction(result);
-                            else jump(m.replyToMessageId!, m.replyToPart?.index);
+                      <Show when={replyPreview()}>{(preview) => (
+                        <ReplyPreview author={preview().author} content={preview().content}
+                          jump={preview().canJump ? () => {
+                            const linked = preview().openInteraction;
+                            if (linked) openLinkedInteraction(linked);
+                            else void jump(m.replyToMessageId!, m.replyToPart?.index);
                           } : undefined} />
-                      </Show>
+                      )}</Show>
                       <div class="message-line">
                         <div class="message-content">
                           <Show when={text()}>

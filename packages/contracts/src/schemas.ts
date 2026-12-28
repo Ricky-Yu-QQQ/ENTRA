@@ -417,6 +417,16 @@ export const ReplyPartQuoteSchema = z.object({
 });
 export type ReplyPartQuote = z.infer<typeof ReplyPartQuoteSchema>;
 
+export const ReplyTargetSchema = z.object({
+  role: z.enum(["user", "assistant", "system", "tool"]),
+  content: z.string(),
+  attachmentCount: z.number().int().nonnegative().optional(),
+  firstAttachmentName: z.string().optional(),
+  assistantInteraction: AssistantInteractionSchema.nullable().optional(),
+  authorAgentId: z.string().nullable().optional(),
+});
+export type ReplyTarget = z.infer<typeof ReplyTargetSchema>;
+
 export const MessageSchema = z.object({
   id: z.string(),
   conversationId: z.string(),

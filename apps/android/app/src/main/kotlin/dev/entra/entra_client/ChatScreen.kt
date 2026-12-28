@@ -80,6 +80,66 @@ import org.commonmark.node.OrderedList
 import org.commonmark.node.ThematicBreak
 import org.json.JSONObject
 
+internal sealed interface QuoteAction {
+    data class Jump(val targetRowId: String) : QuoteAction
+    data class OpenWorkspace(val conversationId: String, val interaction: JSONObject) : QuoteAction
+}
+
+internal data class QuotePresentation(val text: String, val action: QuoteAction?)
+
+internal fun resolveMessageQuote(
+    row: Message,
+    original: Message?,
+    replyTarget: ReplyTarget?,
+    botId: String?,
+    chatId: String,
+    hasEarlier: Boolean,
+): QuotePresentation? {
+    val quote = row.quote ?: return null
+    val interaction = original?.assistantInteraction ?: replyTarget?.assistantInteraction
+    if (interaction?.optBoolean("taskNeedsUserInput") == true) return null
+    val assistantReply = !row.mine && interaction?.text("kind") == "reply"
+    if (assistantReply && interaction.string("taskId") != null) return null
+    if (assistantReply && (interaction.string("workspaceTitle") != null ||
+            interaction.string("workspaceActivity") != null ||
+            interaction.string("peerConversationId") != null)) {
+        val title = interaction.string("workspaceTitle")?.trim()?.takeIf(String::isNotEmpty)
+        val text = if (title != null) "查看工作台回复 · $title" else "查看工作台回复"
+        val peerConversationId = interaction.string("peerConversationId")?.takeIf { it != chatId }
+        val ownPeer = botId == null || interaction.string("peerAgentId") == botId
+        val action = if (peerConversationId != null && ownPeer) {
+            QuoteAction.OpenWorkspace(peerConversationId, interaction)
+        } else if (original != null || hasEarlier) {
+            QuoteAction.Jump(quote.target.rowId)
+        } else null
+        return QuotePresentation(text, action)
+    }
+    val partText = quote.content?.trim().orEmpty()
+    val bodyText = when {
+        original != null -> stripInteractionPrefix(original.content, original.assistantInteraction).trim()
+        replyTarget != null -> stripInteractionPrefix(replyTarget.content, replyTarget.assistantInteraction).trim()
+        else -> ""
+    }
+    val fallbackTitle = interaction?.string("taskTitle")?.trim()?.takeIf(String::isNotEmpty)
+        ?: interaction?.string("workspaceTitle")?.trim()?.takeIf(String::isNotEmpty)
+    val attachmentLabel = when {
+        original != null && original.artifacts.isNotEmpty() ->
+            original.artifacts.first().string("name")?.takeIf(String::isNotBlank) ?: "${original.artifacts.size} 个附件"
+        replyTarget != null && replyTarget.attachmentCount > 0 ->
+            replyTarget.firstAttachmentName?.takeIf(String::isNotBlank) ?: "${replyTarget.attachmentCount} 个附件"
+        else -> null
+    }
+    val text = partText.ifEmpty { bodyText }.ifEmpty { fallbackTitle.orEmpty() }.ifEmpty { attachmentLabel.orEmpty() }
+    if (text.isNotEmpty()) {
+        val action = if (original != null || hasEarlier) QuoteAction.Jump(quote.target.rowId) else null
+        return QuotePresentation(text, action)
+    }
+    if (row.mine && original == null && replyTarget == null && hasEarlier) {
+        return QuotePresentation("查看更早的引用消息", QuoteAction.Jump(quote.target.rowId))
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostState) {
@@ -449,7 +509,7 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                 .border(1.dp, if (focused) colors.onSurfaceVariant else colors.outlineVariant, shape)
                                 .background(colors.surfaceContainer, shape).padding(6.dp)) {
                                 if (replyId != null) {
-                                    val quoted = reply?.content.orEmpty()
+                                    val quoted = reply?.let { stripInteractionPrefix(it.content, it.assistantInteraction) }.orEmpty()
                                     ComposerTag("回复 · " + quoted.ifBlank { "消息" }) { replyId = null }
                                 }
                                 if (draftFiles.isNotEmpty()) {
@@ -606,17 +666,34 @@ internal fun ChatScreen(model: Workbench, chat: ChatKey, snackbar: SnackbarHostS
                                         }
                                         row.quote?.let { quote ->
                                             val original = rowsById[quote.target.rowId] ?: rows.firstOrNull { it.matchesRow(quote.target.rowId) }
-                                            if (original?.assistantInteraction?.optBoolean("taskNeedsUserInput") == true) return@let
-                                            if (!row.mine && original?.assistantInteraction?.let {
-                                                    it.text("kind") == "reply" && it.string("taskId") != null
-                                                } == true) return@let
-                                            val quoted = quote.content ?: original?.content
+                                            val presentation = resolveMessageQuote(
+                                                row = row,
+                                                original = original,
+                                                replyTarget = transcript.replyTargets[quote.target.id],
+                                                botId = model.bot(chat)?.id,
+                                                chatId = chat.id,
+                                                hasEarlier = transcript.before != null,
+                                            ) ?: return@let
+                                            val modifier = when (val action = presentation.action) {
+                                                is QuoteAction.OpenWorkspace -> Modifier.clickable(role = Role.Button) {
+                                                    val target = ChatKey(action.conversationId)
+                                                    model.open(target, ChatMessageLink(
+                                                        target,
+                                                        action.interaction.string("peerMessageId"),
+                                                        action.interaction.text("requestId"),
+                                                        "reply",
+                                                        action.interaction.string("traceRunId"),
+                                                    ))
+                                                }
+                                                is QuoteAction.Jump -> Modifier.clickable(role = Role.Button) {
+                                                    jumpTarget = action.targetRowId
+                                                }
+                                                null -> Modifier
+                                            }
                                             Row(Modifier.fillMaxWidth(),
                                                 horizontalArrangement = if (row.mine) Arrangement.End else Arrangement.Start) {
-                                                Text("引用 · " + quoted.orEmpty().ifBlank { "消息" },
-                                                    Modifier.widthIn(max = 560.dp).clickable(role = Role.Button) {
-                                                        jumpTarget = quote.target.rowId
-                                                    }
+                                                Text("引用 · " + presentation.text,
+                                                    Modifier.widthIn(max = 560.dp).then(modifier)
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -1214,8 +1291,7 @@ private fun MessageBubble(
     val own = interaction != null && interaction.string("peerAgentId") == botId
     val linkedThread = interaction?.string("peerConversationId")?.takeIf { own && it != chat.id }
     val kind = interaction?.text("kind")
-    val prefix = if (kind == "sent") "→" else "←"
-    val content = if (interaction == null) message.content else message.content.removePrefix("$prefix ${interaction.text("peerName")}\n")
+    val content = stripInteractionPrefix(message.content, interaction)
     val openLinked = {
         if (linkedThread != null) {
             val target = ChatKey(linkedThread)

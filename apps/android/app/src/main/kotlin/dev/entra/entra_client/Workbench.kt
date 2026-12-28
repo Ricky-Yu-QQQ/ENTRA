@@ -44,6 +44,7 @@ internal data class Transcript(
     val channelTaskActivities: List<ChannelTaskActivity> = emptyList(),
     val channelRunsCount: Int = 0,
     val historyVersion: String? = null,
+    val replyTargets: Map<String, ReplyTarget> = emptyMap(),
 )
 
 internal fun parseTranscript(
@@ -52,6 +53,7 @@ internal fun parseTranscript(
     merged: List<Message>,
     nextBefore: Long?,
     historyVersion: String? = null,
+    replyTargets: Map<String, ReplyTarget> = transcriptReplyTargets(result),
 ): Transcript {
     val failuresMap = if (group) emptyMap() else result.optJSONObject("promptFailures")?.let { obj ->
         obj.keys().asSequence().mapNotNull { id -> obj.string(id)?.let { id to it } }.toMap()
@@ -71,6 +73,7 @@ internal fun parseTranscript(
         channelTaskActivities = if (group) result.objects("taskActivities").mapNotNull(ChannelTaskActivity::from) else emptyList(),
         channelRunsCount = if (group) result.optJSONObject("runs")?.length() ?: 0 else 0,
         historyVersion = historyVersion,
+        replyTargets = replyTargets,
     )
 }
 

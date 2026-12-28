@@ -149,11 +149,27 @@ internal fun Transcript.cacheSnapshot(): JSONObject {
     }
     val oldest = messages.getOrNull(messages.size - rows.size)
     val cursor = if (rows.size < messages.size) oldest?.sequence ?: before else before
-    return json("messages" to JSONArray(rows), "before" to cursor, "canReplyToParts" to canReplyToParts)
+    val kept = messages.subList(messages.size - rows.size, messages.size)
+    val keptIds = kept.mapTo(HashSet()) { it.id }
+    val neededTargets = kept.mapNotNullTo(HashSet()) { it.quote?.target?.id?.takeUnless(keptIds::contains) }
+    val mergedTargets = replyTargets.toMutableMap()
+    if (rows.size < messages.size) {
+        for (trimmed in messages.subList(0, messages.size - rows.size)) {
+            if (trimmed.id in neededTargets) mergedTargets[trimmed.id] = trimmed.toReplyTarget()
+        }
+    }
+    val savedTargets = JSONObject()
+    for (id in neededTargets) mergedTargets[id]?.let { savedTargets.put(id, it.toJson()) }
+    return json(
+        "messages" to JSONArray(rows),
+        "before" to cursor,
+        "canReplyToParts" to canReplyToParts,
+        "replyTargets" to savedTargets.takeIf { it.length() > 0 },
+    )
 }
 
 private fun Message.cacheRow() = json(
-    "id" to id, "content" to content, "role" to if (mine) "user" else "assistant",
+    "id" to id, "content" to content, "role" to role,
     "authorAgentId" to author, "authorName" to authorName, "runId" to run, "createdAt" to createdAt, "seq" to sequence,
     "artifacts" to JSONArray(artifacts), "a2uiSurfaces" to JSONArray(surfaces),
     "partIndex" to partIndex, "replyToMessageId" to quote?.target?.id,
@@ -166,4 +182,5 @@ internal fun JSONObject.cachedTranscript(group: Boolean) = Transcript(
     before = (opt("before") as? Number)?.toLong(),
     loaded = true,
     canReplyToParts = optBoolean("canReplyToParts"),
+    replyTargets = transcriptReplyTargets(this),
 )

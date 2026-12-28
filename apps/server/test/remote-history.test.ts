@@ -315,3 +315,77 @@ it("retries a slow read once on the same live link and ignores a late original r
     link.close();
   } finally { vi.useRealTimers(); }
 });
+
+it("includes compact replyTargets for out-of-window quotes on pages, deltas and peer cache eviction", () => {
+  const dir = mkdtempSync(join(tmpdir(), "entra-reply-targets-"));
+  const file = join(dir, "cache.db");
+  const db = new DatabaseSync(file);
+  try {
+    const cache = new PeerChatCache(db);
+    const longBody = "引".repeat(300);
+    const rows = Array.from({ length: 35 }, (_, i) => message(i));
+    rows[0] = MessageSchema.parse({
+      ...rows[0],
+      role: "user",
+      content: longBody,
+      artifacts: [{ id: randomUUID(), name: "spec.md", path: "spec.md", kind: "file", mimeType: "text/markdown", sizeBytes: 12, createdAt: new Date().toISOString() }],
+    });
+    rows[1] = MessageSchema.parse({
+      ...rows[1],
+      role: "system",
+      content: "← Builder\n",
+      assistantInteraction: {
+        requestId: randomUUID(),
+        kind: "reply",
+        peerAgentId: "agent-1",
+        peerName: "Builder",
+        peerConversationId: randomUUID(),
+        workspaceTitle: "Release notes",
+        workspaceActivity: "completed",
+      },
+    });
+    rows[33] = MessageSchema.parse({ ...rows[33], replyToMessageId: rows[0].id });
+    rows[34] = MessageSchema.parse({ ...rows[34], replyToMessageId: rows[1].id });
+
+    const page = historyPage(rows, {}, {}, "0", { limit: 30 });
+    expect(page.replyTargets).toEqual({
+      [rows[0].id]: {
+        role: "user",
+        content: "引".repeat(240),
+        attachmentCount: 1,
+        firstAttachmentName: "spec.md",
+      },
+      [rows[1].id]: {
+        role: "system",
+        content: "",
+        assistantInteraction: rows[1].assistantInteraction,
+      },
+    });
+
+    rememberPeerRead(cache, "ws", hostId, resource + "0", { ...page, promptFailures: {} });
+    // Append a new message that quotes rows[5], which gets evicted by .slice(-30).
+    const newest = MessageSchema.parse({ ...message(35), replyToMessageId: rows[5].id });
+    rows.push(newest);
+    const delta = historyPage(rows, {}, {}, page.historyVersion, { limit: 30 });
+    expect(delta.from).toBe(35);
+    expect(delta.replyTargets).toEqual({
+      [rows[5].id]: { role: "assistant", content: "Message 5" },
+    });
+    // Non-paged incremental delta also returns replyTargets for out-of-window quotes.
+    const unpagedDelta = historyPage(rows, {}, {}, page.historyVersion, undefined, true);
+    expect(unpagedDelta.replyTargets).toEqual({
+      [rows[5].id]: { role: "assistant", content: "Message 5" },
+    });
+
+    rememberPeerRead(cache, "ws", hostId, resource + page.historyVersion, { ...delta, promptFailures: {} });
+    const cached = cache.read("ws", hostId, "history", conversationId) as { replyTargets?: Record<string, unknown> };
+    expect(cached.replyTargets).toMatchObject({
+      [rows[0].id]: { role: "user", content: "引".repeat(240) },
+      [rows[1].id]: { role: "system", content: "" },
+      [rows[5].id]: { role: "assistant", content: "Message 5" },
+    });
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
