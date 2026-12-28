@@ -1,13 +1,21 @@
-import { Match, Show, Switch, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { Match, Show, Switch, createEffect, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { ArtifactRef } from "@entra/contracts";
-import { api, native, saveArtifact } from "./api";
-import { Download, FileText, Play, X } from "./icons";
+import { ApiError, api, native, saveArtifact } from "./api";
+import { displayPathFromUrl, highlightCode, languageForFileName, splitHighlightedLines, type LineRange } from "./code-highlight";
+import { Check, Copy, Download, FileText, Play, X } from "./icons";
 import { Markdown } from "./markdown";
 import { t } from "./preferences";
-import { IconButton, Modal } from "./ui";
+import { IconButton, Modal, copyText } from "./ui";
 
-export type PreviewArtifact = Pick<ArtifactRef, "name" | "mimeType"> & { displayName?: string } & (
-  { id: string; content?: never } | { id?: never; content: string }
+export type PreviewArtifact = Pick<ArtifactRef, "name" | "mimeType"> & {
+  displayName?: string;
+  sourceUrl?: string;
+  sourcePath?: string;
+  lineRange?: LineRange;
+} & (
+  | { id: string; content?: never; error?: never; errorStatus?: never }
+  | { id?: never; content: string; error?: never; errorStatus?: never }
+  | { id?: never; content?: never; error: string; errorStatus?: number }
 );
 
 const mimeType = (type: string) => type.split(";", 1)[0].toLowerCase();
@@ -18,6 +26,7 @@ const audioType = (type: string) => /^audio\/(?:mpeg|mp4|ogg|wav|x-wav|webm|aac)
 const asDataUrl = (type: string, data: string) => `data:${type};base64,${data}`;
 async function requestArtifact(item: PreviewArtifact) {
   if (item.content !== undefined) return { content: item.content };
+  if (item.error !== undefined) throw new ApiError(item.errorStatus ?? 500, item.error);
   return api<{ content: string }>(`artifacts/${encodeURIComponent(item.id)}?encoding=base64`);
 }
 
@@ -113,7 +122,9 @@ export function DraftImagePreview(p: { file: File; files: File[]; close(): void 
 }
 
 export function ArtifactPreview(p: { item: PreviewArtifact; items?: PreviewArtifact[]; close(): void; inline?: boolean }) {
-  if (!imageType(mimeType(p.item.mimeType))) return <FilePreview item={p.item} close={p.close} />;
+  if (("error" in p.item && p.item.error !== undefined) || !imageType(mimeType(p.item.mimeType))) {
+    return <FilePreview item={p.item} close={p.close} />;
+  }
   const images = (p.items ?? [p.item]).filter((item) => imageType(mimeType(item.mimeType)));
   return <ImageViewer images={images} initial={images.findIndex(({ id }) => id === p.item.id)} close={p.close} inline={p.inline} />;
 }
@@ -268,16 +279,69 @@ function ImageViewer(p: { images: GalleryImage[]; initial: number; close(): void
   </section> : <Modal title={name()} close={p.close} class="artifact-dialog image-viewer">{content()}</Modal>;
 }
 
+function CodePreview(p: { text: string; name: string; lineRange?: LineRange }) {
+  let pre!: HTMLPreElement;
+  let codeEl!: HTMLElement;
+  const language = createMemo(() => languageForFileName(p.name));
+  const highlighted = createMemo(() => {
+    const normalized = p.text.replaceAll("\r\n", "\n").replace(/\n$/u, "");
+    return highlightCode(normalized, language());
+  });
+  const lineHtmls = createMemo(() => splitHighlightedLines(highlighted().html));
+  const structured = () => Boolean(language() || p.lineRange);
+  const rangeLabel = () => {
+    const range = p.lineRange;
+    if (!range) return "";
+    return range.start === range.end ? `L${range.start}` : `L${range.start}–L${range.end}`;
+  };
+  createEffect(() => {
+    const lines = lineHtmls();
+    const range = p.lineRange;
+    codeEl.innerHTML = lines.map((line, index) => {
+      const lineNumber = index + 1;
+      const active = range && lineNumber >= range.start && lineNumber <= range.end;
+      return `<span class="preview-line${active ? " preview-line-highlighted" : ""}" data-line="${lineNumber}">${line}</span>`;
+    }).join("");
+    if (range) {
+      const frame = requestAnimationFrame(() => {
+        const target = codeEl.querySelector<HTMLElement>(`[data-line="${range.start}"]`);
+        if (target) pre.scrollTop = Math.max(0, target.offsetTop - pre.clientHeight / 3);
+      });
+      onCleanup(() => cancelAnimationFrame(frame));
+    }
+  });
+  return (
+    <>
+      <Show when={structured()}>
+        <div class="preview-meta">
+          <Show when={language()}>{(lang) => <span>{lang()}</span>}</Show>
+          <Show when={rangeLabel()}>{(label) => <span class="preview-line-badge">{label()}</span>}</Show>
+        </div>
+      </Show>
+      <pre ref={pre} class="preview" classList={{ "preview-code": structured(), "preview-numbered": structured() }}>
+        <code ref={codeEl} classList={{ hljs: highlighted().highlighted }} />
+      </pre>
+    </>
+  );
+}
+
 function FilePreview(p: { item: PreviewArtifact; close(): void }) {
   const [data] = createResource(() => p.item, async (item) => {
     try {
       return await requestArtifact(item);
     } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error) };
+      return {
+        error: error instanceof Error ? error.message : String(error),
+        status: error instanceof ApiError ? error.status : undefined,
+      };
     }
   });
   const [error, setError] = createSignal<string>();
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => { if (copyTimer) clearTimeout(copyTimer); });
   const mime = () => mimeType(p.item.mimeType);
+  const copyPath = () => p.item.sourcePath ?? (p.item.sourceUrl ? displayPathFromUrl(p.item.sourceUrl) : p.item.displayName || p.item.name);
   const text = createMemo(() => {
     const result = data();
     const typedText = /^(?:text\/|application\/(?:json|xml|javascript|[\w.+-]+\+(?:json|xml))$)/u.test(mime());
@@ -290,17 +354,50 @@ function FilePreview(p: { item: PreviewArtifact; close(): void }) {
       return;
     }
   });
+  function handleCopyPath() {
+    void copyText(copyPath()).then(() => {
+      if (copyTimer) clearTimeout(copyTimer);
+      setCopied(true);
+      copyTimer = setTimeout(() => setCopied(false), 1500);
+    }, (err) => setError(String(err)));
+  }
   return (
     <Modal title={p.item.name} close={p.close} class="artifact-dialog">
       <Show when={!data.loading} fallback={<p class="muted" role="status">{t("正在读取文件…", "Opening file…")}</p>}>
         <Show when={data()}>{(result) => {
           const loaded = result();
-          if ("error" in loaded) return <p class="error" role="alert">{loaded.error}</p>;
+          if ("error" in loaded) {
+            const copyable = loaded.status === 403 || loaded.status === 404;
+            return (
+              <Show when={copyable} fallback={<p class="error" role="alert">{loaded.error}</p>}>
+                <div class="preview-error-panel">
+                  <p class="error" role="alert">{loaded.error}</p>
+                  <p class="preview-error-reason">
+                    {loaded.status === 403
+                      ? t("该文件超出当前允许的预览范围。", "This file is outside the allowed preview scope.")
+                      : t("未找到该文件，可能已被移动或删除。", "This file could not be found. It may have been moved or deleted.")}
+                  </p>
+                  <div class="preview-error-path">
+                    <code>{copyPath()}</code>
+                    <button type="button" class="preview-copy-path" data-copied={copied() ? "1" : undefined} onClick={handleCopyPath}>
+                      <Show when={copied()} fallback={<Copy size={13} aria-hidden="true" />}>
+                        <Check size={13} aria-hidden="true" />
+                      </Show>
+                      {copied() ? t("已复制", "Copied") : t("复制路径", "Copy path")}
+                    </button>
+                  </div>
+                  <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+                </div>
+              </Show>
+            );
+          }
           return (
             <>
               <Switch fallback={
                 <Show when={text() !== undefined} fallback={<p class="muted">{t("保存后可打开此文件。", "Save this file to open it.")}</p>}>
-                  <Show when={mime() === "text/markdown" || /\.md$/iu.test(p.item.name)} fallback={<pre class="preview">{text()}</pre>}>
+                  <Show when={(mime() === "text/markdown" || /\.md$/iu.test(p.item.name)) && !p.item.lineRange} fallback={
+                    <CodePreview text={text()!} name={p.item.name} lineRange={p.item.lineRange} />
+                  }>
                     <Markdown text={text()!} report={(error) => setError(String(error))} />
                   </Show>
                 </Show>

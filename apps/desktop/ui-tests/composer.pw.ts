@@ -1404,7 +1404,7 @@ test("keeps the draft on an unmatched receipt and checks capabilities before sub
 });
 
 test("expires chat errors five seconds after the latest failure including repeats and dismissals", async ({page},info) => {
-  await page.route("**/api/message-files*", route => route.fulfill({status:403, json:{
+  await page.route("**/api/message-files*", route => route.fulfill({status:500, json:{
     message:route.request().postDataJSON().url.endsWith(".txt") ? "Other error" : "File access denied",
   }}));
   const editor = page.locator(".composer textarea");
@@ -1476,7 +1476,12 @@ test("opens only the clicked local absolute reference without granting inline ac
     await page.reload();
     await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
     await reply.getByRole("button",{name:"缺失"}).click();
-    await expect(page.locator(".toast.workspace-alert")).toHaveText("File not found");
+    const missingDialog = page.getByRole("dialog", { name: "报告 test.md.missing" });
+    await expect(missingDialog.getByRole("alert")).toHaveText("File not found");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await missingDialog.getByRole("button", { name: "复制路径" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(file + ".missing");
+    await page.keyboard.press("Escape");
   } finally { await rm(root,{recursive:true,force:true}); }
 });
 
@@ -1512,5 +1517,12 @@ test("never retries remote message files locally on denial, absence or disconnec
     });
     await expect(button).toBeEnabled();
     expect(local).toEqual([]);
+    if (status === 403 || status === 404) {
+      const dialog = page.locator(".artifact-dialog");
+      await expect(dialog.getByRole("alert")).toHaveText("File unavailable");
+      await expect(dialog.getByRole("button", { name: "复制路径" })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
   }
 });

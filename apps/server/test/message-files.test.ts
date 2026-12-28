@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -112,4 +112,85 @@ it("limits local opens to the selected absolute file and leaves the allowed root
       await expect(readMessageFile("[open]("+url+")",url,roots,false,true)).rejects.toMatchObject({statusCode:403});
     }
   } finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+it("strips only strict trailing line anchors and preserves all security boundaries", async () => {
+  const { pathToFileURL } = await import("node:url");
+  const root = mkdtempSync(join(tmpdir(), "entra-lines-"));
+  const outside = mkdtempSync(join(tmpdir(), "entra-lines-outside-"));
+  try {
+    const worker = join(root, "worker.py");
+    writeFileSync(worker, "line1\nline2\n");
+    const hiddenDir = join(root, ".git");
+    mkdirSync(hiddenDir);
+    const hiddenFile = join(hiddenDir, "config");
+    writeFileSync(hiddenFile, "core");
+    const dotEnv = join(root, ".env");
+    writeFileSync(dotEnv, "KEY=value");
+    const external = join(outside, "external.ts");
+    writeFileSync(external, "export const x = 1;\n");
+    const photo = join(root, "shot.png");
+    writeFileSync(photo, Buffer.from("89504e470d0a1a0a", "hex"));
+    const alias = join(root, "alias.py");
+    symlinkSync(worker, alias);
+
+    const workerUrl = pathToFileURL(worker).href;
+    for (const anchor of ["#L10", "#L10-L20", "#L10-20"]) {
+      const anchored = workerUrl + anchor;
+      const res = await readMessageFile(`[worker.py](${anchored})`, anchored, [root], false);
+      expect(res.name).toBe("worker.py");
+      expect(res.buffer.toString("utf8")).toBe("line1\nline2\n");
+      // Message must literally contain the exact anchored URL.
+      await expect(readMessageFile(`[worker.py](${workerUrl})`, anchored, [root], false)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(readMessageFile(`[worker.py](${anchored})`, workerUrl, [root], false)).rejects.toMatchObject({ statusCode: 403 });
+    }
+
+    // Absolute path with localOpen = true and line anchor.
+    const absAnchored = `${worker.replaceAll("\\", "/")}#L2-L5`;
+    expect(await readMessageFile(`[w](${absAnchored})`, absAnchored, [outside], false, true)).toMatchObject({
+      name: "worker.py",
+      privatePreview: true,
+    });
+
+    // Missing file with valid anchor returns 404.
+    const missingUrl = pathToFileURL(join(root, "missing.py")).href + "#L10";
+    await expect(readMessageFile(`[m](${missingUrl})`, missingUrl, [root], false)).rejects.toMatchObject({ statusCode: 404 });
+
+    // Inline image with line anchor must be rejected.
+    const photoAnchored = pathToFileURL(photo).href + "#L10";
+    await expect(readMessageFile(`![p](${photoAnchored})`, photoAnchored, [root], true)).rejects.toMatchObject({ statusCode: 403 });
+
+    // Invalid fragments, query strings, traversal, backslashes, encoded slashes, control chars.
+    const badUrls = [
+      workerUrl + "#section",
+      workerUrl + "#L",
+      workerUrl + "#l10",
+      workerUrl + "#L10-",
+      workerUrl + "#L10-L20-L30",
+      workerUrl + "#foo#L10",
+      workerUrl + "?raw=1#L10",
+      workerUrl + "?a=1",
+      "file://" + root + "/sub\\worker.py#L10",
+      "file://" + root + "/%2fworker.py#L10",
+      "file://" + root + "/%5cworker.py#L10",
+      "file://" + root + "/../worker.py#L10",
+      "file://" + root + "/%2e%2e/worker.py#L10",
+      "file://" + root + "/..#L10",
+      "file://" + root + "/worker%00.py#L10",
+      "file://" + root + "/worker\n.py#L10",
+      // Hidden files/dirs inside workspace root.
+      pathToFileURL(dotEnv).href + "#L1",
+      pathToFileURL(hiddenFile).href + "#L1-L5",
+      // Outside workspace root when localOpen = false.
+      pathToFileURL(external).href + "#L10-L20",
+      // Symlink inside workspace root.
+      pathToFileURL(alias).href + "#L10",
+    ];
+    for (const bad of badUrls) {
+      await expect(readMessageFile(`[x](${bad})`, bad, [root], false), bad).rejects.toMatchObject({ statusCode: 403 });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });

@@ -28,12 +28,13 @@ function imageSignature(mime: string, bytes: Buffer) {
 export async function readMessageFile(content:string, url:string, roots:string[], inline:boolean, localOpen = false) {
   const selected = localOpen && !inline;
   if (!content.includes("]("+url+")") && !content.includes("](<"+url+">)")) throw denied();
-  const destination = /^\/(?!\/)/u.test(url) ? "file://" + url
-    : /^[a-z]:\//iu.test(url) && process.platform === "win32" ? "file:///" + url : url;
-  if (!/^file:\/\/\/(?!\/)/iu.test(destination) || /[?#\\]|%2f|%5c/iu.test(url)) throw denied();
+  const target = inline ? url : url.replace(/#L\d+(?:-L?\d+)?$/u, "");
+  const destination = /^\/(?!\/)/u.test(target) ? "file://" + target
+    : /^[a-z]:\//iu.test(target) && process.platform === "win32" ? "file:///" + target : target;
+  if (!/^file:\/\/\/(?!\/)/iu.test(destination) || /[?#\\]|%2f|%5c/iu.test(target)) throw denied();
   let path: string;
   try {
-    if (decodeURIComponent(url).split("/").some(p => p === ".." || p === "." || /[\p{Cc}]/u.test(p))) throw denied();
+    if (decodeURIComponent(target).split("/").some(p => p === ".." || p === "." || /[\p{Cc}]/u.test(p))) throw denied();
     path = fileURLToPath(destination);
   } catch { throw denied(); }
   const name = basename(path);

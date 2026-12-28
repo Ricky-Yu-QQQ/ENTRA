@@ -5,7 +5,8 @@ import { t } from "./preferences";
 import MarkdownIt from "markdown-it";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArtifactPreview, type PreviewArtifact } from "./artifact-preview";
-import { api, native } from "./api";
+import { ApiError, api, native } from "./api";
+import { displayPathFromUrl, escapeHtml, fileChipMeta, fileNameFromPath, highlightCode, parseLineAnchor, stripLineAnchor } from "./code-highlight";
 
 const md = new MarkdownIt({ html: false, breaks: true });
 md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
@@ -13,11 +14,21 @@ md.renderer.rules.table_open = (tokens, i, opts, _env, renderer) =>
   '<div class="markdown-table" tabindex="0">' + renderer.renderToken(tokens, i, opts);
 md.renderer.rules.table_close = (tokens, i, opts, _env, renderer) =>
   renderer.renderToken(tokens, i, opts) + "</div>";
+md.renderer.rules.fence = (tokens, i, _opts, env) => {
+  const token = tokens[i];
+  const rawLang = token.info.trim().split(/\s+/u, 1)[0];
+  const result = highlightCode(token.content, rawLang);
+  const langLabel = escapeHtml(result.language || "text");
+  const copyLabel = escapeHtml(env.copyLabel || t("复制", "Copy"));
+  const codeClass = result.highlighted && result.language ? ` class="hljs language-${escapeHtml(result.language)}"` : "";
+  return `<div class="markdown-code"><div class="markdown-code-header"><span class="markdown-code-lang">${langLabel}</span><button type="button" class="markdown-code-copy">${copyLabel}</button></div><pre><code${codeClass}>${result.html}</code></pre></div>\n`;
+};
 const webLink = (url: string) => /^https?:\/\//iu.test(url);
 function fileReference(url: string) {
-  if (!/^\.?\/(?!\/)/u.test(url)) return false;
+  const target = stripLineAnchor(url);
+  if (!/^\.?\/(?!\/)/u.test(target) || /[?#]/u.test(target)) return false;
   try {
-    const path = decodeURIComponent(url);
+    const path = decodeURIComponent(target);
     return !/\\|\p{Cc}|^\.?\/\/|(?:^|\/)\.\.(?:\/|$)/u.test(path);
   } catch { return false; }
 }
@@ -31,7 +42,7 @@ md.renderer.rules.link_open = (tokens, i, opts, _env, renderer) => {
     // Keep the label and its inline formatting without navigating to a filesystem path.
     const end = tokens.findIndex((candidate, index) => index > i && candidate.type === "link_close" && candidate.level === token.level);
     if (end >= 0) tokens[end].tag = "span";
-    return renderer.renderToken(tokens, i, opts);
+    return renderer.renderToken(tokens, i, opts) + fileChipMeta(href).iconSvg;
   }
   token.attrs = token.attrs?.filter(([key]) => key !== "title") ?? [];
   tokens[i].attrSet("target", "_blank");
@@ -69,10 +80,11 @@ md.inline.ruler.before("link","message_file",(state,silent)=>{
 });
 md.renderer.rules.message_file=(tokens,i)=>{
   const token=tokens[i];
-  const url=md.utils.escapeHtml(token.attrGet("url")!);
-  const label=md.utils.escapeHtml(token.content || token.attrGet("url")!);
-  const hint = url.startsWith("/") ? ` data-hint="${md.utils.escapeHtml(md.normalizeLinkText(token.attrGet("url")!))}"` : "";
-  return `<button type="button" class="message-file-link${hint ? " markdown-file-reference" : ""}"${hint} data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${label}</button>`;
+  const rawUrl = token.attrGet("url")!;
+  const url=md.utils.escapeHtml(rawUrl);
+  const label=md.utils.escapeHtml(token.content || rawUrl);
+  const hint = rawUrl.startsWith("/") ? ` data-hint="${md.utils.escapeHtml(md.normalizeLinkText(rawUrl))}"` : "";
+  return `<button type="button" class="message-file-link${hint ? " markdown-file-reference" : ""}"${hint} data-url="${url}" data-inline="${token.attrGet("inline") ?? "0"}">${fileChipMeta(rawUrl).iconSvg}${label}</button>`;
 };
 // Later input can reinterpret earlier Markdown (references, tables, fences).
 // Parse the whole source off-screen, but never empty the visible stream: WebKit
@@ -109,13 +121,15 @@ function reconcileStream(parent: Element, rendered: DocumentFragment | Element) 
 export function Markdown(p: { streaming?: boolean; messageId?: string; text: string; literal?: boolean; report(error: unknown): void; decorate?: (root: HTMLElement) => () => void }) {
   let root!: HTMLDivElement;
   const [preview,setPreview]=createSignal<PreviewArtifact>();
+  const copyTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
   createEffect(() => {
+    const env = { messageId: p.messageId, copyLabel: t("复制", "Copy") };
     if (p.literal) root.textContent = p.text;
     else if (p.streaming) {
       const template = document.createElement("template");
-      template.innerHTML = md.render(p.text,{messageId:p.messageId});
+      template.innerHTML = md.render(p.text, env);
       reconcileStream(root, template.content);
-    } else root.innerHTML = md.render(p.text,{messageId:p.messageId});
+    } else root.innerHTML = md.render(p.text, env);
     if (p.decorate) onCleanup(p.decorate(root));
     const messageId=p.messageId;
     const controller=new AbortController();
@@ -131,8 +145,26 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
         button.disabled=true;
         try {
           const item=await load<PreviewArtifact>(false);
-          if (!controller.signal.aborted) setPreview(item);
-        } catch(error) { if (!controller.signal.aborted) p.report(error); }
+          if (!controller.signal.aborted) {
+            setPreview({ ...item, sourceUrl: url, lineRange: url ? parseLineAnchor(url) : undefined });
+          }
+        } catch(error) {
+          if (controller.signal.aborted) return;
+          if (url && error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+            const cleanPath = displayPathFromUrl(url);
+            setPreview({
+              name: fileNameFromPath(cleanPath) || button.textContent || cleanPath,
+              mimeType: "text/plain",
+              sourceUrl: url,
+              sourcePath: cleanPath,
+              lineRange: parseLineAnchor(url),
+              error: error.message,
+              errorStatus: error.status,
+            });
+          } else {
+            p.report(error);
+          }
+        }
         finally { button.disabled=false; }
       };
       if (button.dataset.inline==="1") void load<{src:string}>(true).then(({src})=>{
@@ -148,6 +180,7 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
     <><Show when={preview()}>{item=><ArtifactPreview item={item()} close={()=>setPreview(undefined)} />}</Show>
     <div
       class="markdown"
+      classList={{ "markdown-literal": !!p.literal }}
       style={{ "white-space": p.literal ? "pre-wrap" : undefined }}
       ref={root}
 
@@ -158,6 +191,22 @@ export function Markdown(p: { streaming?: boolean; messageId?: string; text: str
         }
       }}
       onClick={(e) => {
+        const copyButton = e.target instanceof Element && e.target.closest<HTMLButtonElement>(".markdown-code-copy");
+        if (copyButton) {
+          const code = copyButton.closest(".markdown-code")?.querySelector("pre > code")?.textContent?.replace(/\n$/u, "") ?? "";
+          void copyText(code).then(() => {
+            const existing = copyTimers.get(copyButton);
+            if (existing) clearTimeout(existing);
+            copyButton.dataset.copied = "1";
+            copyButton.textContent = t("已复制", "Copied");
+            copyTimers.set(copyButton, setTimeout(() => {
+              delete copyButton.dataset.copied;
+              copyButton.textContent = t("复制", "Copy");
+              copyTimers.delete(copyButton);
+            }, 1500));
+          }, p.report);
+          return;
+        }
         const file = e.target instanceof Element && e.target.closest<HTMLElement>("span.markdown-file-reference");
         if (file && file.dataset.hint) {
           const path = file.dataset.hint;

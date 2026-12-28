@@ -61,6 +61,13 @@ export function sessionPromptSections(agent: Agent, localTools: boolean, kind?: 
       "Use the versioned project rules ENTRA supplies for this session. Read additional workspace instructions explicitly referenced by the user or by those rules. Your profile describes your standing role. Follow the specific current request within your permissions.",
     ].join("\n") },
     { text: [
+      "## Formatting",
+      "Use concise headings, nested lists, and **bold** takeaways for multi-point updates.",
+      "Cite workspace files as [basename](file:///path/to/workspace/file) or [basename](file:///path/to/workspace/worker.py#L10-L20) with short labels.",
+      "Format commands, flags, versions, metrics, and identifiers as inline `code`; use **`bold inline code`** for key metrics or deltas (e.g. **`19.20 → 13.49`**), never whole sentences.",
+      "Use fenced code blocks with an explicit language tag for multi-line code or config.",
+    ].join("\n") },
+    { text: [
       "## Conversation history",
       "Use conversation_recovery excerpts as background for the current request.",
       ...(localTools ? [

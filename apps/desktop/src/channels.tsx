@@ -306,7 +306,7 @@ export function ChannelsPage(p: {
       return host;
     }
     if(targets.length) for (const node of nodes) {
-      if(node.parentElement?.closest("pre,code,blockquote,a,.markdown-file-reference")) continue;
+      if(node.parentElement?.closest("pre,code,blockquote,a,.markdown-file-reference,.markdown-code-header")) continue;
       const value=node.data;
       const fragment=document.createDocumentFragment();
       let offset=0;

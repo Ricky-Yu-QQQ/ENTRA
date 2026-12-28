@@ -203,6 +203,16 @@
   color: var(--text-bot-reply);
 }
 .feed[data-workbench] .message-turn.assistant:not(.workspace-origin-message) .bubble,
+.process-comment,
+:root[data-reply-background="off"] :is(
+  .message-turn.assistant .bubble,
+  .message-turn.collaboration-message .bubble,
+  .channel-message:not(.channel-user) .channel-bubble,
+  .assistant-chat-bubble
+) {
+  --md-code-surface: var(--md-code-bg-canvas);
+}
+.feed[data-workbench] .message-turn.assistant:not(.workspace-origin-message) .bubble,
 :root[data-reply-background="off"] :is(
   .message-turn.assistant .bubble,
   .message-turn.collaboration-message .bubble,
@@ -1582,8 +1592,30 @@ details[open].timeline-tasks > .timeline-link {
 }
 
 .message-file-link {
-  max-width: 100%; padding: 0; border: 0; background: none; font: inherit;
-  color: var(--accent); cursor: pointer; text-decoration: underline; overflow-wrap: anywhere;
+  appearance: none;
+  display: inline;
+  max-width: 100%;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
+  color: var(--md-file-link);
+  text-align: start;
+  cursor: pointer;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.message-file-link:hover:not(:disabled),
+.message-file-link:focus-visible {
+  background: var(--md-file-link-hover);
+}
+.message-file-link:has(> img) {
+  padding: 0;
+  background: transparent;
 }
 .message-file-link img { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; }
 
