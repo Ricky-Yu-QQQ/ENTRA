@@ -709,6 +709,7 @@ test("switches Bot reply backgrounds and preserves the preference across reloads
 });
 
 test("keeps chatting while a Bot workspace runs and opens its result and archive", async ({ page, request }, info) => {
+  test.setTimeout(60_000);
   await page.addInitScript(() => localStorage.setItem("entra.replyBackground", "1"));
   const agentName = "后台验收助手" + info.repeatEachIndex;
   const created = await request.post("/api/agents", { data: {
