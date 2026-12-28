@@ -1,4 +1,4 @@
-import { mkdtempSync, linkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, linkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -385,8 +385,9 @@ it("streams message files with Range, enforces #361 local-only bounds, and block
     });
     expect(swapInit.status).toBe(200);
     const swapDesc = await swapInit.json();
-    rmSync(replaceableFile);
-    writeFileSync(replaceableFile, "SWAPPED-INODE");
+    const replacementFile = join(workspaceDir, "swap-replacement.txt");
+    writeFileSync(replacementFile, "SWAPPED-INODE");
+    renameSync(replacementFile, replaceableFile);
     expect((await http(swapDesc.streamPath)).status).toBe(403);
   } finally {
     await app.close();

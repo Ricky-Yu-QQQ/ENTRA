@@ -414,13 +414,14 @@ def clipboard_chat(desktop):
     filename = attachment.get_name().removeprefix("移除附件 ")
     desktop.frame().image.save(desktop.output / "01-pasted-image.png")
     def preview_image(screenshot, description):
-        close = desktop.control("关闭图片")
-        history = Rect.from_accessible(desktop.control("展开聊天记录"))
+        close = desktop.control("关闭预览")
+        left_btn = Rect.from_accessible(desktop.control("缩小"))
+        right_btn = Rect.from_accessible(desktop.control("顺时针旋转 90°"))
         close_bounds = Rect.from_accessible(close)
         top = close_bounds.y + close_bounds.height
-        center = history.x + history.width // 2
-        # Sample inside the viewer, above the draft thumbnail in the composer.
-        bounds = Rect(center - 24, top, 48, history.y - top)
+        bottom = min(left_btn.y, right_btn.y)
+        # Sample inside the right-pane image viewer, above the floating capsule bar.
+        bounds = Rect(left_btn.x, top, (right_btn.x + right_btn.width) - left_btn.x, bottom - top)
 
         def image_drawn():
             frame = desktop.frame()
@@ -430,6 +431,7 @@ def clipboard_chat(desktop):
 
         desktop.wait_for(description, image_drawn).image.save(desktop.output / screenshot)
         desktop.click(close)
+        desktop.wait_for("AT-SPI preview to close", lambda: not desktop.find("关闭预览", Atspi.Role.PUSH_BUTTON))
 
     desktop.click(desktop.control(f"预览 {filename}"))
     preview_image("02-draft-preview.png", "the draft image painted in WebKitGTK")

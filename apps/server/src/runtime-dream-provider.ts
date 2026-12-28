@@ -35,6 +35,7 @@ export interface NativeMemoryDeps {
   runIsolatedCodex?: typeof runIsolatedCodex;
   probeCodex?: typeof probeCodex;
   excludedLocalPorts?: () => ReadonlySet<number>;
+  platform?: NodeJS.Platform;
 }
 
 export interface NativeMemoryStats {
@@ -52,6 +53,7 @@ export class NativeMemory {
   private readonly runIsolated: typeof runIsolatedCodex;
   private readonly probe: typeof probeCodex;
   private readonly excludedLocalPorts: () => ReadonlySet<number>;
+  private readonly platform: NodeJS.Platform;
 
   constructor(
     private agents: AgentService,
@@ -62,6 +64,7 @@ export class NativeMemory {
     this.runIsolated = deps.runIsolatedCodex ?? runIsolatedCodex;
     this.probe = deps.probeCodex ?? probeCodex;
     this.excludedLocalPorts = deps.excludedLocalPorts ?? (() => new Set());
+    this.platform = deps.platform ?? process.platform;
     db.sqlite.exec(`CREATE TABLE IF NOT EXISTS background_usage (
  id TEXT PRIMARY KEY, agent TEXT NOT NULL, conversation TEXT NOT NULL, purpose TEXT NOT NULL,
  provider TEXT NOT NULL, model TEXT NOT NULL, started INTEGER NOT NULL, status TEXT NOT NULL,
@@ -140,7 +143,7 @@ export class NativeMemory {
   }
   async available() {
     try {
-      if (process.platform !== "darwin" || this.shutdown.aborted) return false;
+      if (this.platform !== "darwin" || this.shutdown.aborted) return false;
       const login = this.agents.isolatedCodexLogin();
       if (!login) return false;
       const key = this.identity(login.command);

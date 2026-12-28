@@ -487,9 +487,12 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
       || message.assistantInteraction?.kind === "reply" || message.assistantInteraction?.kind === "received");
     if (typeof newest?.seq === "number") w.markRead(id, newest.seq);
   });
-  const previewScopeKey = createMemo(() =>
-    [page(), w.agent()?.id ?? "", w.id(), w.sideDraft()?.key ?? "", channelId() ?? ""].join("\0"),
-  );
+  const previewScopeKey = createMemo(() => {
+    const current = page();
+    if (current === "channels") return `channels\0${channelId() ?? ""}`;
+    if (current === "chat") return `chat\0${w.agent()?.id ?? ""}\0${w.id()}\0${w.sideDraft()?.key ?? ""}`;
+    return current;
+  });
   createEffect(on(previewScopeKey, () => preview.close(), { defer: true }));
   onCleanup(() => preview.close());
   createEffect(() => {
@@ -956,9 +959,9 @@ function WorkspaceView(p: { scope: string; endpoint: string; desktopUpdates: Des
           </Show>
           <RightPane
             active={chatActive()}
-            hasInspector={detailsOpen() && !!w.agent()}
+            hasInspector={chatInitialized() && detailsOpen() && !!w.agent()}
             inspector={
-              <Show when={detailsOpen() && w.agent()}>
+              <Show when={chatInitialized() && detailsOpen() && w.agent()}>
                 {(agent) => (
                   <AgentDetails w={w} agent={agent()} provider={provider()}
                     running={currentAgentRunning()} runtimeBusy={defaultRuntimeBusy()} view={activeDetail()}

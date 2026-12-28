@@ -57,9 +57,13 @@ function classifyMemoryError(error: unknown): Exclude<MemoryCatalogState, { stat
 }
 
 export function createMemoryCatalog(target: () => { hostId: string; online: boolean }) {
+  const key = createMemo(() => `${target().hostId}\0${target().online ? "1" : "0"}`);
   const [resource, { refetch }] = createResource(
-    () => [target().hostId, target().online] as const,
-    async ([hostId, online]): Promise<MemoryCatalogState> => {
+    key,
+    async (composite): Promise<MemoryCatalogState> => {
+      const sep = composite.indexOf("\0");
+      const hostId = composite.slice(0, sep);
+      const online = composite.slice(sep + 1) === "1";
       if (!online) return { status: "offline", models: [] };
       try {
         const response = hostId

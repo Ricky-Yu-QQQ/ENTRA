@@ -184,13 +184,13 @@ test("macOS clicks focus and save Bot profile fields, isolate avatar changes and
   await win.text(details, "没有此类附件");
   await win.click("文件", { root: details });
   await win.click(null, { root: details, selector: ".context-file[data-hint='Workspace notes.diff']" });
-  await win.text("dialog", "Workspace notes.diff");
-  await win.click("保存文件", { root: ".artifact-dialog" });
+  await win.text(".right-pane-preview", "Workspace notes.diff");
+  await win.click("保存文件", { root: ".right-pane-preview" });
   await win.cancelFilePanel();
   await waitFor("the artifact cancellation to finish", async () =>
-    (await win.read(".artifact-dialog .artifact-save", "disabled")) === false);
+    (await win.read(".right-pane-preview .artifact-save", "disabled")) === false);
   await assert.rejects(access(`${host.data}/Workspace notes.diff`), { code: "ENOENT" });
-  await win.click("关闭", { root: "dialog" });
+  await win.click("关闭预览", { root: ".right-pane-preview" });
   await win.click("信息", { root: details });
   await win.text(details, "Renamed Native Bot");
 
@@ -305,7 +305,7 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
     pasted.items.add(data.files[1]);
     editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: pasted, bubbles: true }));
   });
-  const viewer = ".chat-image-viewer";
+  const viewer = ".right-pane-preview";
   const canvasFits = (name, ratio) => win.evaluate((name, ratio) => {
     const frame = document.querySelector(".image-viewport").getBoundingClientRect();
     const image = document.querySelector(".image-viewport img");
@@ -335,7 +335,7 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   }));
   await win.click("适应窗口", { root: viewer });
   await waitFor("the whole portrait after zoom", () => canvasFits("Portrait.png", 0.25));
-  await win.click("关闭图片", { root: viewer });
+  await win.click("关闭预览", { root: viewer });
   await win.click("移除附件 Portrait.png", { root: ".composer" });
   assert.equal(await win.read(composer, "value"), "Draft @Mention Target ");
   await win.click("发送", { root: ".composer" });
@@ -348,7 +348,6 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   await win.click(null, { selector: composer });
   await win.replaceText(composer, "Send while the image is open");
   await win.click("发送", { root: ".composer" });
-  await win.click("展开聊天记录", { selector: ".chat-image-history" });
   await win.text(".transcript", "Send while the image is open");
   await waitFor("the new reply while the image stays open", () => win.evaluate(() => {
     const replies = [...document.querySelectorAll(".transcript article.assistant")];
@@ -366,7 +365,7 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
     return !!reply && reply.top < bounds.bottom && reply.bottom > bounds.top;
   }));
   await win.screenshot("native-chat-image-reply");
-  await win.click("关闭图片", { root: viewer });
+  await win.click("关闭预览", { root: viewer });
   await exitDesktop(win, host, "close");
 });
 

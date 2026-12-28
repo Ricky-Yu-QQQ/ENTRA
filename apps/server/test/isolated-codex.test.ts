@@ -636,6 +636,7 @@ it("migrates legacy background_usage tables and separates cancelled from failed 
       db,
       new AbortController().signal,
       {
+        platform: "darwin",
         probeCodex: async () => true,
         runIsolatedCodex: async () => outcomes.shift()!(),
       },
