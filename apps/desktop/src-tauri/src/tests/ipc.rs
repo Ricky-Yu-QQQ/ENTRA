@@ -128,6 +128,39 @@ async fn desktop_webview_dispatches_workspace_and_update_commands_with_the_expec
             invoke("save_artifact", json!({"id": "invalid", "name": "fixture"})).unwrap_err(),
             "附件编号无效"
         );
+        assert_eq!(
+            invoke_for(
+                &other,
+                "open_file_with_system",
+                json!({"path": "/tmp/example.txt"})
+            )
+            .unwrap_err(),
+            "Main window required"
+        );
+        assert_eq!(
+            invoke_for(
+                &other,
+                "reveal_file_in_manager",
+                json!({"path": "/tmp/example.txt"})
+            )
+            .unwrap_err(),
+            "Main window required"
+        );
+        for bad in [
+            "https://example.com/file.mp4",
+            "relative/path.txt",
+            "/tmp/bad\0path.txt",
+            "/tmp/entra-definitely-absent-376-file.txt",
+        ] {
+            assert!(
+                invoke("open_file_with_system", json!({"path": bad})).is_err(),
+                "open_file_with_system should reject {bad:?}"
+            );
+            assert!(
+                invoke("reveal_file_in_manager", json!({"path": bad})).is_err(),
+                "reveal_file_in_manager should reject {bad:?}"
+            );
+        }
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
             invoke("read_clipboard_image", json!({})).unwrap(),
