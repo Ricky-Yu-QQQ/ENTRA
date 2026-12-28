@@ -200,3 +200,65 @@ Component implementations live as individual HTML sticker sheet files in
 Use the shared workspace image in both themes. Settings follow `packages/contracts/workbench.json`. Desktop updates require Tauri. The group library remains reserved until a library view is available. A white field on white requires an outline or a #F7F7F8 fill.
 
 Keep the keyboard focus ring on interactive controls. Use the same neutral focus border for chat and group composers. Empty send is muted, direct chat uses the assistant tone when enabled and group chat uses inverse fill. A stop glyph replaces the arrow during generation. Primary actions and retry use inverse pills. Errors use a tinted, outlined container with a single retry action. Small text uploads insert editable content. Supported image uploads show removable chips.
+
+## Markdown Rendering, Syntax Highlighting & File Chips
+
+Assistant replies use a 4-level scanning hierarchy that separates body prose, emphasis, inline code, and focal metrics without harsh contrast spikes. Code blocks keep `html: false` escaping and degrade cleanly to plain monospace text when the language is unknown or the block exceeds the client limit (`20 KB` on desktop, `12,000` chars on Android).
+
+### 4-Level Visual Hierarchy (Dark)
+
+- **L1 Body prose:** `#DDDDE1` (slightly softer than `#F2F2F4` so L2 anchors stand out cleanly).
+- **L2 Emphasis (`**bold**`, `h1`–`h4`):** `#FFFFFF` at weight `600` (`SemiBold`). Restrained heading scale: `h1` `1.26em`, `h2` `1.15em`, `h3` `1.06em`, `h4` `1em`.
+- **L3 Inline code capsule (`` `code` ``):** text `#A6B5C9`, fill `--md-code-bg: #25262B` on reply bubbles or `--md-code-bg-canvas: #1D1F24` on the borderless canvas / background workbenches, border `rgba(255, 255, 255, 0.07)`, `0.88em`, `1px 5px` padding, `5px` radius (`4dp` on Android), `tabular-nums`.
+- **L4 Focal metrics (`` **`code`** ``):** text `#FFFFFF` at weight `600` (`SemiBold`), reusing L3 capsule fill and border so numeric deltas (e.g., `19.20 → 13.49`) remain scannable.
+- **Lists:** `20px` indent, `6px` top-level item gap, `4px` nested item gap, secondary text marker color (`--text-secondary`), `•` (level 1) / `◦` (level 2+).
+
+```yaml
+markdown-dark:
+  body: "#DDDDE1"
+  strong: "#FFFFFF"
+  code-text: "#A6B5C9"
+  strong-code-text: "#FFFFFF"
+  md-code-bg: "#25262B"
+  md-code-bg-canvas: "#1D1F24"
+  code-border: "rgba(255, 255, 255, 0.07)"
+  code-block-bg: "#141518"
+```
+
+### Syntax Highlighting Tokens (Dark)
+
+Shared 8-color token contract across desktop (`highlight.js/lib/core`, ~25 languages, `20 KB` plain-text fallback) and Android (`CodeSyntaxHighlighter.kt`, pure Kotlin single-pass lexer, `12,000` char plain-text fallback, `>= 600` char collapse toggle).
+
+```yaml
+syntax-dark:
+  background: "#141518"
+  keyword: "#C792EA"
+  string: "#8FD19E"
+  number-literal: "#F0B27A"
+  function-title: "#8AB4F8"
+  type-class: "#7DD3C8"
+  attr-property: "#E6C07B"
+  comment: "#7F8694" # italic
+  addition: "#7CE38B" # diff +
+  deletion: "#F48771" # diff -
+```
+
+### Inline File Link Chips & Line-Number Anchors
+
+- Render `.message-file-link` (`#8AB4F8`, no default underline, subtle hover tint) and `.markdown-file-reference` (`#9DA7B8`, click copies path) inline with a leading `14px` category-colored icon (`aria-hidden="true"` on web) so chips wrap naturally on narrow viewports.
+- Support RFC 8089 `file:///` links with GitHub-style line anchors `#L10`, `#L10-L20`, and `#L10-20`. Validate and strip only the trailing `#L\d+(?:-L?\d+)?` anchor before resolving the file; reject `?` queries, other `#` fragments, `\`, `%2f`, `%5c`, `..`, and control characters, keeping hidden-directory and workspace-boundary `403` guards intact.
+- Preview dialogs highlight the targeted line range and scroll it into view. On `403` / `404` responses, display the specific denial/missing reason alongside a one-click `复制路径` action.
+
+```yaml
+file-chips-dark:
+  message-file-link: "#8AB4F8"
+  markdown-file-reference: "#9DA7B8"
+  image: "#C084FC"
+  video: "#60A5FA"
+  audio: "#22D3EE"
+  data: "#FBBF24" # json / yaml / yml / toml / csv / xml
+  markdown-doc: "#8AB4F8"
+  pdf: "#F87171"
+  source-fallback: "#A5B4FC" # per-language tint for ts/js/py/kt/rs/go/java/swift/c/sh/css/sql
+  document-fallback: "#9CA3AF"
+```
