@@ -1,8 +1,9 @@
 import {
-  ConversationSchema, ConversationThreadSchema, MessageSchema, ReplyPositionSchema, parseWorkspaceItemId,
-  type Conversation, type ConversationApproval, type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPosition,
+  ConversationSchema, ConversationThreadSchema, MessageSchema, ReplyPositionSchema, ReplyTargetSchema, parseWorkspaceItemId,
+  type Conversation, type ConversationApproval, type ConversationThread, type Message, type QueuedChatPrompt, type ReplyPosition, type ReplyTarget,
 } from "@entra/contracts";
 import { read, save } from "./preferences";
+import { stripInteractionPrefix } from "./reply-preview";
 import type { WorkspaceDirectory } from "./workspace-address";
 
 export type ChatHistory = {
@@ -18,6 +19,7 @@ export type ChatHistory = {
   promptFailures?: Record<string, "routing" | "failed" | "internal" | "grok_quota" | "agy_config" | "agy_missing">;
   replyParts?: Record<string, string[]>;
   replyPositions?: Record<string, ReplyPosition>;
+  replyTargets?: Record<string, ReplyTarget>;
   canReplyToParts?: boolean;
 };
 
@@ -42,6 +44,10 @@ function load(key: string, workspaceId: string): CachedChat[] {
         const position = ReplyPositionSchema.safeParse(value);
         return position.success ? [[id, position.data] as const] : [];
       });
+      const replyTargets = Object.entries(item?.history?.replyTargets ?? {}).flatMap(([id, value]) => {
+        const target = ReplyTargetSchema.safeParse(value);
+        return target.success ? [[id, target.data] as const] : [];
+      });
       return [{
         conversation: { ...conversation.data, activeRunId: null },
         thread: thread.success && thread.data.id === conversation.data.id ? thread.data : undefined,
@@ -51,6 +57,7 @@ function load(key: string, workspaceId: string): CachedChat[] {
           historyVersion: item?.history?.historyVersion, messages: history.data,
           pageStart: item?.history?.pageStart, traceRefs: item?.history?.traceRefs,
           replyParts: Object.fromEntries(parts), replyPositions: Object.fromEntries(positions),
+          ...(replyTargets.length && { replyTargets: Object.fromEntries(replyTargets) }),
         },
       }];
     });
@@ -101,12 +108,30 @@ export function createRemoteChatCache(scope: string) {
     if (!host || !peers.has(host)) return;
     const rows = history.pageStart === undefined ? history.messages : history.messages.slice(-30);
     const ids = new Set(rows.map(row => row.id));
+    const neededTargets = new Set<string>();
+    for (const row of rows) {
+      if (row.replyToMessageId && !ids.has(row.replyToMessageId)) neededTargets.add(row.replyToMessageId);
+    }
+    const targetMap: Record<string, ReplyTarget> = { ...history.replyTargets };
+    if (rows.length < history.messages.length) {
+      for (const row of history.messages.slice(0, history.messages.length - rows.length)) {
+        if (!neededTargets.has(row.id)) continue;
+        targetMap[row.id] = {
+          role: row.role,
+          content: Array.from(stripInteractionPrefix(row.content, row.assistantInteraction)).slice(0, 240).join(""),
+          ...(row.artifacts.length && { attachmentCount: row.artifacts.length, firstAttachmentName: row.artifacts[0]?.name }),
+          ...(row.assistantInteraction && { assistantInteraction: row.assistantInteraction }),
+        };
+      }
+    }
+    const replyTargets = Object.fromEntries(Object.entries(targetMap).filter(([id]) => neededTargets.has(id)));
     const visible = <T>(map?: Record<string, T>) =>
       map && Object.fromEntries(Object.entries(map).filter(([id]) => ids.has(id)));
     const saved = { conversation: { ...conversation, activeRunId: null }, thread,
       history: { promptFailures: history.promptFailures, historyVersion: history.historyVersion, messages: rows,
         pageStart: history.pageStart === undefined ? undefined : history.pageStart + history.messages.length - rows.length,
-        traceRefs: visible(history.traceRefs), replyParts: visible(history.replyParts), replyPositions: visible(history.replyPositions) } };
+        traceRefs: visible(history.traceRefs), replyParts: visible(history.replyParts), replyPositions: visible(history.replyPositions),
+        ...(Object.keys(replyTargets).length && { replyTargets }) } };
     if (JSON.stringify(chats.get(conversation.id)) === JSON.stringify(saved)) return;
     chats.delete(conversation.id);
     chats.set(conversation.id, saved);

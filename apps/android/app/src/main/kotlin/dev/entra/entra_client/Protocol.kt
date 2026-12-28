@@ -248,6 +248,46 @@ internal data class TraceRef(val version: String, val count: Int)
 
 internal data class MessageQuote(val target: MessageReference, val content: String?)
 
+internal data class ReplyTarget(
+    val role: String,
+    val content: String,
+    val attachmentCount: Int = 0,
+    val firstAttachmentName: String? = null,
+    val assistantInteraction: JSONObject? = null,
+    val authorAgentId: String? = null,
+) {
+    constructor(row: JSONObject) : this(
+        role = row.text("role").ifBlank { "assistant" },
+        content = row.text("content"),
+        attachmentCount = row.optInt("attachmentCount").coerceAtLeast(0),
+        firstAttachmentName = row.string("firstAttachmentName"),
+        assistantInteraction = row.optJSONObject("assistantInteraction"),
+        authorAgentId = row.string("authorAgentId"),
+    )
+
+    fun toJson(): JSONObject = json(
+        "role" to role,
+        "content" to content,
+        "attachmentCount" to attachmentCount.takeIf { it > 0 },
+        "firstAttachmentName" to firstAttachmentName,
+        "assistantInteraction" to assistantInteraction,
+        "authorAgentId" to authorAgentId,
+    )
+}
+
+internal fun stripInteractionPrefix(content: String, interaction: JSONObject?): String {
+    if (interaction == null) return content
+    val prefix = if (interaction.text("kind") == "sent") "→" else "←"
+    return content.removePrefix("$prefix ${interaction.text("peerName")}\n")
+}
+
+internal fun transcriptReplyTargets(history: JSONObject): Map<String, ReplyTarget> {
+    val map = history.optJSONObject("replyTargets") ?: return emptyMap()
+    return map.keys().asSequence().mapNotNull { id ->
+        map.optJSONObject(id)?.let { id to ReplyTarget(it) }
+    }.toMap()
+}
+
 internal data class Message(
     val id: String,
     val content: String,
@@ -264,9 +304,25 @@ internal data class Message(
     val authorName: String? = null,
     val traceRef: TraceRef? = null,
     val traceSteps: List<JSONObject> = emptyList(),
+    val role: String = if (mine) "user" else "assistant",
 ) {
     val reference = MessageReference(id, partIndex)
     val rowId get() = reference.rowId
+
+    fun toReplyTarget(): ReplyTarget {
+        val body = stripInteractionPrefix(content, assistantInteraction)
+        val truncated = if (body.codePointCount(0, body.length) > 240) {
+            body.substring(0, body.offsetByCodePoints(0, 240))
+        } else body
+        return ReplyTarget(
+            role = role,
+            content = truncated,
+            attachmentCount = artifacts.size,
+            firstAttachmentName = artifacts.firstOrNull()?.string("name")?.takeIf(String::isNotBlank),
+            assistantInteraction = assistantInteraction,
+            authorAgentId = author,
+        )
+    }
 
     // Whole-message references from old history land on the first recovered bubble.
     fun matchesRow(target: String) = rowId == target || (partIndex == 0 && id == target)
@@ -279,6 +335,11 @@ internal data class Message(
         sequence = (row.opt("seq") as? Number)?.toLong(),
         assistantInteraction = if (group) null else row.optJSONObject("assistantInteraction"),
         traceSteps = if (group) emptyList() else row.objects("traceSteps"),
+        role = if (group) {
+            if (row.string("authorAgentId") == null) "user" else "assistant"
+        } else {
+            row.text("role").ifBlank { "assistant" }
+        },
     )
 
     companion object {

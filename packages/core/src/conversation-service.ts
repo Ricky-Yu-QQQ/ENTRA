@@ -230,6 +230,7 @@ interface Execution {
   commentary?: Map<string,string>;
   disposeAssistantInbox?: () => void;
   inboxReplyIds?: ReadonlySet<string>;
+  reclaimedReviews?: ReadonlyMap<string, string>;
 }
 
 interface PromptBaseline {
@@ -1602,6 +1603,7 @@ export class ExecutionCoordinator {
         userInput, execution.assistantRequest, workspaceInbox);
       execution.disposeAssistantInbox = inbox?.dispose;
       execution.inboxReplyIds = inbox?.deliveredReplyIds;
+      execution.reclaimedReviews = inbox?.reclaimedReviews;
       const delivered = resumed && this.database.sqlite.prepare(
         "SELECT hash FROM delivered_profiles WHERE conversation=? AND session=?").get(conversation.id,sessionHandle.id);
       const preferenceDelta = !!overlay && desired.prefixHash !== (delivered && delivered.hash || baseline.prefix_hash);
@@ -1693,9 +1695,16 @@ export class ExecutionCoordinator {
     const {run,channelDelivery} = execution;
     if (!this.isActive(execution) || execution.completion || execution.cancellation) throw new ServiceError(409,"Turn ended");
     if (execution.privateReview) throw new ServiceError(403, "Use the original private request to reply");
-    const notice = reviews?.length ? this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId) : undefined;
-    if (reviews?.length && (!notice || kind !== "final" || to || !this.database.unified))
+    const reviewNotice = reviews?.length ? this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId, false, reviews) : undefined;
+    if (reviews?.length && (!reviewNotice || kind !== "final" || to || !this.database.unified))
       throw new ServiceError(409,"Review requires the original local final delivery");
+    const autoNotice = !reviewNotice && kind === "final" && !to && !channelDelivery &&
+      !execution.reclaimedReviews?.size && !this.database.hasUserPrompt(run)
+      ? this.options.assistantMessaging?.autoReportNoticeForTask(
+          run.taskId, this.options.assistantMessaging.workspaceNoticeForTask(run.taskId),
+        )
+      : undefined;
+    const notice = reviewNotice ?? autoNotice;
     if (channelDelivery && !to) {
       const tools = this.options.channels?.tools(run);
       if (!tools) throw new ServiceError(403,"This action cannot publish");
@@ -2016,6 +2025,9 @@ export class ExecutionCoordinator {
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
     const workspaceNotice = this.options.assistantMessaging?.workspaceNoticeForTask(run.taskId);
+    const autoReportNotice = workspaceNotice && !execution.reclaimedReviews?.size
+      ? this.options.assistantMessaging?.autoReportNoticeForTask(run.taskId, workspaceNotice)
+      : undefined;
     const content = [...execution.replies.values()].map(({ chunks }) => chunks.join("")).join("\n\n");
     const certified = execution.formal?.final && [...execution.replies.values()].some(r => r.messageId === execution.formal?.id);
     const boundaries = execution.boundaries.slice();
@@ -2024,6 +2036,8 @@ export class ExecutionCoordinator {
       ? execution.replies.get(tailBoundary.itemId) : undefined;
     if (lastReply) boundaries.pop();
     const delivered = execution.formal && !lastReply ? this.database.getMessage(execution.formal.id) : undefined;
+    const existingFormal = delivered ?? (certified && lastReply && lastReply.messageId === execution.formal?.id
+      ? this.database.getMessage(lastReply.messageId) : undefined);
     const finalContent = delivered?.content ?? lastReply?.chunks.join("") ?? "";
     const replyPosition = lastReply?.position;
     const a2uiSurfaces = [...execution.surfaces.values()];
@@ -2049,7 +2063,7 @@ export class ExecutionCoordinator {
           const message = this.database.upsertMessage({
             id: reply.messageId, conversationId: run.conversationId, runId: run.id, role: "assistant",
             traceSteps: traceSteps.slice(stepStart, end),
-            content: reply.chunks.join(""), createdAt: reply.position.createdAt, replyToMessageId: workspaceNotice?.id,
+            content: reply.chunks.join(""), createdAt: reply.position.createdAt, replyToMessageId: autoReportNotice?.id,
           });
           stepStart = end;
           append(runEvent(run, "message_added", { message, replyPosition: reply.position }, now));
@@ -2068,7 +2082,7 @@ export class ExecutionCoordinator {
       }
       const message = this.database.upsertMessage({
         id: delivered?.id ?? lastReply?.messageId ?? randomUUID(), conversationId: run.conversationId, runId: run.id, role: "assistant", content: finalContent,
-        replyToMessageId: workspaceNotice?.id,
+        replyToMessageId: existingFormal ? (existingFormal.replyToMessageId ?? undefined) : autoReportNotice?.id,
         // Usage accounting reads one metrics sample per turn, on its final reply.
         traceSteps: traceSteps.slice(stepStart), traceMetrics: run.traceMetrics,
         artifacts, a2uiSurfaces, createdAt: delivered?.createdAt ?? now,
@@ -2079,7 +2093,7 @@ export class ExecutionCoordinator {
         this.database.sqlite.prepare("INSERT OR IGNORE INTO message_notifications(message_id,intent) VALUES(?, 'result')")
           .run(message.id);
       }
-      if (status === "COMPLETED" && workspaceNotice) this.options.assistantMessaging?.recordReport(workspaceNotice.id, message, append, execution.inboxReplyIds);
+      if (status === "COMPLETED" && autoReportNotice && !existingFormal) this.options.assistantMessaging?.recordReport(autoReportNotice.id, message, append, execution.inboxReplyIds);
       const savedTask = this.updateStatus({ ...run, status, traceSteps: [], artifacts, finishedAt: now }, now, append, error);
       const nativeCwd = execution.handle?.nativeCwd;
       const scope = execution.historyScope;
@@ -2115,6 +2129,9 @@ export class ExecutionCoordinator {
           const work = this.database.getTask(String(row.task_id));
           if (work) archiveCompletedThread(this.database, {...work,updatedAt:now}, append);
         }
+      }
+      if (execution.reclaimedReviews?.size) {
+        this.options.assistantMessaging?.releaseUnacceptedReclaimedReviews(run.taskId, execution.reclaimedReviews);
       }
       const session = run.sessionId && this.database.getAgentSession(run.sessionId);
       const keepSession = stopReason !== "handed_off" && !!session && session.supportsResume &&

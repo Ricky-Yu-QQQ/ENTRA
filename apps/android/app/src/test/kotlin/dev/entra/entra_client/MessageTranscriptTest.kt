@@ -84,4 +84,76 @@ class MessageTranscriptTest {
         assertEquals(listOf("Unlabelled reply"), LiveReply("old")
             .append(null, "Unlabelled").append(null, " reply").parts.values.toList())
     }
+
+    @Test fun resolvesSemanticQuotesHidesEmptySystemNoticesAndStripsPeerPrefixes() {
+        val taskInteraction = json(
+            "requestId" to "req-task", "kind" to "reply", "peerAgentId" to "bot-1",
+            "peerName" to "Builder", "peerConversationId" to "side-1", "taskId" to "task-1",
+            "taskTitle" to "Release build", "workspaceTitle" to "Release",
+        )
+        val wsInteraction = json(
+            "requestId" to "req-ws", "kind" to "reply", "peerAgentId" to "bot-1",
+            "peerName" to "Builder", "peerConversationId" to "side-1", "workspaceTitle" to "Release",
+            "workspaceActivity" to "completed",
+        )
+        val wsUntitled = json(
+            "requestId" to "req-ws-2", "kind" to "reply", "peerAgentId" to "bot-1",
+            "peerName" to "Builder", "workspaceActivity" to "completed",
+        )
+        val needsInput = json(
+            "requestId" to "req-input", "kind" to "reply", "peerAgentId" to "bot-1",
+            "peerName" to "Builder", "taskNeedsUserInput" to true,
+        )
+        val emptySys = json("requestId" to "req-empty", "kind" to "reply", "peerAgentId" to "bot-1", "peerName" to "Builder")
+
+        assertEquals("", stripInteractionPrefix("← Builder\n", emptySys))
+        assertEquals("Body", stripInteractionPrefix("← Builder\nBody", emptySys))
+        assertEquals("Sent", stripInteractionPrefix("→ Builder\nSent", json("kind" to "sent", "peerName" to "Builder")))
+
+        val assistantTo = { targetId: String ->
+            Message("a-$targetId", "Reply", mine = false, quote = MessageQuote(MessageReference(targetId), null))
+        }
+        val userTo = { targetId: String ->
+            Message("u-$targetId", "Question", mine = true, quote = MessageQuote(MessageReference(targetId), null))
+        }
+
+        // In-window & out-of-window empty system task notice -> hidden
+        val inWinTask = Message("t1", "← Builder\n", mine = false, role = "system", assistantInteraction = taskInteraction)
+        assertEquals(null, resolveMessageQuote(assistantTo("t1"), inWinTask, null, "bot-1", "main", hasEarlier = false))
+        assertEquals(null, resolveMessageQuote(assistantTo("t1"), null, ReplyTarget("system", "", assistantInteraction = taskInteraction), "bot-1", "main", hasEarlier = true))
+
+        // Out-of-window taskNeedsUserInput -> hidden
+        assertEquals(null, resolveMessageQuote(assistantTo("ni"), null, ReplyTarget("system", "", assistantInteraction = needsInput), "bot-1", "main", hasEarlier = true))
+
+        // Non-task workspace reply -> semantic label + OpenWorkspace
+        val wsQuote = resolveMessageQuote(assistantTo("ws"), null, ReplyTarget("system", "", assistantInteraction = wsInteraction), "bot-1", "main", hasEarlier = true)!!
+        assertEquals("查看工作台回复 · Release", wsQuote.text)
+        assertTrue(wsQuote.action is QuoteAction.OpenWorkspace)
+        assertEquals("side-1", (wsQuote.action as QuoteAction.OpenWorkspace).conversationId)
+
+        val wsUntitledQuote = resolveMessageQuote(assistantTo("ws2"), null, ReplyTarget("system", "", assistantInteraction = wsUntitled), "bot-1", "main", hasEarlier = false)!!
+        assertEquals("查看工作台回复", wsUntitledQuote.text)
+        assertEquals(null, wsUntitledQuote.action)
+
+        // Empty system notice or unresolved assistant ref -> hidden
+        val emptyMsg = Message("e1", "← Builder\n", mine = false, role = "system", assistantInteraction = emptySys)
+        assertEquals(null, resolveMessageQuote(assistantTo("e1"), emptyMsg, null, "bot-1", "main", hasEarlier = true))
+        assertEquals(null, resolveMessageQuote(assistantTo("missing"), null, null, "bot-1", "main", hasEarlier = true))
+
+        // User quote targeting out-of-window message with replyTarget -> excerpt + Jump
+        val excerptQuote = resolveMessageQuote(userTo("old"), null, ReplyTarget("user", "Original prompt"), "bot-1", "main", hasEarlier = true)!!
+        assertEquals("Original prompt", excerptQuote.text)
+        assertEquals(QuoteAction.Jump("old"), excerptQuote.action)
+
+        // User quote targeting legacy out-of-window message without replyTarget -> explicit fallback
+        val legacyQuote = resolveMessageQuote(userTo("legacy"), null, null, "bot-1", "main", hasEarlier = true)!!
+        assertEquals("查看更早的引用消息", legacyQuote.text)
+        assertEquals(QuoteAction.Jump("legacy"), legacyQuote.action)
+
+        // User quote targeting attachment-only replyTarget (named and unnamed)
+        assertEquals("spec.pdf", resolveMessageQuote(userTo("a1"), null, ReplyTarget("assistant", "", attachmentCount = 1, firstAttachmentName = "spec.pdf"), "bot-1", "main", hasEarlier = false)!!.text)
+        assertEquals("2 个附件", resolveMessageQuote(userTo("a2"), null, ReplyTarget("assistant", "", attachmentCount = 2), "bot-1", "main", hasEarlier = false)!!.text)
+        // User quote targeting empty system notice with taskTitle
+        assertEquals("Release build", resolveMessageQuote(userTo("t1"), inWinTask, null, "bot-1", "main", hasEarlier = false)!!.text)
+    }
 }

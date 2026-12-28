@@ -16,6 +16,7 @@ import {
   type ChannelMessage,
   type Conversation,
   type Message,
+  type ReplyTarget,
   type Task,
   type TaskRun,
 } from "@entra/contracts";
@@ -489,10 +490,28 @@ export class ChannelService {
     const messages = page.slice(-100).map((row) => this.visible(row));
     const names = new Map(this.roster(channel).map(({ id, name }) => [id, name]));
     const pending = this.pendingCount(id);
+    const visibleIds = new Set(messages.map((row) => row.id));
+    const replyTargets: Record<string, ReplyTarget> = {};
+    for (const row of messages) {
+      const refId = row.replyToMessageId;
+      if (!refId || visibleIds.has(refId) || Object.hasOwn(replyTargets, refId)) continue;
+      const target = this.database.getChannelMessage(refId);
+      if (!target || target.channelId !== channel.id) continue;
+      replyTargets[refId] = {
+        role: target.authorAgentId ? "assistant" : "user",
+        authorAgentId: target.authorAgentId,
+        content: Array.from(target.content).slice(0, 240).join(""),
+        ...(target.artifacts.length && {
+          attachmentCount: target.artifacts.length,
+          firstAttachmentName: target.artifacts[0]?.name,
+        }),
+      };
+    }
     return {
       channel,
       discussion: this.discussionState(channel, pending),
       messages,
+      ...(Object.keys(replyTargets).length && { replyTargets }),
       stats: this.stats(id, messages),
       // Only the task reference belongs in the room. Keep briefs, reports and other private turns out.
       taskActivities: messages.length ? this.database.sqlite.prepare(`

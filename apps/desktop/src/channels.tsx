@@ -13,7 +13,7 @@ import { ArtifactTile, DraftAttachment } from "./artifact-preview";
 import { RightPane, usePreview } from "./preview";
 import { DotConnection, DotReceipt } from "./dot-activity";
 import { encodeAttachment } from "./workspace";
-import type { ArtifactRef, Channel, ChannelDiscussionState, ChannelMessage } from "@entra/contracts";
+import type { ArtifactRef, Channel, ChannelDiscussionState, ChannelMessage, ReplyTarget } from "@entra/contracts";
 import { api, ApiError, linuxNative } from "./api";
 import { botColor } from "./avatar";
 import { ChannelDetails, channelDetailsId } from "./channel-details";
@@ -23,6 +23,7 @@ import { Markdown } from "./markdown";
 import { MessageActions, ReplyPreview, UnreadMarker } from "./message-actions";
 import { jumpToMessage } from "./message-marks";
 import { language, stamp, t } from "./preferences";
+import { attachmentSummary } from "./reply-preview";
 import { inlineDraft } from "./bot-mentions";
 import { Avatar, fitChatEditor } from "./ui";
 import type { Workspace } from "./workspace";
@@ -39,6 +40,7 @@ type ChannelSnapshot = {
   taskActivities?: ChannelTaskActivity[];
   channel: Channel;
   messages: ChannelMessage[];
+  replyTargets?: Record<string, ReplyTarget>;
   members: { agentId: string; threadId: string; name?: string }[];
   approvalRefs?: { id: string; prompt: string; seq: number; expired: number; agentId: string; status: "pending" | "approved" | "rejected" }[];
   failed?: {prompt:string;agentId:string;attempts:number}[];
@@ -154,6 +156,7 @@ export function ChannelsPage(p: {
   const [uncertain, setUncertain] = createSignal<string>();
   const [older, setOlder] = createSignal<ChannelMessage[]>([]);
   const [olderRuns, setOlderRuns] = createSignal<Record<string, ChannelRun>>({});
+  const [olderReplyTargets, setOlderReplyTargets] = createSignal<Record<string, ReplyTarget>>({});
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
   const [olderError, setOlderError] = createSignal("");
   const [loadingOlder, setLoadingOlder] = createSignal(false);
@@ -374,6 +377,7 @@ export function ChannelsPage(p: {
     setOlderError("");
     setOlder([]);
     setOlderRuns({});
+    setOlderReplyTargets({});
     setOlderActivities([]);
     setOlderCursor(undefined);
   }));
@@ -411,6 +415,7 @@ export function ChannelsPage(p: {
       setOlder((rows) => [...page.messages, ...rows]);
       setOlderActivities(rows => [...(page.taskActivities ?? []), ...rows]);
       setOlderRuns((rows) => ({ ...rows, ...page.runs }));
+      setOlderReplyTargets((rows) => ({ ...page.replyTargets, ...rows }));
       setOlderCursor(page.nextBefore);
       return page.messages.length > 0;
     } catch (error) {
@@ -596,8 +601,27 @@ export function ChannelsPage(p: {
                           </div>
                         </Show>
                         <Show when={message.replyToMessageId && !message.authorAgentId}>
-                          <ReplyPreview author={original() ? author(original()!) : undefined} content={original()?.content ?? ""}
-                            jump={() => void jump(message.replyToMessageId!)} />
+                          {(() => {
+                            const refId = message.replyToMessageId!;
+                            const saved = () => detail()?.replyTargets?.[refId] ?? olderReplyTargets()[refId];
+                            const quoteAuthor = () => {
+                              const found = original();
+                              if (found) return author(found);
+                              const target = saved();
+                              return target ? (memberName(target.authorAgentId ?? null) ?? (target.authorAgentId ? t("助手", "Assistant") : t("你", "You"))) : undefined;
+                            };
+                            const quoteContent = () => {
+                              const found = original();
+                              if (found) return found.content || attachmentSummary(found.artifacts?.length, found.artifacts?.[0]?.name);
+                              const target = saved();
+                              return target?.content || attachmentSummary(target?.attachmentCount, target?.firstAttachmentName) ||
+                                (cursor() ? t("查看更早的引用消息", "View earlier quoted message") : "");
+                            };
+                            return <Show when={quoteContent()}>
+                              <ReplyPreview author={quoteAuthor()} content={quoteContent()}
+                                jump={() => void jump(refId)} />
+                            </Show>;
+                          })()}
                         </Show>
                         <div class="channel-message-line">
                           <Show when={message.authorAgentId}>
