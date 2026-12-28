@@ -1756,7 +1756,56 @@ internal class Workbench(
     }
 
     private fun artifactConnection(id: String): Connection? =
-        if ('~' in id) (parent ?: this).peers[id.substringBefore('~')]?.connection else connection
+        peerScopedConnection(id).first
+
+    private fun peerScopedConnection(id: String): Pair<Connection?, String> =
+        if ('~' in id) {
+            val host = id.substringBefore('~')
+            val raw = id.substringAfter('~')
+            (parent ?: this).peers[host]?.connection to raw
+        } else {
+            connection to id
+        }
+
+    suspend fun readMessageFile(messageId: String, link: ParsedFileLink): MessageFilePreviewState {
+        val (route, rawMessageId) = peerScopedConnection(messageId)
+        if (route == null) return MessageFilePreviewState.Failed(null, "尚未连接工作区，无法预览文件")
+        val hostPrefix = if ('~' in messageId) "${messageId.substringBefore('~')}~" else ""
+        return try {
+            withContext(Dispatchers.IO) {
+                val meta = route.readMessageFile(rawMessageId, link.rawUrl)
+                val name = meta.string("name")?.takeIf(String::isNotBlank) ?: link.fileName
+                val mimeType = meta.string("mimeType")?.takeIf(String::isNotBlank) ?: "application/octet-stream"
+                val artifactId: String?
+                val bytes: ByteArray
+                val inlineBase64 = meta.string("content")
+                val remoteId = meta.string("id")
+                when {
+                    inlineBase64 != null -> {
+                        artifactId = null
+                        bytes = java.util.Base64.getDecoder().decode(inlineBase64)
+                    }
+                    remoteId != null -> {
+                        artifactId = "$hostPrefix$remoteId"
+                        bytes = route.readArtifactBytes(remoteId)
+                            ?: return@withContext MessageFilePreviewState.Failed(413, formatMessageFileError(413, null))
+                    }
+                    else -> return@withContext MessageFilePreviewState.Failed(null, "服务端未返回可预览的文件内容")
+                }
+                val normalizedMime = mimeType.substringBefore(';').trim().lowercase()
+                val image = if (normalizedMime in previewImageMimes) decodeAttachment(bytes, 3072) else null
+                val textContent = if (image == null) decodePreviewText(bytes, mimeType) else null
+                MessageFilePreviewState.Ready(artifactId, name, mimeType, bytes, textContent, image)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ApiError) {
+            if (route === connection && error.status == 401) connectionRejected()
+            MessageFilePreviewState.Failed(error.status, formatMessageFileError(error.status, error.message))
+        } catch (error: Exception) {
+            MessageFilePreviewState.Failed(null, message(error))
+        }
+    }
 
     suspend fun readImage(id: String, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? {
         val route = artifactConnection(id) ?: return null
