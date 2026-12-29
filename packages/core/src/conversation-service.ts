@@ -898,6 +898,7 @@ export class ExecutionCoordinator {
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
+      const priorCorrection = active.correction;
       active.correction = requestId;
       active.steerEvents = events;
       try {
@@ -912,7 +913,9 @@ export class ExecutionCoordinator {
           });
           accepted = true;
         } catch (error) {
-          if (!(error instanceof SteerUnavailableError)) {
+          // A definitive refusal leaves the original turn and any manual decision intact.
+          if (error instanceof SteerUnavailableError) active.correction = priorCorrection;
+          else {
             this.journal.commit(append => append(taskUpdatedEvent(reservation)));
             return queueReceipt(reservation);
           }
@@ -1505,8 +1508,9 @@ export class ExecutionCoordinator {
           workspaceInbox?.request?.manual
         ));
       const config: SessionConfig = {
-        beforeNativeAction: () => {
-          if (execution.steerEvents || execution.correction || !this.canUseRun(execution, accessKey, false)) return false;
+        beforeNativeAction: phase => {
+          if (phase !== "request" && (execution.steerEvents || execution.correction)) return false;
+          if (!this.canUseRun(execution, accessKey, false)) return false;
           try {
             if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
             return true;

@@ -554,7 +554,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const mcpServer = session.config.mcpServers?.find(({ name }) => name === mcpServerName);
     const guarded = command || file || permissions || (mcpTool && mcpServerName !== "entra");
     if (guarded &&
-        session.config.beforeNativeAction?.() === false) {
+        session.config.beforeNativeAction?.(command || file || permissions ? "request" : undefined) === false) {
       session.rpc.reply(id, response("rejected"));
       return;
     }

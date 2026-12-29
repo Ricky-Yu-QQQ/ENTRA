@@ -1008,12 +1008,12 @@ describe("Codex app-server", () => {
 
   it("rechecks permission at approval delivery after a correction", async () => {
     const driver = keep(new CodexAppServerDriver(await fakeOptions("codex", { providerEnv: { EXPECT_DECISION: "decline" } })));
-    let permitted = true;
-    const session = await driver.createSession({ workspacePath: workspace, beforeNativeAction: () => permitted });
+    const session = await driver.createSession({
+      workspacePath: workspace, beforeNativeAction: phase => phase === "request",
+    });
     const stream = await track(driver, session.id);
     await driver.prompt(session.id, { text: "approval", runId: "stale" });
     const approval = await stream.next("approval_requested", "stale");
-    permitted = false;
     await expect(driver.resolveApproval(session.id, approval.approvalId, "approved")).rejects.toThrow("no longer authorized");
     await driver.resolveApproval(session.id, approval.approvalId, "rejected");
     await stream.next("run_finished", "stale");

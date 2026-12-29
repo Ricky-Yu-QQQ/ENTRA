@@ -15,7 +15,8 @@ export interface SessionConfig {
   executionMcpApprovals?: readonly string[];
   /** Structured first reply to the originating private request only. */
   firstReply?: (runId: string, input: unknown) => boolean;
-  beforeNativeAction?: () => boolean;
+  /** The request phase may display a manual decision. Only a fresh execution check may grant it. */
+  beforeNativeAction?: (phase?: "request") => boolean;
   mcpServers?: readonly AcpMcpServer[];
   permissionMode?: import("@entra/contracts").RunnerPermissionMode;
   askRuntimeConnectors?: boolean;
