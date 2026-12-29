@@ -2529,8 +2529,24 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           : !channel?.authorAgentId || channel.authorAgentId !== run.agentId))
         throw new ServiceError(403, "Unverified file source");
       const roots = (process.env.ENTRA_MESSAGE_FILE_ROOTS ?? "").split(delimiter);
-      const workspace = run.worktreePath || database!.getConversation(run.conversationId)?.workspacePath;
-      if (workspace && !request.headers["x-entra-receipt"]) roots.push(workspace);
+      if (!request.headers["x-entra-receipt"]) {
+        const conversation = database!.getConversation(run.conversationId);
+        const workspace = run.worktreePath || conversation?.workspacePath;
+        if (workspace) roots.push(workspace);
+        // A local, explicit preview can also reference the source repository.
+        // Never infer a root from a link, a runner-writable .git file or a relay.
+        if (run.worktreePath && !inline && conversation?.agentId === run.agentId) {
+          const agent = database!.getAgent(run.agentId);
+          if (agent && agent.workspacePath === conversation.workspacePath) {
+            try {
+              const source = agents.validateWorkspace(agent.workspacePath);
+              if (source === agent.workspacePath) roots.push(source);
+            } catch (error) {
+              if (!(error instanceof ServiceError)) throw error;
+            }
+          }
+        }
+      }
       const localOpen = !inline && openQuery === "local" && !request.headers["x-entra-receipt"]
         && isLocalDebugRequest(request, app.server.address()) && (localDebug || await canDebugLocally(getPort()));
       return {

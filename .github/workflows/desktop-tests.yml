@@ -137,6 +137,7 @@ jobs:
         with:
           name: linux-chromium-chat-${{ github.run_attempt }}
           path: |
+            apps/desktop/build/ui-review/issue-*/*.png
             apps/desktop/build/ui-review/browser-coverage/**/caret-bot-menu.png
             apps/desktop/build/ui-review/browser-coverage/**/draft-landscape.png
             apps/desktop/build/ui-review/browser-coverage/**/draft-portrait.png

@@ -169,6 +169,10 @@ try {
     const [peer, local] = await startFixture("workspace-server", ["--ipc-endpoints"]);
     const { invite } = await (await request(peer, "workspace/invites", { endpoint: peer.url })).json();
     await request(local, "workspace/join", invite);
+    await request(peer, `conversations/${peer.conversationId}/prompt`, {
+      content: "Fixture reply: Markdown ready",
+      attachments: [{ name: "preview.md", mimeType: "text/markdown", bytes: Buffer.from("# 标题_测试\n正文。").toString("base64") }],
+    });
     try {
       await runScreen("clipboard-chat", local);
     } catch (error) {

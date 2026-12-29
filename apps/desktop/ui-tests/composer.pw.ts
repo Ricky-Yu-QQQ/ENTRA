@@ -1470,7 +1470,7 @@ test("opens only the clicked local absolute reference without granting inline ac
     await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
     await reply.getByRole("button",{name:"缺失"}).click();
     const missingDialog = page.getByRole("region", { name: "报告 test.md.missing" });
-    await expect(missingDialog.getByRole("alert")).toHaveText("File not found");
+    await expect(missingDialog.getByRole("alert")).toHaveText("未找到文件");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await missingDialog.getByRole("button", { name: "复制路径" }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(file + ".missing");

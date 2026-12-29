@@ -1307,9 +1307,9 @@ test("covers edge cases: large diff truncation, diff without hunks, JSON paginat
 
   // 8. Local media stream 403 / 404 error panels with copy path
   await page.getByRole("button", { name: "denied.mp4" }).click();
-  await expect(page.getByRole("region", { name: "denied.mp4" }).getByRole("alert")).toHaveText("Stream access denied");
+  await expect(page.getByRole("region", { name: "denied.mp4" }).getByRole("alert")).toHaveText("无权预览此文件");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "missing.mp4" }).click();
-  await expect(page.getByRole("region", { name: "missing.mp4" }).getByRole("alert")).toHaveText("Stream missing");
+  await expect(page.getByRole("region", { name: "missing.mp4" }).getByRole("alert")).toHaveText("未找到文件");
   await page.keyboard.press("Escape");
 });

@@ -304,7 +304,7 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
 
   // 403 and 404 preview error panels with one-click copy path.
   await md.getByRole("button", { name: "index.ts", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("File access denied");
+  await expect(dialog.getByRole("alert")).toHaveText("无权预览此文件");
   await expect(dialog.locator(".preview-error-reason")).toContainText("预览范围");
   await dialog.locator(".preview-copy-path").click();
   await expect(dialog.locator(".preview-copy-path")).toHaveText("已复制");
@@ -313,7 +313,7 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
   await page.keyboard.press("Escape");
 
   await md.getByRole("button", { name: "app.js", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("File not found");
+  await expect(dialog.getByRole("alert")).toHaveText("未找到文件");
   await expect(dialog.locator(".preview-error-reason")).toContainText("未找到该文件");
   await dialog.getByRole("button", { name: "复制路径" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("/workspace/src/app.js");
@@ -321,7 +321,7 @@ test("renders 4-level Markdown hierarchy, syntax highlighting, file chips, and 4
 
   // 404 from /api/artifacts/:id also renders copy path panel.
   await md.getByRole("button", { name: "archive.bin", exact: true }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("Artifact missing");
+  await expect(dialog.getByRole("alert")).toHaveText("未找到文件");
   await expect(dialog.getByRole("button", { name: "复制路径" })).toBeVisible();
   await dialog.getByRole("button", { name: "复制路径" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("/workspace/archive.bin");

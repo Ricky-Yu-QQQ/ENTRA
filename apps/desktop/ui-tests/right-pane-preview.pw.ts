@@ -59,7 +59,7 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
     data: {
       content: "群聊附件测试",
       attachments: [
-        { name: "readme.md", mimeType: "text/markdown", bytes: Buffer.from(sampleDoc).toString("base64") },
+        { name: "readme.md", mimeType: "text/markdown", bytes: Buffer.from(["# 标题_测试", "正文，".repeat(120), "", "---", sampleDoc].join("\n")).toString("base64") },
         { name: "wide.png", mimeType: "image/png", bytes: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=", "base64").toString("base64") },
       ],
     },
@@ -87,7 +87,11 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
   await page.locator(".message-artifacts button", { hasText: "readme.md" }).click();
   await expect(pane).toHaveAttribute("data-right-pane-layout", "split");
   await expect(inspector).toBeHidden();
-  await expect(page.getByRole("button", { name: "返回设置" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "返回设置" })).toHaveCount(0);
+  await pane.getByRole("button", { name: "源码", exact: true }).click();
+  await expect(pane.getByRole("button", { name: "自动换行" })).toHaveAttribute("aria-pressed", "true");
+  await expect(pane.locator('[data-line="2"] .hljs-section')).toHaveCount(0);
+  expect(await pane.locator("pre.preview-code").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   const initialWidth = Math.round((await pane.boundingBox())!.width);
   expect(initialWidth).toBeGreaterThanOrEqual(480);
   expect(initialWidth).toBeLessThanOrEqual(560);
@@ -105,10 +109,37 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
   expect(chatWidth).toBeGreaterThanOrEqual(420);
 
   // Fullscreen + multi-stage Escape: fullscreen -> split -> back to inspector.
-  await pane.getByRole("button", { name: "全屏聚焦" }).click();
+  await pane.getByRole("button", { name: "展开至主工作区" }).click();
   await expect(pane).toHaveAttribute("data-right-pane-layout", "fullscreen");
+  const close = pane.getByRole("button", { name: "关闭预览" });
+  await expect.poll(() => close.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+  })).toBe(true);
+  expect((await pane.boundingBox())!.x).toBeGreaterThan(0);
+  await page.screenshot({ path: resolve(screenshotDir, "expanded-source.png"), animations: "disabled" });
   await page.keyboard.press("Escape");
   await expect(pane).toHaveAttribute("data-right-pane-layout", "split");
+
+  for (const [width, height, theme] of [[1200, 820, "dark"], [960, 720, "light"]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    const header = pane.locator(".right-pane-header");
+    await expect.poll(() => header.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      const buttons = [...el.querySelectorAll("button")].filter(b => b.offsetWidth);
+      const rows = buttons.map(b => {
+        const r = b.getBoundingClientRect();
+        return r.y + r.height / 2;
+      });
+      const x = el.querySelector('[aria-label="关闭预览"]')!.getBoundingClientRect();
+      return buttons.every(b => b.getBoundingClientRect().right <= bounds.right && b.getBoundingClientRect().left >= bounds.left)
+        && rows.every(y => Math.min(y - Math.min(...rows), Math.max(...rows) - y) < 3)
+        && bounds.right - x.right < 18 && x.y < bounds.y + 18;
+    })).toBe(true);
+    await page.screenshot({ path: resolve(screenshotDir, `source-${width}-${theme}.png`), animations: "disabled" });
+  }
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
 
   // Drawer fallback below 960px.
   await page.setViewportSize({ width: 900, height: 820 });
@@ -118,7 +149,7 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
   await expect(pane).toHaveAttribute("data-right-pane-layout", "split");
 
   // Return to settings via button and verify draft, expanded details, and scroll offset restored.
-  await pane.getByRole("button", { name: "返回设置" }).click();
+  await pane.getByRole("button", { name: "关闭预览" }).click();
   await expect(inspector).toBeVisible();
   await expect(nameInput).toHaveValue("未保存的群名草稿");
   await expect(inspector.getByLabel("群聊说明")).toHaveValue("未保存的说明草稿");
@@ -131,7 +162,7 @@ test("preserves inspector drafts and scroll across stacked previews, resizes wit
   await expect(pane.locator(".right-pane-preview")).toBeVisible();
   await pane.getByRole("button", { name: "附录文档" }).click();
   const deniedAppendix = page.getByRole("region", { name: "appendix.md" });
-  await expect(deniedAppendix.getByRole("alert")).toContainText("File access denied");
+  await expect(deniedAppendix.getByRole("alert")).toContainText("无权预览");
   await deniedAppendix.getByRole("button", { name: "后退" }).click();
   await expect(page.getByRole("region", { name: "readme.md" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -283,6 +314,7 @@ test("renders redesigned image viewer (checkerboard, rotate, 1:1, capsule) and M
   const pane = page.getByRole("region", { name: "guide.md" });
   await expect(pane).toBeVisible();
   // Browser disables native open/reveal gracefully.
+  await pane.getByLabel("更多操作").click();
   await expect(pane.getByRole("button", { name: /用系统应用打开/u })).toBeDisabled();
   await expect(pane.getByRole("button", { name: /在文件管理器中定位/u })).toBeDisabled();
 
@@ -553,6 +585,7 @@ test("invokes native open_file_with_system and reveal_file_in_manager in Tauri",
   await page.goto(`/#chat/${conversation.id}`);
   await page.getByRole("button", { name: "local.md" }).click();
   const pane = page.getByRole("region", { name: "local.md" });
+  await pane.getByLabel("更多操作").click();
   await pane.getByRole("button", { name: "用系统应用打开" }).click();
   await pane.getByRole("button", { name: "在文件管理器中定位" }).click();
   await pane.getByRole("button", { name: "保存文件" }).click();
