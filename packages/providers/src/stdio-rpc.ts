@@ -37,7 +37,7 @@ interface Pending {
 
 export class StdioRpc {
   private readonly child: ChildProcessWithoutNullStreams;
-  private readonly exited: Promise<void>;
+  readonly exited: Promise<void>;
   private readonly pending = new Map<RequestId, Pending>();
   private nextId = 1;
   private hasResponse = false;

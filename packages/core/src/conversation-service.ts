@@ -1523,6 +1523,9 @@ export class ExecutionCoordinator {
         beforeNativeAction: phase => {
           if (phase !== "request" && (execution.steerEvents || execution.correction)) return false;
           if (!this.canUseRun(execution, accessKey, false)) return false;
+          // PreToolUse also covers the first acknowledgement itself. Keep receipt
+          // enforcement at the existing tool-specific and approval boundaries.
+          if (phase === "preTool") return true;
           try {
             if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
             return true;

@@ -325,6 +325,14 @@ if (agyUsage) {
         reply({ stopReason: "end_turn", ...(nativeForks && { _meta: { promptId: turn.id } }) });
         break;
       }
+      case "hooks/list": {
+        const flag = process.argv.find(arg => arg.startsWith("hooks.PreToolUse="));
+        const command = flag && JSON.parse(flag.split("command=")[1].split(",onFailure=")[0]);
+        reply({ data: [{ hooks: command ? [{ command, key: "fixture", currentHash: "fixture-hash",
+          eventName: "preToolUse", source: "sessionFlags", handlerType: "command", enabled: true,
+          async: false, trustStatus: params.threadId ? "trusted" : "untrusted" }] : [] }] });
+        break;
+      }
       case "thread/start":
       case "thread/resume":
         selectedModel = params.model || "";
