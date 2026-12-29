@@ -1535,7 +1535,7 @@ test("never retries remote message files locally on denial, absence or disconnec
     expect(local).toEqual([]);
     if (status === 403 || status === 404) {
       const dialog = page.locator(".right-pane-preview");
-      await expect(dialog.getByRole("alert")).toHaveText("File unavailable");
+      await expect(dialog.getByRole("alert")).toHaveText(status === 403 ? "无权预览此文件" : "未找到文件");
       await expect(dialog.getByRole("button", { name: "复制路径" })).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();

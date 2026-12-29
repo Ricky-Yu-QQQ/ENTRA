@@ -390,7 +390,7 @@ test("renders Diff, JSON, CSV/TSV, XSS-isolated SVG, and local PDF viewers with 
   await page.keyboard.press("Escape");
 
   await page.locator(".message-artifacts button", { hasText: "events.jsonl" }).click();
-  await expect(page.getByRole("region", { name: "events.jsonl" })).toContainText("JSON Lines");
+  await expect(page.getByRole("region", { name: "events.jsonl" }).getByRole("heading", { name: "events.jsonl" })).toHaveAttribute("title", /JSON Lines/u);
   await page.keyboard.press("Escape");
 
   // 3. CSV & TSV Viewers
