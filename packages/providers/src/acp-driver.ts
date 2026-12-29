@@ -305,6 +305,7 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       };
       this.sendPrompt(session, run, prompt, true);
     });
+    input.onInputConsumed?.();
   }
 
   private sendPrompt(session: AcpSession, run: AcpRun, prompt: RpcRecord[], followUp = false): void {
@@ -470,7 +471,8 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
     const name = asString(input.tool_name);
     const managed = input.variant === "UseTool" && name?.startsWith("entra__") &&
       tool.title === name && session.handle.mcpServerNames?.includes("entra");
-    if (!managed && !["read", "search", "think"].includes(String(tool.kind)) &&
+    const guarded = !managed && !["read", "search", "think"].includes(String(tool.kind));
+    if (guarded &&
         session.config.beforeNativeAction?.() === false) {
       session.rpc.reply(id, cancelled);
       return;
@@ -502,6 +504,8 @@ export class AcpDriver extends StdioProvider<AcpRun, AcpSession["state"]> {
       commandOrArgs: typeof tool.rawInput === "string" ? tool.rawInput : JSON.stringify(tool.rawInput ?? tool.locations ?? {}),
       riskLevel: tool.kind === "execute" || tool.kind === "delete" ? "high" : "medium", interaction,
     }, (decision) => {
+      if (decision === "approved" && guarded && session.config.beforeNativeAction?.() === false)
+        throw new Error("This native action is no longer authorized");
       const optionId = decision === "approved" ? allow
         : decision === "rejected" ? option("reject_once") : undefined;
       if (optionId) return session.rpc.replyDelivered(id, { outcome: { outcome: "selected", optionId } });

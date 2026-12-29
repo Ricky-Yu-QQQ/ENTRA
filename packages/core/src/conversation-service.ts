@@ -188,6 +188,7 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
+  correction?: string;
   backgroundInput?: boolean;
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
@@ -897,12 +898,16 @@ export class ExecutionCoordinator {
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
+      active.correction = requestId;
       active.steerEvents = events;
       try {
         let accepted = false;
         try {
           await active.provider.steer(active.handle.id, {
             runId: active.run.id, text: withReplyContext(content, replyTo),
+            onInputConsumed: () => {
+              if (active.correction === requestId) active.correction = undefined;
+            },
             attachments: inputFiles.map(({ content, mimeType }) => ({ type: "image", data: content.toString("base64"), mimeType })),
           });
           accepted = true;
@@ -1181,7 +1186,7 @@ export class ExecutionCoordinator {
   beforeDispatch(run: TaskRun) {
     const current = this.active.get(run.id);
     if (current?.channelDelivery) this.options.channels?.beforeDispatch(run);
-    else if (current?.steerEvents)
+    else if (current?.steerEvents || current?.correction)
       throw new ServiceError(409, "No task created. Wait for the incoming user input before dispatching.");
     else if (current?.pendingDispatchInput) {
       const message = this.database.getMessage(current.pendingDispatchInput);
@@ -1391,7 +1396,8 @@ export class ExecutionCoordinator {
               }
             }),
           }),
-          authorize: (call) => this.canUseRun(execution, accessKey, call),
+          authorize: (call) => this.canUseRun(execution, accessKey, call) &&
+            (!call || (!execution.steerEvents && !execution.correction)),
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
@@ -1492,7 +1498,7 @@ export class ExecutionCoordinator {
         ));
       const config: SessionConfig = {
         beforeNativeAction: () => {
-          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+          if (execution.steerEvents || execution.correction || !this.canUseRun(execution, accessKey, false)) return false;
           try {
             if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
             return true;
@@ -1809,7 +1815,9 @@ export class ExecutionCoordinator {
           });
           return;
         }
-        const boundary = execution.replyBoundary;
+        // A native final item can continue after the steer acknowledgement.
+        // Older streams without a phase may reuse an ID for separate answers.
+        const boundary = event.phase === "final_answer" && event.itemId ? undefined : execution.replyBoundary;
         const itemId = boundary ? JSON.stringify([boundary, event.itemId ?? ""]) : event.itemId ?? "";
         if (boundary && payload.type === "message_delta") payload.itemId = itemId;
         const reply = execution.replies.get(itemId);

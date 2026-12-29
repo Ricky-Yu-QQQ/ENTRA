@@ -675,6 +675,17 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete: () => complete("收到，6 条命令都已通过。", "steer-reply") };
           break;
         }
+        if (lines.includes("Fixture Markdown continuation")) {
+          const scope = { threadId: params.threadId, turnId: turn.id };
+          notify("item/started", { ...scope, item: { id: "first", type: "agentMessage", phase: "final_answer" } });
+          emitDelta("检查 **前", "first");
+          heldForSteer = { ...scope, complete: text => {
+            emitDelta("半段**。", "first");
+            notify("item/started", { ...scope, item: { id: "correction", type: "userMessage", content: [{ type: "text", text }] } });
+            complete("已调整方向", "second");
+          } };
+          break;
+        }
         const steerMode = lines.find(line => line.startsWith("Fixture reply boundary "));
         if (steerMode) {
           const key = index => steerMode.endsWith("missing") ? undefined : steerMode.endsWith("same") ? "same" : "part-" + index;

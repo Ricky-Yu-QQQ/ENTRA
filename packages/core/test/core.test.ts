@@ -1445,12 +1445,33 @@ describe("tool step segmentation", () => {
     const main = conversations.createConversation(agent.id, "Main", { kind: "main" });
     const { conversation: side } = conversations.createSideThread(main.id, "Side");
     return {
-      db, journal, conversations, side,
+      db, journal, conversations, side, driver,
       emit: (event: Omit<Extract<import("@entra/providers").ProviderEvent, { runId: string; sessionId: string }>, "runId" | "sessionId">) =>
         emit({ ...event, runId: activeRunId, sessionId } as import("@entra/providers").ProviderEvent),
       waitPrompt: () => promptStarted.promise,
     };
   }
+
+  it("keeps a streaming final item intact and fences stale actions after a steer", async () => {
+    const ctx = await setupControlledProvider();
+    const run = ctx.conversations.startPromptRun(ctx.side.id, "Review");
+    await ctx.waitPrompt();
+    const config = vi.mocked(ctx.driver.createSession).mock.calls[0][0] as SessionConfig;
+    ctx.emit({ type: "message_delta", phase: "final_answer", itemId: "original", delta: "检查 **前" });
+    expect(config.beforeNativeAction?.()).toBe(true);
+    await ctx.conversations.submitChatPrompt(ctx.side.id, "Change direction", undefined, undefined, {
+      runId: randomUUID(), followUpMode: "steer",
+    });
+    expect.soft(config.beforeNativeAction?.()).toBe(false);
+    ctx.emit({ type: "message_delta", phase: "final_answer", itemId: "original", delta: "半段**。" });
+    ctx.emit({ type: "message_delta", phase: "final_answer", itemId: "next", delta: "新回复" });
+    ctx.emit({ type: "run_finished" });
+    await waitForEvent(ctx.journal, run.runId, "run_finished");
+    const messages = ctx.conversations.listMessages(ctx.side.id);
+    expect(messages.filter(m => m.runId === run.runId && m.role === "assistant").map(m => m.content))
+      .toEqual(["检查 **前半段**。", "新回复"]);
+    expect(messages.filter(m => m.content === "Change direction")).toHaveLength(1);
+  });
 
   it("segments multiple progress replies and preserves cross-message completions in place (boundary A)", async () => {
     const ctx = await setupControlledProvider();

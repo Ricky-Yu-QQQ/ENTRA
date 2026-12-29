@@ -34,6 +34,8 @@ export type AgentImage =
   | { type: "image"; path: string };
 
 export interface AgentInput {
+  /** Native input insertion, distinct from the transport receipt. */
+  onInputConsumed?: () => void;
   text: string;
   runId?: string;
   attachments?: readonly AgentImage[];

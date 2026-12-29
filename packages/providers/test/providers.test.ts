@@ -275,6 +275,9 @@ lines.on("line", report(({ id, method, params, result }) => {
     case "turn/steer":
       assert.equal(params.expectedTurnId, turnId);
       assert.equal(params.input[0].text, "updated direction");
+      const inserted = { type: "userMessage", id: "user-steer", content: params.input };
+      update("item/started", { item: inserted });
+      update("item/started", { item: inserted });
       send(delta(" Steered."));
       reply(id, { turnId });
       break;
@@ -1003,6 +1006,19 @@ describe("Codex app-server", () => {
     expect(session).toMatchObject({supportsSteer:false});
   });
 
+  it("rechecks permission at approval delivery after a correction", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex", { providerEnv: { EXPECT_DECISION: "decline" } })));
+    let permitted = true;
+    const session = await driver.createSession({ workspacePath: workspace, beforeNativeAction: () => permitted });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "stale" });
+    const approval = await stream.next("approval_requested", "stale");
+    permitted = false;
+    await expect(driver.resolveApproval(session.id, approval.approvalId, "approved")).rejects.toThrow("no longer authorized");
+    await driver.resolveApproval(session.id, approval.approvalId, "rejected");
+    await stream.next("run_finished", "stale");
+  });
+
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
     const options = await fakeOptions("codex");
     const driver = keep(new CodexAppServerDriver(options));
@@ -1010,7 +1026,9 @@ describe("Codex app-server", () => {
     const stream = await track(driver, session.id);
     const prompt = driver.prompt(session.id, { text: "wait", runId: "steered" });
     await stream.next("message_delta", "steered");
-    await driver.steer(session.id, { text: "updated direction" });
+    const consumed = vi.fn();
+    await driver.steer(session.id, { text: "updated direction", onInputConsumed: consumed });
+    expect(consumed).toHaveBeenCalledTimes(1);
     await prompt;
     await Promise.all([driver.cancel(session.id), driver.cancel(session.id)]);
     await stream.next("run_cancelled", "steered");

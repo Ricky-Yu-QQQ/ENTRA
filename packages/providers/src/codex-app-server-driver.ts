@@ -41,6 +41,8 @@ class CodexRun extends ProviderRun {
   counter = new UsageCounter();
   partial = false;
   compacted = false;
+  readonly insertedInputs = new Set<string>();
+  readonly pendingInputs: AgentInput[] = [];
   readonly messages = new Map<string, string>();
   readonly phases = new Map<string,"commentary"|"final_answer">();
   readonly channelReplies = new Set<string>();
@@ -383,6 +385,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     if (session.run !== run || run.interrupting || !turnId) {
       throw new SteerUnavailableError(`No active Codex turn for session: ${sessionId}`);
     }
+    run.pendingInputs.push(input);
     try {
       await session.rpc.request("turn/steer", {
         threadId: session.handle.externalSessionId,
@@ -390,6 +393,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         input: codexInput(input),
       });
     } catch (error) {
+      const index = run.pendingInputs.indexOf(input);
+      if (index >= 0) run.pendingInputs.splice(index, 1);
       if (error instanceof RpcError && [-32601,-32602].includes(error.code)) throw new SteerUnavailableError(error.message, { cause: error });
       throw error;
     }
@@ -547,7 +552,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       return;
     }
     const mcpServer = session.config.mcpServers?.find(({ name }) => name === mcpServerName);
-    if ((command || file || permissions || (mcpTool && mcpServerName !== "entra")) &&
+    const guarded = command || file || permissions || (mcpTool && mcpServerName !== "entra");
+    if (guarded &&
         session.config.beforeNativeAction?.() === false) {
       session.rpc.reply(id, response("rejected"));
       return;
@@ -610,6 +616,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       ...(decisions && { availableDecisions: decisions }),
     }, async (decision, answers) => {
       if (run.interrupting) throw new Error(`Codex turn is being interrupted: ${run.id}`);
+      if (decision === "approved" && guarded && session.config.beforeNativeAction?.() === false)
+        throw new Error("This native action is no longer authorized");
       await session.rpc.replyDelivered(id, response(decision, answers));
       approval.decision = decision;
     }, approval.approvalId);
@@ -629,6 +637,15 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     const itemId = asString(item.id);
     const type = asString(item.type);
     if (!itemId || !type) return;
+    if (type === "userMessage" && !completed && !run.insertedInputs.has(itemId)) {
+      run.insertedInputs.add(itemId);
+      const pending = run.pendingInputs[0];
+      const content = Array.isArray(item.content) ? item.content.map(record) : [];
+      if (pending && content.some(part => part.type === "text" && part.text === pending.text)) {
+        run.pendingInputs.shift();
+        pending.onInputConsumed?.();
+      }
+    }
     // Older app-server events may identify the app only on the matching MCP item.
     if (type === "mcpToolCall") {
       run.channelReplies.delete(itemId);
