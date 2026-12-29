@@ -826,7 +826,10 @@ if (agyUsage) {
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
           notify("item/started", { ...scope, item: { ...tool, status: "inProgress" } });
           let pending;
-          heldForSteer = { ...scope, complete: text => { pending = text; } };
+          heldForSteer = { ...scope, complete: text => {
+            pending = text;
+            notify("item/started", { ...scope, item: { id: "summary-correction", type: "userMessage", content: [{ type: "text", text }] } });
+          } };
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;
