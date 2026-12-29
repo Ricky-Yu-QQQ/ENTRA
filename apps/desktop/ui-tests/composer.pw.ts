@@ -734,6 +734,13 @@ test("keeps text paste and ordinary newlines, including fenced Markdown and a se
     await editor.press("Shift+Enter");
     await expect(editor).toHaveValue(expected);
   }
+  for (const suffix of ["乙", " ", "\n下一行", "\n2. 原项", ""]) {
+    await editor.fill("1. 甲" + suffix);
+    await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(4, 4));
+    await editor.press("Shift+Enter");
+    await expect(editor).toHaveValue("1. 甲\n2. " + suffix);
+    expect(await editor.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd])).toEqual([8, 8]);
+  }
   await editor.fill("1. 保留");
   await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(3, 4));
   await editor.press("Shift+Enter");

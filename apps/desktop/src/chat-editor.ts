@@ -2,7 +2,7 @@ import { createEffect, onCleanup } from "solid-js";
 
 export function continueOrderedList(editor: HTMLTextAreaElement, write: (value: string) => void): boolean {
   const { value, selectionStart: cursor, selectionEnd } = editor;
-  if (cursor !== selectionEnd || (cursor < value.length && value[cursor] !== "\n")) return false;
+  if (cursor !== selectionEnd) return false;
   const start = cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1;
   const item = /^([ \t]*)(\d{1,9})([.)])([ \t]+)(.*)$/u.exec(value.slice(start, cursor));
   if (!item) return false;
@@ -18,8 +18,10 @@ export function continueOrderedList(editor: HTMLTextAreaElement, write: (value: 
   if (fence) return false;
 
   const [, indent, number, delimiter, spacing, text] = item;
-  if (!text.trim()) editor.setRangeText("", start, cursor, "end");
-  else {
+  if (!text.trim()) {
+    if (cursor < value.length && value[cursor] !== "\n") return false;
+    editor.setRangeText("", start, cursor, "end");
+  } else {
     const next = String(Number(number) + 1);
     if (next.length > 9) return false;
     editor.setRangeText(`\n${indent}${next.padStart(number.length, "0")}${delimiter}${spacing}`, cursor, cursor, "end");
