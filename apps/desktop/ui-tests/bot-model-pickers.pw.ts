@@ -27,7 +27,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
     if (memoryStatus !== 200) {
       return route.fulfill({ status: memoryStatus, json: { message: memoryStatus === 403 ? "Admin credentials required" : "Fixture memory read error" } });
     }
-    return route.fulfill({ json: memoryReason ? { models: [], reason: memoryReason } : { models: memoryModels } });
+    return route.fulfill({ json: memoryReason ? { models: [], reason: memoryReason } : { models: memoryModels, unavailable: { "antigravity-acp": "isolation_unavailable" } } });
   });
   await page.route("**/api/agents/workspace-create", async (route) => {
     const body = route.request().postDataJSON();
@@ -99,6 +99,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await memTrigger.scrollIntoViewIfNeeded();
   await expect(memTrigger).toBeInViewport({ ratio: 1 });
   await memTrigger.click();
+  await expect(mainPanel.locator(".memory-runtime-notice")).toContainText("Antigravity");
   const memSearch = mainPanel.getByRole("searchbox", { name: "搜索模型" });
   await memSearch.fill("fast");
   await mainPanel.getByRole("button", { name: "Codex Fast", exact: true }).click();
@@ -130,6 +131,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   // Edit A -> B via Agent Details popup, verifying save failure keeps original value first.
   await memRow.click();
   const popup = page.getByRole("dialog", { name: "记忆整理模型" });
+  await expect(popup.locator(".memory-runtime-notice")).toContainText("所属主机");
   await popup.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await popup.getByRole("slider", { name: "推理强度" }).press("End");
   failSave = true;

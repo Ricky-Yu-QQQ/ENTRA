@@ -454,7 +454,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
   let journal: A2uiActionJournal;
   let agents: AgentService;
   let nativeMemory: NativeMemory;
-  const nativeEnabled = !options.memoryAdapters && process.platform === "darwin" &&
+  const nativeEnabled = !options.memoryAdapters && ["darwin", "linux"].includes(process.platform) &&
     !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1");
   const memoryProviders = new Set(options.memoryAdapters?.keys() ?? (nativeEnabled ? ["codex-app-server"] : []));
   const summaries = new Map<string,AbortController>();
@@ -1810,10 +1810,17 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
       const models = [];
       let readyCount = 0;
       let isolationBlocked = false;
+      const unavailable: Record<string,string> = {};
+      if (nativeEnabled) unavailable["antigravity-acp"] = "isolation_unavailable";
       for (const providerId of memoryProviders) {
-        if (providerId === dotProviderId || database!.getProvider(providerId)?.status !== "ready") continue;
+        const status = database!.getProvider(providerId)?.status;
+        if (providerId === dotProviderId || status !== "ready") {
+          if (nativeEnabled) unavailable[providerId] = status === "auth_required" ? "auth_required" : "runtime_unavailable";
+          continue;
+        }
         readyCount++;
         if (nativeEnabled && !await nativeMemory.available()) {
+          unavailable[providerId] = "isolation_unavailable";
           isolationBlocked = true;
           continue;
         }
@@ -1828,12 +1835,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           });
         }
       }
-      if (models.length) return { models };
+      if (models.length) return nativeEnabled ? { models, unavailable } : { models };
       const reason = !memoryProviders.size ? "unsupported_platform"
-        : !readyCount ? "runtime_unavailable"
+        : !readyCount ? unavailable["codex-app-server"] ?? "runtime_unavailable"
         : isolationBlocked ? "isolation_unavailable"
         : "no_models";
-      return { models, reason };
+      return nativeEnabled ? { models, reason, unavailable } : { models, reason };
     });
     routes.patch("/api/agents/:id/memory-runtime", async request => {
       requireAdmin(request);

@@ -98,6 +98,7 @@ function RemoteAgentRuntimes(p: {
   w: Workspace;
   hostId: string;
   hostPlatform?: WorkspaceHost["platform"];
+  hostName?: string;
   runtime: RuntimeSelection;
   workspaceRuntime: RuntimeSelection;
   memoryRuntime?: ConversationRuntime | null;
@@ -127,7 +128,7 @@ function RemoteAgentRuntimes(p: {
         </div>
       </Match>
     </Switch>
-    <CreateMemoryRuntimePicker hostId={p.hostId} hostOnline={true} hostPlatform={p.hostPlatform}
+    <CreateMemoryRuntimePicker hostId={p.hostId} hostOnline={true} hostPlatform={p.hostPlatform} hostName={p.hostName}
       providers={runners() ?? []} value={p.memoryRuntime} change={p.changeMemoryRuntime}
       disabled={p.disabled} open={p.openPicker === "memory"} onOpenChange={p.togglePicker("memory")} />
   </>;
@@ -244,13 +245,13 @@ export function CreateAgentPane(p: {
                 changeRuntime={(runtime) => update({ runtime })}
                 changeWorkspaceRuntime={(workspaceRuntime) => update({ workspaceRuntime })}
                 manage={p.manage} disabled={locked()} openPicker={openPicker()} togglePicker={togglePicker} />
-              <CreateMemoryRuntimePicker hostId="" hostOnline={true} hostPlatform={localHost()?.platform}
+              <CreateMemoryRuntimePicker hostId="" hostOnline={true} hostPlatform={localHost()?.platform} hostName={localHost()?.name}
                 providers={p.w.providers()} value={draft.memoryRuntime}
                 change={(memoryRuntime) => update({ memoryRuntime })} disabled={locked()}
                 open={openPicker() === "memory"} onOpenChange={togglePicker("memory")} />
             </Show>
             <Show when={p.visible && host()?.online && draft.hostId} keyed>
-              {(hostId) => <RemoteAgentRuntimes w={p.w} hostId={hostId} hostPlatform={host()?.platform}
+              {(hostId) => <RemoteAgentRuntimes w={p.w} hostId={hostId} hostPlatform={host()?.platform} hostName={host()?.name}
                 runtime={draft.runtime} workspaceRuntime={draft.workspaceRuntime} memoryRuntime={draft.memoryRuntime}
                 changeRuntime={(runtime) => update({ runtime })}
                 changeWorkspaceRuntime={(workspaceRuntime) => update({ workspaceRuntime })}
@@ -258,7 +259,7 @@ export function CreateAgentPane(p: {
                 disabled={locked()} openPicker={openPicker()} togglePicker={togglePicker} />}
             </Show>
             <Show when={p.visible && draft.hostId && !host()?.online}>
-              <CreateMemoryRuntimePicker hostId={draft.hostId} hostOnline={false} hostPlatform={host()?.platform}
+              <CreateMemoryRuntimePicker hostId={draft.hostId} hostOnline={false} hostPlatform={host()?.platform} hostName={host()?.name}
                 providers={[]} value={draft.memoryRuntime}
                 change={(memoryRuntime) => update({ memoryRuntime })} disabled={locked()}
                 open={openPicker() === "memory"} onOpenChange={togglePicker("memory")} />

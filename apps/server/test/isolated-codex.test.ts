@@ -969,9 +969,9 @@ it.runIf(process.platform === "darwin" && existsSync(realCodexBinary))(
   },
 );
 
-it.runIf(process.platform === "darwin")(
-  "shares one sandbox probe across model choices and rechecks changed binaries",
-  async () => {
+it.each(["darwin","linux"] as const)(
+  "shares one sandbox probe across model choices and rechecks changed binaries (%s)",
+  async platform => {
     const codex = await import("../src/isolated-codex.js");
     const { NativeMemory } = await import("../src/runtime-dream-provider.js");
     const probe = vi.spyOn(codex, "probeCodex").mockResolvedValue(true);
@@ -983,6 +983,7 @@ it.runIf(process.platform === "darwin")(
         { isolatedCodexLogin: () => ({ command }) } as never,
         { sqlite: { exec: () => {} } } as never,
         new AbortController().signal,
+        { platform },
       );
       const check = () => memory.available();
       expect(await Promise.all(["a", "b", "c"].map(check))).toEqual([true, true, true]);
@@ -996,3 +997,14 @@ it.runIf(process.platform === "darwin")(
     }
   },
 );
+
+it("confines Linux memory jobs to a disposable root and a single TCP destination port", async () => {
+  const { linuxMemoryArgs } = await import("../src/isolated-codex.js");
+  const args = linuxMemoryArgs("/opt/bin/codex", "/tmp/fixture", 38190);
+  expect(args).toContain("--unshare-all");
+  expect(args).not.toContain("/home");
+  expect(args).not.toContain("/opt/bin");
+  expect(args.slice(args.indexOf("--bind"),args.indexOf("--bind")+3)).toEqual(["--bind","/tmp/fixture/home","/tmp/fixture/home"]);
+  expect(args.slice(-2)).toEqual(["38190", "/runner"]);
+  expect(linuxMemoryArgs("/opt/bin/codex", "/tmp/fixture").slice(-2)).toEqual(["443","/runner"]);
+});
