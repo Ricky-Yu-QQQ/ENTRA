@@ -257,7 +257,7 @@ it("never drains an uncertain promotion until verified, including after restart"
   }
 });
 
-it.each(["main","side"])("preempts direct %s work without steer and consumes the correction once", async kind=>{
+it.each(["main","side"])("protects direct %s work without steer and consumes the correction once", async kind=>{
  const dir=await mkdtemp(join(tmpdir(),"entra-preempt-"));
  const prompt=vi.spyOn(SimulatedProviderDriver.prototype,"prompt");
  const cancel=vi.spyOn(SimulatedProviderDriver.prototype,"cancel");
@@ -278,16 +278,17 @@ it.each(["main","side"])("preempts direct %s work without steer and consumes the
   expect((await trace()).run.status).toBe("RUNNING");
   const input={runId:randomUUID(),content:"Review first",allowFollowUp:true};
   const reserved=await api(path+"/prompt",input);
-  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("CANCELLED"));
+  expect(reserved.delivery).toBe("queued");
+  expect(cancel).not.toHaveBeenCalled();
+  await vi.waitFor(async()=>expect((await trace()).run.status).toBe("COMPLETED"));
   await vi.waitFor(async()=>expect((await api(path+"/messages")).messages.filter((m:{content:string})=>m.content===input.content)).toHaveLength(1),{timeout:4000});
   expect(await api(path+"/prompt",input)).toEqual(reserved);
   const before=prompt.mock.calls.length;
   const report=await api("tasks/"+active.taskId);
   expect(report.usage.runs).toContainEqual(expect.objectContaining({
-    id:active.runId,status:"CANCELLED",preemption:"preempted_by_user",
+    id:active.runId,status:"COMPLETED",
   }));
   expect(prompt.mock.calls).toHaveLength(before);
-  expect(cancel).toHaveBeenCalled();
  }finally{prompt.mockRestore();cancel.mockRestore();await app.close();await rm(dir,{recursive:true,force:true})}
 });
 

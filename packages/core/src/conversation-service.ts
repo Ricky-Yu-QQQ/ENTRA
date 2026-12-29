@@ -189,7 +189,6 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   backgroundInput?: boolean;
-  preempted?: "preempted_by_user";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -868,17 +867,8 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    const preemptForUser = async <T>(receipt:T, rejected=false) => {
-      // A text follow-up cannot implicitly dismiss a human decision.
-      if (active && this.database.getTaskRun(active.run.id)?.status === "WAITING_APPROVAL") return receipt;
-      if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
-          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || (active.backgroundInput && !active.acceptedMainInput))) {
-        active.preempted = "preempted_by_user";
-        await this.cancelRun(active.run.id);
-      }
-      return receipt;
-    };
-    if (queueOnly) return preemptForUser(enqueue(attachments()));
+    // Queuing never cancels an in-flight response, even before its approval is visible.
+    if (queueOnly) return enqueue(attachments());
     if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
@@ -951,7 +941,7 @@ export class ExecutionCoordinator {
         active.steerEvents = undefined;
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return preemptForUser(this.journal.commit(append => {
+      return this.journal.commit(append => {
         const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
           updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
         append(taskUpdatedEvent(saved));
@@ -962,9 +952,9 @@ export class ExecutionCoordinator {
         if (!this.database.getConversation(conversationId)?.activeRunId)
           this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
         return queueReceipt(saved);
-      }),true);
+      });
     }
-    return preemptForUser(enqueue(attachments()));
+    return enqueue(attachments());
   }
 
   private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
@@ -2020,7 +2010,7 @@ export class ExecutionCoordinator {
     if (!this.isActive(execution)) return;
     const { type } = outcome;
     const error = type === "run_failed" ? outcome.error : undefined;
-    const stopReason = type === "run_finished" ? outcome.stopReason : type==="run_cancelled" ? execution.preempted : undefined;
+    const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
@@ -2103,12 +2093,7 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      if (status==="CANCELLED" && execution.preempted &&
-          ((execution.assistantRequest && savedTask.source==="chat") || this.options.workspaceInteraction?.(run)?.kind==="received") && !execution.channelDelivery && !execution.formal?.final &&
-          !this.database.listExternalActions(savedTask.id).length) {
-        const deferred = this.database.upsertTask({...savedTask,status:"QUEUED",errorMessage:null});
-        append(taskUpdatedEvent(deferred,run.id));
-      } else this.options.assistantMessaging?.settle(savedTask, append);
+      this.options.assistantMessaging?.settle(savedTask, append);
       this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;
