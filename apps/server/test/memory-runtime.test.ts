@@ -747,3 +747,47 @@ it("redacts canary secrets across logs, persisted diagnostics, and HTTP 502 resp
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("requires a separate tool-free Antigravity probe for listing, saving and background execution", async () => {
+  const root = await mkdtemp(join(tmpdir(), "entra-memory-agy-"));
+  const fixture = await nativeRunnerFixture(root, { antigravity: true });
+  let isolated = false;
+  const proposeChanges = vi.fn(async (_input: unknown) => []);
+  const adapter = Object.assign(() => ({ proposeChanges }), {
+    probeIsolation: vi.fn(async () => ({ disposableHome: isolated, toolsDisabled: true, workspaceAccess: false })),
+  });
+  const runtime = { providerId: "antigravity-acp", modelName: "gemini-4-neon" };
+  const app = createEntraServer({
+    ...fixture.options, dreamIntervalMs: 80, memoryAdapters: new Map([[runtime.providerId, adapter]]),
+  });
+  async function call(method: "GET" | "POST" | "PATCH", path: string, payload?: object) {
+    return app.inject({ method, url: "/api/" + path, payload, headers: { authorization: "Bearer " + app.authToken } });
+  }
+  try {
+    await fixture.install("agy");
+    await writeFile(join(root, "bin", "agy.fixture"), '{"fixture":true}');
+    await fixture.install("codex");
+    const profile = join(fixture.dataDir, "homes", "codex-app-server", ".profile");
+    await mkdir(profile, { recursive: true });
+    await writeFile(join(profile, "auth.json"), '{"fixture":true}');
+    await app.ready();
+    const { agent, conversation } = (await call("POST", "agents", {
+      name: "Isolated", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "en",
+    })).json();
+    const route = "agents/" + agent.id + "/memory-runtime";
+    const configure = () => call("PATCH", route, { runtime });
+    expect((await call("GET", "memory-runtimes")).json()).toMatchObject({ models: [], reason: "isolation_unavailable" });
+    expect((await configure()).statusCode).toBe(409);
+    isolated = true;
+    expect((await call("GET", "memory-runtimes")).json().models).toContainEqual(expect.objectContaining(runtime));
+    expect((await configure()).statusCode).toBe(200);
+    const calls = adapter.probeIsolation.mock.calls.length;
+    await call("POST", "conversations/" + conversation.id + "/prompt", { content: "Fixture reply: private note" });
+    await vi.waitFor(() => expect(proposeChanges).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(adapter.probeIsolation.mock.calls.length).toBeGreaterThan(calls);
+    expect((await call("PATCH", route, { runtime: null })).statusCode).toBe(200);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

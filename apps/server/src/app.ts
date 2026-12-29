@@ -92,7 +92,10 @@ export interface EntraServerOptions {
   dreamProvider?: DreamModelProvider;
   /** Only adapters independently verified for isolated, tool-free execution may register here. */
   allowIdleCompaction?:()=>boolean;
-  memoryAdapters?: ReadonlyMap<string,(runtime:z.infer<typeof ConversationRuntimeSchema>,signal:AbortSignal)=>DreamModelProvider>;
+  memoryAdapters?: ReadonlyMap<string, ((runtime: z.infer<typeof ConversationRuntimeSchema>, signal: AbortSignal) => DreamModelProvider) & {
+    // Supplied only by the owning daemon, never by an HTTP or relay caller.
+    probeIsolation?: () => Promise<{ disposableHome: boolean; toolsDisabled: boolean; workspaceAccess: boolean }>;
+  }>;
   dreamOnRunFinished?: boolean;
   dreamIntervalMs?: number;
   routinePollIntervalMs?: number;
@@ -458,6 +461,19 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     !(options.simulatedProviders ?? process.env.ENTRA_SIMULATED_PROVIDERS === "1");
   const memoryProviders = new Set(options.memoryAdapters?.keys() ?? (nativeEnabled ? ["codex-app-server"] : []));
   const summaries = new Map<string,AbortController>();
+  async function isolationAvailable(providerId: string) {
+    if (nativeEnabled) return providerId === "codex-app-server" && nativeMemory.available();
+    const adapter = options.memoryAdapters?.get(providerId);
+    if (!adapter) return false;
+    if (!adapter.probeIsolation) return providerId !== "antigravity-acp";
+    try {
+      const capabilities = await adapter.probeIsolation();
+      return capabilities.disposableHome === true && capabilities.toolsDisabled === true &&
+        capabilities.workspaceAccess === false;
+    } catch {
+      return false;
+    }
+  }
   function memoryProvider(runtime:z.infer<typeof ConversationRuntimeSchema>, stop:AbortSignal, agent:string, thread:string) {
     return options.memoryAdapters ? options.memoryAdapters.get(runtime.providerId)?.(runtime,stop)
       : nativeEnabled ? nativeMemory.provider(runtime,stop,agent,thread) : undefined;
@@ -670,6 +686,8 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           summaries.set(thread,controller);
           try {
             const stop = AbortSignal.any([controller.signal,signal]);
+            if (!await isolationAvailable(runtime.providerId) || stop.aborted ||
+                JSON.stringify(database!.getAgent(agent.id)?.memoryRuntime) !== JSON.stringify(runtime)) return;
             const adapter = memoryProvider(runtime,stop,agent.id,thread);
             const result = await adapter?.summarizeThread?.(input);
             if (!stop.aborted && !privacy.hidden(thread)) return result;
@@ -921,7 +939,10 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           void Promise.resolve().then(async () => {
             if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
-            if (runtime) await validateRuntimeModel(agents,runtime);
+            if (runtime) {
+              await validateRuntimeModel(agents,runtime);
+              if (!await isolationAvailable(runtime.providerId)) throw new Error("Memory isolation unavailable");
+            }
             if (job.signal.aborted) return;
             if (!available()) throw new Error("Memory lease superseded");
             const backgroundProvider = runtime && adapter ? memoryProvider(runtime,job.signal,agentId,conversationId) : undefined;
@@ -1726,7 +1747,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
     async function validateMemoryRuntime(runtime: z.infer<typeof ConversationRuntimeSchema>) {
       if (!memoryProviders.has(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
       await validateRuntimeModel(agents,runtime);
-      if (nativeEnabled && !await nativeMemory.available()) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
+      if (!await isolationAvailable(runtime.providerId)) throw new ServiceError(409,"Isolated background execution is unavailable for this runtime");
     }
     function createAgentWithGreeting({ greetingLanguage, ...input }: z.output<typeof createAgentBody>, append: AppendEvent) {
       if (isGrayAvatarTint(input.avatarDesign?.tint)) throw new ServiceError(400, "Gray is reserved for offline Bots.");
@@ -1819,7 +1840,7 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           continue;
         }
         readyCount++;
-        if (nativeEnabled && !await nativeMemory.available()) {
+        if (!await isolationAvailable(providerId)) {
           unavailable[providerId] = "isolation_unavailable";
           isolationBlocked = true;
           continue;
@@ -1835,12 +1856,12 @@ export function createEntraServer(options: EntraServerOptions = {}): FastifyInst
           });
         }
       }
-      if (models.length) return nativeEnabled ? { models, unavailable } : { models };
+      if (models.length) return Object.keys(unavailable).length ? { models, unavailable } : { models };
       const reason = !memoryProviders.size ? "unsupported_platform"
         : !readyCount ? unavailable["codex-app-server"] ?? "runtime_unavailable"
         : isolationBlocked ? "isolation_unavailable"
         : "no_models";
-      return nativeEnabled ? { models, reason, unavailable } : { models, reason };
+      return Object.keys(unavailable).length ? { models, reason, unavailable } : { models, reason };
     });
     routes.patch("/api/agents/:id/memory-runtime", async request => {
       requireAdmin(request);
