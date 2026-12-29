@@ -376,7 +376,7 @@ export function AgentMemoryRuntimeRow(p: { w: Workspace; agent: Agent }) {
     window.addEventListener("resize", resize);
     onCleanup(() => window.removeEventListener("resize", resize));
   });
-  createEffect(on(() => p.agent.id, () => {
+  createEffect(on(createMemo(() => p.agent.id), () => {
     setDialog(undefined);
     setSaveError("");
   }, { defer: true }));

@@ -160,6 +160,13 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await expect(memRow).toContainText(/codex-deep.*高.*不可用/);
   await memRow.click();
   await expect(popup.locator(".memory-runtime-notice")).toContainText("已失效");
+  // An event can refresh the roster without switching the selected Bot.
+  const added = await request.post("/api/agents", {
+    data: { name: "目录刷新验收", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN" },
+  });
+  expect(added.ok()).toBeTruthy();
+  await expect(page.locator(".chat-list")).toContainText("目录刷新验收");
+  await expect(popup.locator(".memory-runtime-notice")).toContainText("已失效");
   await popup.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(popup).toBeHidden();
   await expect(memRow).toContainText("关闭");
