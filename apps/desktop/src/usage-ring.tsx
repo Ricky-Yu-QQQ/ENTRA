@@ -16,7 +16,7 @@ export function UsageRing(p: { id: string; running: boolean; updated?: string; u
   let currentId: string | undefined;
   createEffect(() => {
     const id = p.id;
-    const shown = visible();
+    const shown = visible() || !!position();
     if (currentId !== id || !shown) {
       currentId = id;
       setPosition(undefined);

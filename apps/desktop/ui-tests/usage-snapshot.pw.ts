@@ -24,6 +24,24 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
+test("opens historical usage before visibility notifications arrive", async ({ page, request }) => {
+  const { agent } = await (await request.post("/api/agents", { data: { name: "历史用量", providerId: "codex-app-server" } })).json();
+  const { conversation } = await (await request.post("/api/conversations", { data: { agentId: agent.id, title: "历史用量" } })).json();
+  await page.addInitScript(() => {
+    const observe = IntersectionObserver.prototype.observe;
+    IntersectionObserver.prototype.observe = function (element) {
+      if (!element.matches(".usage-ring")) observe.call(this, element);
+    };
+  });
+  await page.route(`**/api/conversations/${conversation.id}/usage`, route => route.fulfill({ json: usagePayload(null, null, 185) }));
+  await page.goto("/#chat/" + conversation.id);
+  const ring = page.locator(".composer .usage-ring");
+  await ring.focus();
+  await expect(ring).toHaveAttribute("data-usage-state", "ready", { timeout: 4000 });
+  await expect(page.getByText("485", { exact: true })).toBeVisible();
+  await expect(page.getByText(/暂无上下文数据 · 更新于/)).toBeVisible();
+});
+
 test("shows loading, unknown, and shared persisted snapshots across reopen, switch, and reload", async ({ page, request }) => {
   const { agent } = await (await request.post("/api/agents", { data: { name: "快照助手", providerId: "codex-app-server" } })).json();
   const { conversation: main } = await (await request.post("/api/conversations", { data: { agentId: agent.id, title: "快照助手" } })).json();
