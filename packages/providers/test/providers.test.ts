@@ -132,6 +132,20 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.clientInfo.name, "entra");
       reply(id, { userAgent: process.env.FIXTURE_USER_AGENT || "codex-test" });
       break;
+    case "hooks/list": {
+      const flag = process.argv.find(arg => arg.startsWith("hooks.PreToolUse="));
+      const command = JSON.parse(flag.split("command=")[1].split(",onFailure=")[0]);
+      const hook = { eventName: "preToolUse", handlerType: "command", source: "sessionFlags",
+        command, async: false, enabled: true, key: "session-hook", currentHash: "original" };
+      const mode = process.env.FIXTURE_HOOK;
+      if (mode === "missing") return error(id, "unknown method", -32601);
+      if (params.threadId) {
+        hook.trustStatus = mode === "untrusted" ? "untrusted" : "trusted";
+        if (mode === "changed") hook.currentHash = "modified";
+      }
+      reply(id, { data: [{ hooks: [{ ...hook, source: "project", key: "project-hook" }, hook] }] });
+      break;
+    }
     case "initialized":
       initialized = true;
       break;
@@ -179,6 +193,9 @@ lines.on("line", report(({ id, method, params, result }) => {
         break;
       }
       assert.equal(params.approvalPolicy, "on-request");
+      if (process.env.FIXTURE_HOOK && process.env.FIXTURE_HOOK !== "missing") {
+        assert.deepEqual(params.config.hooks.state, { "session-hook": { trusted_hash: "original" } });
+      }
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
           false);
@@ -997,6 +1014,19 @@ describe("Codex app-server", () => {
     expect(connect.mock.calls[0][0]).toBe(workspace);
     expect(request).toHaveBeenCalledWith("thread/resume",expect.objectContaining({developerInstructions:"Frozen\n\nRules",cwd:workspace}));
   });
+
+  it.each(["trusted", "changed", "untrusted", "missing"])(
+    "only steers guarded sessions with the same trusted launch hook (%s)", async mode => {
+      const options = await fakeOptions("codex", {
+        providerEnv: { FIXTURE_USER_AGENT: "codex/0.180.0", FIXTURE_HOOK: mode },
+      });
+      const driver = keep(new CodexAppServerDriver({ ...options, args: [...options.args!, "app-server"] }));
+      const config = { workspacePath: workspace, beforeNativeAction: () => true };
+      const initial = await driver.createSession(config);
+      expect(initial.supportsSteer).toBe(mode === "trusted");
+      expect((await driver.resume(initial.id, config)).supportsSteer).toBe(mode === "trusted");
+    },
+  );
 
   it("can disable Codex steering by version", async()=>{
     vi.stubEnv("ENTRA_STEER_DENY","codex-app-server:active:0.178.0");

@@ -1,3 +1,4 @@
+import { createCodexToolGate } from "./codex-tool-gate.js";
 import { UsageCounter, type CounterSample } from "./runtime-capabilities.js";
 import { steerEnabled } from "./steer-policy.js";
 import { codexActions } from "./codex-actions.js";
@@ -71,9 +72,33 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     timer: NodeJS.Timeout;
   };
 
+  private readonly gates = new WeakMap<StdioRpc, Awaited<ReturnType<typeof createCodexToolGate>>>();
+
+  private async connectGuarded(workspace: string, config?: SessionConfig, deadline?: AbortSignal) {
+    const args = this.options.args ?? ["app-server"];
+    if (!args.includes("app-server") || this.options.isolationMode === "l3-docker" || this.options.isolationMode === "l2-sandbox") {
+      const connection = await super.connect(workspace, config, deadline);
+      connection.capabilities.supportsSteer = false;
+      return connection;
+    }
+    const gate = await createCodexToolGate();
+    try {
+      const connection = await super.connect(workspace, config, deadline, {
+        buildArgs: () => [...args, "-c", gate.flag],
+      });
+      void connection.rpc.exited.then(gate.close);
+      if (this.versions.has(connection.rpc)) this.gates.set(connection.rpc, gate);
+      else connection.capabilities.supportsSteer = false;
+      return connection;
+    } catch (error) {
+      gate.close();
+      throw error;
+    }
+  }
+
   private prepareConnection(workspace: string) {
     // No thread, prompt or MCP bearer token until the next run passes its access checks.
-    return super.connect(workspace).catch(() => undefined);
+    return this.connectGuarded(workspace).catch(() => undefined);
   }
 
   prepareNextTurn(id: string): void {
@@ -103,7 +128,9 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       const ready = await pending.connection;
       if (ready?.rpc.connected) return ready;
     }
-    return super.connect(workspace, config, deadline);
+    return workspace && config?.beforeNativeAction
+      ? this.connectGuarded(workspace, config, deadline)
+      : super.connect(workspace, config, deadline);
   }
 
   private deviceLogin?: Promise<CodexDeviceLogin>;
@@ -251,6 +278,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       throw Error("First reply requires a new private execution thread");
     const sandbox = mode === "read-only" ? "read-only"
       : mode === "workspace" || this.options.isolationMode === "l3-docker" ? "workspace-write" : "danger-full-access";
+    const gate = this.gates.get(rpc);
+    const hooks = await gate?.config(rpc, cwd);
     const params = {
       cwd,
       model: config.modelName ?? undefined,
@@ -267,6 +296,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         mcp_elicitations: true, rules: false, sandbox_approval: false, request_permissions: false, skill_approval: false,
       } } : mode === "full" || mode === "read-only" ? "never" : config.approvalPolicy ?? "on-request",
       config: {
+        ...(hooks && { hooks }),
         project_doc_max_bytes: 0,
         // Keep app-tool approval independent of shell and file permissions.
         ...(!config.disableRuntimeConnectors && { apps: { _default: {
@@ -287,6 +317,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       : rpc.request("thread/resume", { ...params, threadId: externalId, excludeTurns: true })));
     const id = asString(record(result.thread).id);
     if (!id) throw new Error("Codex did not return a thread ID");
+    // Keep ordinary prompts usable on older or policy-restricted installations.
+    const canSteer = !gate || (!!hooks && await gate.trusted(rpc, id, hooks.state));
     if (fork) {
       // Earlier servers may accept an unknown lastTurnId parameter and fork the whole thread.
       const history = record(await rpc.request("thread/turns/list", { threadId: id, limit: 1, sortDirection: "desc" }));
@@ -296,7 +328,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
       }
     }
     return {
-      externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
+      supportsSteer: canSteer, externalId: id, mcpServerNames: config.mcpServers?.map(({ name }) => name),
       state: { total: externalId === undefined && !fork ? zeroUsage() : undefined },
     };
   }
@@ -352,6 +384,8 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
     run.updateUsage(zeroUsage());
     run.counter = new UsageCounter(session.state.total);
     this.begin(session, run);
+    this.gates.get(session.rpc)?.check(() => session.rpc.connected && session.run === run &&
+      !run.interrupting && !run.pendingInputs.length && session.config.beforeNativeAction?.("preTool") !== false);
     run.started = session.rpc.request("turn/start", {
       threadId: session.handle.externalSessionId,
       input: content,

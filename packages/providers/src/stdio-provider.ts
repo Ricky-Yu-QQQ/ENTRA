@@ -132,7 +132,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
 
   protected abstract handshake(rpc: StdioRpc, config?: SessionConfig): Promise<ProviderCapabilities>;
   protected abstract openNativeSession(rpc: StdioRpc, config: SessionConfig, cwd: string, externalId?: string, fork?: NativeForkPoint):
-    Promise<{ externalId: string; state: State; mcpServerNames?: readonly string[] }>;
+    Promise<{ externalId: string; state: State; supportsSteer?: boolean; mcpServerNames?: readonly string[] }>;
   protected abstract onNotification(session: LiveSession<Run, State>, method: string, params: RpcRecord): void;
   protected abstract onRequest(session: LiveSession<Run, State>, id: RequestId, method: string, params: RpcRecord): void;
 
@@ -227,7 +227,7 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
         isolatedHomeDir: home,
         supportsResume: capabilities.supportsResume,
         supportsMediaInput: capabilities.supportsMediaInput,
-        supportsSteer: capabilities.supportsSteer,
+        supportsSteer: native.supportsSteer === false ? false : capabilities.supportsSteer,
         ...(native.mcpServerNames?.length ? { mcpServerNames: native.mcpServerNames } : {}),
         agentId: config.agentId,
         compactionEpoch: config.compactionEpoch ?? 0,
@@ -248,8 +248,8 @@ export abstract class StdioProvider<Run extends ProviderRun, State> implements A
 
   protected sessionLaunch(_config: SessionConfig): SessionLaunch { return {}; }
 
-  protected async connect(workspace?: string, config?: SessionConfig, deadline?: AbortSignal) {
-    const launch = config && this.sessionLaunch(config);
+  protected async connect(workspace?: string, config?: SessionConfig, deadline?: AbortSignal,
+    launch = config && this.sessionLaunch(config)) {
     const { target, hostCwd, env, cleanup, cwd, home, sandboxed, executableSource } =
       await this.prepareProcess(workspace, launch?.buildArgs, launch?.providerEnv);
     const rpc = new StdioRpc(target, hostCwd, env, this.provider !== "codex", this.options.requestTimeoutMs ?? 30_000,
