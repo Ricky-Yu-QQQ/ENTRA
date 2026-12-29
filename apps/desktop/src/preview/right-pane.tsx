@@ -190,6 +190,12 @@ export function RightPane(p: {
     return articleTitle || item.displayName || item.name;
   };
 
+  const titleWithMetadata = () => {
+    const bytes = preview.loaded()?.sizeBytes ?? preview.entry()?.sizeBytes;
+    return [currentTitle(), modeLabel(preview.mode()), bytes === undefined ? undefined : formatBytes(bytes),
+      preview.headerControls().extraMeta].filter(Boolean).join(" · ");
+  };
+
   const lineRangeLabel = () => {
     const range = preview.entry()?.lineRange;
     if (!range) return "";
@@ -339,12 +345,6 @@ export function RightPane(p: {
             <section class="right-pane-preview" role="region" aria-label={currentTitle()}>
               <header class="right-pane-header">
                 <div class="right-pane-header-main">
-                  <Show when={p.hasInspector}>
-                    <button type="button" class="right-pane-back" onClick={() => preview.close()}>
-                      <ArrowLeft size={14} aria-hidden="true" />
-                      <span>{t("返回设置", "Back to settings")}</span>
-                    </button>
-                  </Show>
                   <Show when={preview.canGoBack() || preview.canGoForward()}>
                     <div class="right-pane-history">
                       <IconButton
@@ -362,17 +362,8 @@ export function RightPane(p: {
                     </div>
                   </Show>
                   <div class="right-pane-title-group">
-                    <h2 class="right-pane-title" title={currentTitle()}>{currentTitle()}</h2>
+                    <h2 class="right-pane-title" title={titleWithMetadata()}>{currentTitle()}</h2>
                     <div class="right-pane-meta">
-                      <span class="right-pane-pill">{modeLabel(preview.mode())}</span>
-                      <Show when={(preview.loaded()?.sizeBytes ?? item.sizeBytes) !== undefined}>
-                        <span class="right-pane-pill right-pane-mono">
-                          {formatBytes(preview.loaded()?.sizeBytes ?? item.sizeBytes!)}
-                        </span>
-                      </Show>
-                      <Show when={preview.headerControls().extraMeta}>
-                        {(meta) => <span class="right-pane-pill right-pane-mono">{meta()}</span>}
-                      </Show>
                       <Show when={lineRangeLabel()}>
                         {(label) => <span class="preview-line-badge">{label()}</span>}
                       </Show>
@@ -385,10 +376,24 @@ export function RightPane(p: {
                   </div>
                 </div>
 
+                <div class="right-pane-window-actions">
+                  <IconButton
+                    icon={preview.fullscreen() ? Minimize : Maximize}
+                    label={preview.fullscreen() ? t("还原分栏", "Restore split view") : t("展开至主工作区", "Expand preview")}
+                    active={preview.fullscreen()}
+                    onClick={() => preview.toggleFullscreen()}
+                  />
+                  <IconButton
+                    icon={X}
+                    label={t("关闭预览", "Close preview")}
+                    onClick={() => preview.close()}
+                  />
+                </div>
                 <div class="right-pane-header-actions">
                   <Show when={preview.headerControls().modeSwitch}>
                     {(controls) => <div class="right-pane-mode-slot">{controls()}</div>}
                   </Show>
+                  <div class="preview-source-actions" />
                   <IconButton
                     icon={copied() ? Check : Copy}
                     label={copied() ? t("已复制", "Copied") : (preview.headerControls().copyLabel ?? t("复制", "Copy"))}
@@ -446,7 +451,9 @@ export function RightPane(p: {
                   </Show>
                   <Show when={item.sourcePath}>
                     {(path) => (
-                      <>
+                      <details class="preview-more">
+                        <summary aria-label={t("更多操作", "More actions")}>···</summary>
+                        <div>
                         <IconButton
                           icon={ExternalLink}
                           label={nativeLocalActions()
@@ -463,20 +470,10 @@ export function RightPane(p: {
                           disabled={!nativeLocalActions()}
                           onClick={() => handleReveal(path())}
                         />
-                      </>
+                        </div>
+                      </details>
                     )}
                   </Show>
-                  <IconButton
-                    icon={preview.fullscreen() ? Minimize : Maximize}
-                    label={preview.fullscreen() ? t("退出全屏", "Exit fullscreen") : t("全屏聚焦", "Fullscreen")}
-                    active={preview.fullscreen()}
-                    onClick={() => preview.toggleFullscreen()}
-                  />
-                  <IconButton
-                    icon={X}
-                    label={t("关闭预览", "Close preview")}
-                    onClick={() => preview.close()}
-                  />
                 </div>
               </header>
 
@@ -507,7 +504,9 @@ export function RightPane(p: {
                             fallback={<p class="right-pane-error error" role="alert">{preview.loadError()!.message}</p>}
                           >
                             <div class="preview-error-panel right-pane-error-wrap">
-                              <p class="error" role="alert">{preview.loadError()!.message}</p>
+                              <p class="error" role="alert">{preview.loadError()!.status === 403
+                                ? t("无权预览此文件", "File access denied")
+                                : t("未找到文件", "File not found")}</p>
                               <p class="preview-error-reason">
                                 {preview.loadError()!.status === 403
                                   ? t("该文件超出当前允许的预览范围。", "This file is outside the allowed preview scope.")

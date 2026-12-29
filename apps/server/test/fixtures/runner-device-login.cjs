@@ -84,7 +84,7 @@ if (agyUsage) {
   let selectedModel = "";
   let selectedEffort = agy ? "high" : "";
   let workspaceExecution, codexMcp, appApproval, runtimeMode;
-  let heldForSteer;
+  let heldForSteer, ackDuringSteer;
   let pendingApproval;
   let streamTimer;
   const grokModels = [
@@ -352,6 +352,14 @@ if (agyUsage) {
         reply({ data: readTurns(params.threadId).slice(-1) });
         break;
       case "turn/steer": {
+        if (ackDuringSteer) {
+          const resume = ackDuringSteer;
+          ackDuringSteer = undefined;
+          resume();
+          // Deliver the first MCP ack while the steer decision is still pending.
+          setTimeout(() => send({ id, error: { code: -32602, message: "Busy fixture turn" } }), 200);
+          break;
+        }
         if (!heldForSteer || heldForSteer.turnId !== params.expectedTurnId || heldForSteer.threadId !== params.threadId) {
           send({ id, error: { code: -32602, message: "No matching active fixture turn" } });
           break;
@@ -675,6 +683,17 @@ if (agyUsage) {
           heldForSteer = { ...scope, complete: () => complete("收到，6 条命令都已通过。", "steer-reply") };
           break;
         }
+        if (lines.includes("Fixture Markdown continuation")) {
+          const scope = { threadId: params.threadId, turnId: turn.id };
+          notify("item/started", { ...scope, item: { id: "first", type: "agentMessage", phase: "final_answer" } });
+          emitDelta("检查 **前", "first");
+          heldForSteer = { ...scope, complete: text => {
+            emitDelta("半段**。", "first");
+            notify("item/started", { ...scope, item: { id: "correction", type: "userMessage", content: [{ type: "text", text }] } });
+            complete("已调整方向", "second");
+          } };
+          break;
+        }
         const steerMode = lines.find(line => line.startsWith("Fixture reply boundary "));
         if (steerMode) {
           const key = index => steerMode.endsWith("missing") ? undefined : steerMode.endsWith("same") ? "same" : "part-" + index;
@@ -685,7 +704,8 @@ if (agyUsage) {
           } };
           break;
         }
-        if (lines.includes("Fixture uninterrupted answer")) {
+        if (lines.includes("Fixture uninterrupted answer") || lines.includes("Fixture ack during refused steer")) {
+          if (lines.includes("Fixture ack during refused steer")) await new Promise(resolve => { ackDuringSteer = resolve; });
           await acknowledge("我会核对对话上下文。");
           emitDelta("此时 Bot", "continuous");
           askForApproval("Finish the answer", () => complete(" B 应该知道完整的上下文。", "continuous"));
@@ -815,7 +835,10 @@ if (agyUsage) {
           const tool = { type: "commandExecution", id: "long-check", command: "fixture-check" };
           notify("item/started", { ...scope, item: { ...tool, status: "inProgress" } });
           let pending;
-          heldForSteer = { ...scope, complete: text => { pending = text; } };
+          heldForSteer = { ...scope, complete: text => {
+            pending = text;
+            notify("item/started", { ...scope, item: { id: "summary-correction", type: "userMessage", content: [{ type: "text", text }] } });
+          } };
           askForApproval("Finish the summary", () => {
             notify("item/completed", { ...scope, item: { ...tool, status: "completed", aggregatedOutput: "done" } });
             heldForSteer = undefined;

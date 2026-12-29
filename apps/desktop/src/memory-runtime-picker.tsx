@@ -18,16 +18,17 @@ export type MemoryRuntimeModel = {
   free?: boolean;
 };
 
-export type MemoryUnavailableReason = "unsupported_platform" | "runtime_unavailable" | "isolation_unavailable" | "no_models";
+export type MemoryUnavailableReason = "auth_required" | "unsupported_platform" | "runtime_unavailable" | "isolation_unavailable" | "no_models";
 
 type MemoryRuntimesResponse = {
   models: MemoryRuntimeModel[];
   reason?: MemoryUnavailableReason;
+  unavailable?: Record<string, MemoryUnavailableReason>;
 };
 
 export type MemoryCatalogState =
   | { status: "loading"; models: MemoryRuntimeModel[] }
-  | { status: "ready"; models: MemoryRuntimeModel[]; reason?: MemoryUnavailableReason }
+  | ({ status: "ready" } & MemoryRuntimesResponse)
   | { status: "offline"; models: MemoryRuntimeModel[] }
   | { status: "forbidden"; models: MemoryRuntimeModel[] }
   | { status: "unsupported_daemon"; models: MemoryRuntimeModel[] }
@@ -73,6 +74,7 @@ export function createMemoryCatalog(target: () => { hostId: string; online: bool
           status: "ready",
           models: response.models ?? [],
           reason: response.reason,
+          unavailable: response.unavailable,
         };
       } catch (error) {
         return classifyMemoryError(error);
@@ -156,10 +158,14 @@ function memoryStatusText(state: MemoryCatalogState, hostPlatform?: WorkspaceHos
     short: t("读取失败", "Load failed"),
     detail: state.message,
   };
-  const reason = state.reason ?? (hostPlatform && hostPlatform !== "macos" ? "unsupported_platform" : "no_models");
+  const reason = state.reason ?? (hostPlatform === "other" ? "unsupported_platform" : "no_models");
   if (reason === "unsupported_platform") return {
     short: t("当前平台不支持", "Unsupported platform"),
     detail: t("当前主机平台暂不支持隔离后台记忆整理。", "Isolated background memory runs are not supported on this host platform."),
+  };
+  if (reason === "auth_required") return {
+    short: t("需要登录", "Sign-in required"),
+    detail: t("请在所属主机登录运行时后重试。", "Sign in to the runtime on the owning host and retry."),
   };
   if (reason === "runtime_unavailable") return {
     short: t("运行时未就绪", "Runtime unavailable"),
@@ -238,10 +244,20 @@ function MemoryStatusPanel(p: {
   );
 }
 
+function hostNotice(state: MemoryCatalogState, name?: string, platform?: WorkspaceHost["platform"]) {
+  const target = [name, platform].filter(Boolean).join(" · ") || t("此电脑", "This computer");
+  const unavailable = state.status === "ready" && state.unavailable?.["antigravity-acp"];
+  return [
+    t("所属主机 ", "Host ") + target,
+    unavailable && t("Antigravity 未通过独立登录与无工具隔离验证。", "Antigravity has no verified isolated sign-in and tool-free execution."),
+  ].filter(Boolean).join(" · ");
+}
+
 export function CreateMemoryRuntimePicker(p: {
   hostId: string;
   hostOnline: boolean;
   hostPlatform?: WorkspaceHost["platform"];
+  hostName?: string;
   providers: readonly ProviderProfile[];
   value?: ConversationRuntime | null;
   change(runtime: ConversationRuntime | null): void;
@@ -255,6 +271,7 @@ export function CreateMemoryRuntimePicker(p: {
   const label = () => t("记忆整理模型", "Memory model");
   const hasModels = () => state().status === "ready" && state().models.length > 0;
   const invalidSaved = () => !!p.value && state().status === "ready" && !isMemoryRuntimeAvailable(p.value, state().models);
+  const notice = () => hostNotice(state(), p.hostName ?? (p.hostId || undefined), p.hostPlatform);
   const status = () => memoryStatusText(state(), p.hostPlatform);
   const summaryValue = () => {
     if (p.value) {
@@ -283,7 +300,7 @@ export function CreateMemoryRuntimePicker(p: {
           </span>
         </button>
         <Show when={p.open}>
-          <MemoryStatusPanel id={panelId} status={state().status} saved={p.value} detail={status().detail}
+          <MemoryStatusPanel id={panelId} status={state().status} saved={p.value} detail={notice() + " · " + status().detail}
             disabled={p.disabled} retry={() => void refetch()} disable={() => p.change(null)} />
         </Show>
       </div>
@@ -302,7 +319,7 @@ export function CreateMemoryRuntimePicker(p: {
         onOpenChange={p.onOpenChange}
         triggerLabel={label()}
         summary={{ label: label(), value: summaryValue(), warning: invalidSaved() }}
-        statusNotice={invalidSaved() ? t("已选模型当前不可用，可重新选择或关闭。", "The selected model is unavailable. Choose another model or turn it off.") : undefined}
+        statusNotice={notice() + (invalidSaved() ? " · " + t("已选模型当前不可用，可重新选择或关闭。", "The selected model is unavailable. Choose another model or turn it off.") : "")}
         actions={
           <Show when={p.value}>
             <button type="button" disabled={p.disabled} onClick={() => p.change(null)}>{t("关闭", "Off")}</button>
@@ -331,6 +348,7 @@ export function AgentMemoryRuntimeRow(p: { w: Workspace; agent: Agent }) {
   const label = () => t("记忆整理模型", "Memory model");
   const hasModels = () => state().status === "ready" && state().models.length > 0;
   const invalidSaved = () => !!p.agent.memoryRuntime && state().status === "ready" && !isMemoryRuntimeAvailable(p.agent.memoryRuntime, state().models);
+  const notice = () => hostNotice(state(), host()?.name ?? remoteHostId(), host()?.platform);
   const status = () => memoryStatusText(state(), host()?.platform);
   const savedProvider = () => hostProviders().find((item) => item.id === p.agent.memoryRuntime?.providerId);
   const warningText = () => {
@@ -358,7 +376,7 @@ export function AgentMemoryRuntimeRow(p: { w: Workspace; agent: Agent }) {
     window.addEventListener("resize", resize);
     onCleanup(() => window.removeEventListener("resize", resize));
   });
-  createEffect(on(() => p.agent.id, () => {
+  createEffect(on(createMemo(() => p.agent.id), () => {
     setDialog(undefined);
     setSaveError("");
   }, { defer: true }));
@@ -411,7 +429,7 @@ export function AgentMemoryRuntimeRow(p: { w: Workspace; agent: Agent }) {
             title={label()} showHeader={false} close={close}>
             <Show when={hasModels()} fallback={
               <MemoryStatusPanel title={label()} close={close} status={state().status}
-                saved={p.agent.memoryRuntime} detail={status().detail} disabled={busy()}
+                saved={p.agent.memoryRuntime} detail={notice() + " · " + status().detail} disabled={busy()}
                 retry={() => void refetch()} disable={() => void apply(null)} />
             }>
               <RuntimeModelPicker
@@ -421,7 +439,7 @@ export function AgentMemoryRuntimeRow(p: { w: Workspace; agent: Agent }) {
                 change={setChoice}
                 close={close}
                 disabled={busy()}
-                statusNotice={invalidSaved() ? t("当前保存的模型已失效，可重新选择或关闭。", "The saved model is unavailable. Choose another model or turn it off.") : undefined}
+                statusNotice={notice() + (invalidSaved() ? " · " + t("当前保存的模型已失效，可重新选择或关闭。", "The saved model is unavailable. Choose another model or turn it off.") : "")}
                 actions={<>
                   <Show when={p.agent.memoryRuntime}>
                     <button type="button" disabled={busy()} onClick={() => void apply(null)}>{t("关闭", "Off")}</button>

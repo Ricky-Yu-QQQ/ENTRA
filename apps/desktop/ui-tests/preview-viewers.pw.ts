@@ -390,7 +390,7 @@ test("renders Diff, JSON, CSV/TSV, XSS-isolated SVG, and local PDF viewers with 
   await page.keyboard.press("Escape");
 
   await page.locator(".message-artifacts button", { hasText: "events.jsonl" }).click();
-  await expect(page.getByRole("region", { name: "events.jsonl" })).toContainText("JSON Lines");
+  await expect(page.getByRole("region", { name: "events.jsonl" }).getByRole("heading", { name: "events.jsonl" })).toHaveAttribute("title", /JSON Lines/u);
   await page.keyboard.press("Escape");
 
   // 3. CSV & TSV Viewers
@@ -1307,9 +1307,9 @@ test("covers edge cases: large diff truncation, diff without hunks, JSON paginat
 
   // 8. Local media stream 403 / 404 error panels with copy path
   await page.getByRole("button", { name: "denied.mp4" }).click();
-  await expect(page.getByRole("region", { name: "denied.mp4" }).getByRole("alert")).toHaveText("Stream access denied");
+  await expect(page.getByRole("region", { name: "denied.mp4" }).getByRole("alert")).toHaveText("无权预览此文件");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "missing.mp4" }).click();
-  await expect(page.getByRole("region", { name: "missing.mp4" }).getByRole("alert")).toHaveText("Stream missing");
+  await expect(page.getByRole("region", { name: "missing.mp4" }).getByRole("alert")).toHaveText("未找到文件");
   await page.keyboard.press("Escape");
 });

@@ -1,5 +1,6 @@
+import { Portal } from "solid-js/web";
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import { highlightCode, languageForFileName, splitHighlightedLines, type LineRange } from "../code-highlight";
+import { MAX_HIGHLIGHT_BYTES, highlightCode, languageForFileName, splitHighlightedLines, type LineRange } from "../code-highlight";
 import { Check, ChevronDown, ChevronUp, Quote, Search, WrapText, X } from "../icons";
 import { t } from "../preferences";
 import { shouldIgnorePreviewShortcut } from "./layout";
@@ -111,7 +112,14 @@ export function CodeViewerView(p: {
   const truncatedInfo = createMemo(() => truncateDisplayText(p.text));
   const language = createMemo(() => p.language ?? languageForFileName(p.name));
   const normalized = createMemo(() => truncatedInfo().text.replaceAll("\r\n", "\n").replace(/\n$/u, ""));
-  const highlighted = createMemo(() => highlightCode(normalized(), language()));
+  const highlighted = createMemo(() => {
+    const text = normalized();
+    // Keep a Markdown heading's scope on its own line, even for incomplete emphasis.
+    if (language() === "markdown" && encoder.encode(text).length <= MAX_HIGHLIGHT_BYTES) {
+      return { highlighted: true, html: text.split("\n").map(line => highlightCode(line, "markdown").html).join("\n") };
+    }
+    return highlightCode(text, language());
+  });
   const allLines = createMemo(() => splitHighlightedLines(highlighted().html));
   const totalLines = () => allLines().length;
 
@@ -123,7 +131,8 @@ export function CodeViewerView(p: {
     );
   };
   const [visibleLimit, setVisibleLimit] = createSignal(initialVisible());
-  const [wrapped, setWrapped] = createSignal(false);
+  const [wrapped, setWrapped] = createSignal(language() === "markdown" || !language() || language() === "text");
+  const [toolbar, setToolbar] = createSignal<HTMLElement>();
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [searchQuery, setSearchQuery] = createSignal("");
   const [matchCount, setMatchCount] = createSignal(0);
@@ -296,12 +305,10 @@ export function CodeViewerView(p: {
   });
 
   return (
-    <div class="preview-code-shell">
-      <div class="preview-code-toolbar">
-        <div class="preview-code-toolbar-meta">
-          <span class="preview-code-lang">{language() || "text"}</span>
-          <span class="preview-code-lines">{totalLines()} {t("行", "lines")}</span>
-        </div>
+    <div class="preview-code-shell" ref={el => onMount(() => {
+      setToolbar(el.closest(".right-pane-preview")?.querySelector<HTMLElement>(".preview-source-actions") ?? el);
+    })}>
+      <Show when={toolbar()}>{target => <Portal mount={target()}>
         <div class="preview-code-toolbar-actions">
           <Show when={selectionQuote() && p.insertToDraft}>
             <button
@@ -336,7 +343,7 @@ export function CodeViewerView(p: {
             <Search size={13} aria-hidden="true" />
           </button>
         </div>
-      </div>
+      </Portal>}</Show>
 
       <Show when={truncatedInfo().truncated}>
         <div class="preview-notice-banner" role="status">

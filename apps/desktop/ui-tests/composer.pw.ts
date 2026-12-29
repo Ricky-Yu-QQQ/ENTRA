@@ -99,6 +99,29 @@ test("runs queued user input before an earlier workspace completion triggers its
     .toHaveText([/正在等待工作台结果。/, /新要求已单独记录/, /正在汇总原始证据，汇总完成。/]);
 });
 
+test("keeps split Markdown in the original item across a correction and reload", async ({ page, request }) => {
+  const parent = page.url().split("/").at(-1);
+  const side = await request.post(`/api/conversations/${parent}/side-threads`, { data: { title: "分段验证" } });
+  await page.goto("/#chat/" + (await side.json()).conversation.id);
+  await page.reload();
+  await expect(page.locator(".chat-workspace-title")).toBeVisible();
+  const editor = page.locator(".composer textarea");
+  const feed = page.locator(".transcript");
+  await editor.fill("Fixture Markdown continuation");
+  await editor.press("Enter");
+  await expect(feed).toContainText("检查");
+  await editor.fill("调整方向");
+  await editor.press("Control+Enter");
+  const check = async () => {
+    await expect(feed.locator("strong", { hasText: "前半段" })).toHaveCount(1);
+    await expect(feed.locator("article.assistant").filter({ hasText: "已调整方向" })).toHaveCount(1);
+  };
+  await check();
+  await expect(feed.locator(".streaming")).toHaveCount(0);
+  await page.reload();
+  await check();
+});
+
 for (const mode of ["same", "missing", "different"]) {
   test("separates consecutive accepted follow-ups with " + mode + " item IDs", async ({ page, request }) => {
     const parent = page.url().split("/").at(-1);
@@ -733,6 +756,13 @@ test("keeps text paste and ordinary newlines, including fenced Markdown and a se
     await editor.press("End");
     await editor.press("Shift+Enter");
     await expect(editor).toHaveValue(expected);
+  }
+  for (const suffix of ["乙", " ", "\n下一行", "\n2. 原项", ""]) {
+    await editor.fill("1. 甲" + suffix);
+    await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(4, 4));
+    await editor.press("Shift+Enter");
+    await expect(editor).toHaveValue("1. 甲\n2. " + suffix);
+    expect(await editor.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd])).toEqual([8, 8]);
   }
   await editor.fill("1. 保留");
   await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(3, 4));
@@ -1463,7 +1493,7 @@ test("opens only the clicked local absolute reference without granting inline ac
     await expect(photo).toHaveAttribute("title",/File access denied/,{timeout:15000});
     await reply.getByRole("button",{name:"缺失"}).click();
     const missingDialog = page.getByRole("region", { name: "报告 test.md.missing" });
-    await expect(missingDialog.getByRole("alert")).toHaveText("File not found");
+    await expect(missingDialog.getByRole("alert")).toHaveText("未找到文件");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await missingDialog.getByRole("button", { name: "复制路径" }).click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(file + ".missing");
@@ -1505,7 +1535,7 @@ test("never retries remote message files locally on denial, absence or disconnec
     expect(local).toEqual([]);
     if (status === 403 || status === 404) {
       const dialog = page.locator(".right-pane-preview");
-      await expect(dialog.getByRole("alert")).toHaveText("File unavailable");
+      await expect(dialog.getByRole("alert")).toHaveText(status === 403 ? "无权预览此文件" : "未找到文件");
       await expect(dialog.getByRole("button", { name: "复制路径" })).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();

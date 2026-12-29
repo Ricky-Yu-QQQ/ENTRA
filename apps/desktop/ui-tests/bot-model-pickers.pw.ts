@@ -27,7 +27,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
     if (memoryStatus !== 200) {
       return route.fulfill({ status: memoryStatus, json: { message: memoryStatus === 403 ? "Admin credentials required" : "Fixture memory read error" } });
     }
-    return route.fulfill({ json: memoryReason ? { models: [], reason: memoryReason } : { models: memoryModels } });
+    return route.fulfill({ json: memoryReason ? { models: [], reason: memoryReason } : { models: memoryModels, unavailable: { "antigravity-acp": "isolation_unavailable" } } });
   });
   await page.route("**/api/agents/workspace-create", async (route) => {
     const body = route.request().postDataJSON();
@@ -99,6 +99,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await memTrigger.scrollIntoViewIfNeeded();
   await expect(memTrigger).toBeInViewport({ ratio: 1 });
   await memTrigger.click();
+  await expect(mainPanel.locator(".memory-runtime-notice")).toContainText("Antigravity");
   const memSearch = mainPanel.getByRole("searchbox", { name: "搜索模型" });
   await memSearch.fill("fast");
   await mainPanel.getByRole("button", { name: "Codex Fast", exact: true }).click();
@@ -130,6 +131,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   // Edit A -> B via Agent Details popup, verifying save failure keeps original value first.
   await memRow.click();
   const popup = page.getByRole("dialog", { name: "记忆整理模型" });
+  await expect(popup.locator(".memory-runtime-notice")).toContainText("所属主机");
   await popup.getByRole("button", { name: "Codex Deep", exact: true }).click();
   await popup.getByRole("slider", { name: "推理强度" }).press("End");
   failSave = true;
@@ -158,6 +160,13 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await expect(memRow).toContainText(/codex-deep.*高.*不可用/);
   await memRow.click();
   await expect(popup.locator(".memory-runtime-notice")).toContainText("已失效");
+  // An event can refresh the roster without switching the selected Bot.
+  const added = await request.post("/api/agents", {
+    data: { name: "目录刷新验收", providerId: "codex-app-server", modelName: "codex-fast", greetingLanguage: "zh-CN" },
+  });
+  expect(added.ok()).toBeTruthy();
+  await expect(page.locator(".chat-list")).toContainText("目录刷新验收");
+  await expect(popup.locator(".memory-runtime-notice")).toContainText("已失效");
   await popup.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(popup).toBeHidden();
   await expect(memRow).toContainText("关闭");
@@ -177,10 +186,11 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   memoryModels = [];
   for (const [reason, expected] of [
     ["unsupported_platform", "当前平台不支持"],
+    ["auth_required", "需要登录"],
     ["runtime_unavailable", "运行时未就绪"],
     ["isolation_unavailable", "隔离能力不可用"],
     ["no_models", "无可选模型"],
-    [undefined, process.platform === "darwin" ? "无可选模型" : "当前平台不支持"],
+    [undefined, process.platform === "win32" ? "当前平台不支持" : "无可选模型"],
   ] as const) {
     memoryReason = reason;
     await page.reload();
@@ -204,6 +214,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await page.reload();
   await expect(memRow).toContainText("读取失败");
   await memRow.click();
+  await expect(popup.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   memoryStatus = 200;
   await popup.getByRole("button", { name: "重试", exact: true }).click();
   await expect(popup.getByRole("button", { name: "Codex Fast", exact: true })).toBeVisible();

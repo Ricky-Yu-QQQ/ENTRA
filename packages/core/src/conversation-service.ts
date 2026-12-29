@@ -62,6 +62,7 @@ export interface RunMcpContext {
   userId: string;
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
+  pendingSteerRefusal?(): Promise<boolean> | undefined;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
   connectorFence?: () => () => boolean;
   requestConnectorApproval(request: LocalApproval, signal: AbortSignal, remember?: () => void): Promise<boolean>;
@@ -188,8 +189,9 @@ interface Execution {
   home: string;
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
+  correction?: string;
+  steerRefused?: Promise<boolean>;
   backgroundInput?: boolean;
-  preempted?: "preempted_by_user";
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
   channelSteerDeclined?: boolean;
@@ -868,17 +870,8 @@ export class ExecutionCoordinator {
       if (!current.activeRunId) this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
       return queueReceipt(task);
     });
-    const preemptForUser = async <T>(receipt:T, rejected=false) => {
-      // A text follow-up cannot implicitly dismiss a human decision.
-      if (active && this.database.getTaskRun(active.run.id)?.status === "WAITING_APPROVAL") return receipt;
-      if (active && !promotion && mode !== "queue" && !active.formal?.final && !active.completion && !active.cancellation &&
-          (rejected || !active.provider.steer || active.handle?.supportsSteer===false || (active.backgroundInput && !active.acceptedMainInput))) {
-        active.preempted = "preempted_by_user";
-        await this.cancelRun(active.run.id);
-      }
-      return receipt;
-    };
-    if (queueOnly) return preemptForUser(enqueue(attachments()));
+    // Queuing never cancels an in-flight response, even before its approval is visible.
+    if (queueOnly) return enqueue(attachments());
     if (active?.provider.steer && !active.submitted && !active.cancellation && canAppend()) {
       await active.startup;
     }
@@ -907,17 +900,31 @@ export class ExecutionCoordinator {
       // Some transports deliver the acknowledgement and the next delta in one read.
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
+      const priorCorrection = active.correction;
+      // Only a definitive refusal permits a racing receipt for the original input.
+      let refused = false;
+      let settle!: (refused: boolean) => void;
+      active.steerRefused = new Promise<boolean>(resolve => { settle = resolve; });
+      active.correction = requestId;
       active.steerEvents = events;
       try {
         let accepted = false;
         try {
           await active.provider.steer(active.handle.id, {
             runId: active.run.id, text: withReplyContext(content, replyTo),
+            onInputConsumed: () => {
+              if (active.correction === requestId) active.correction = undefined;
+            },
             attachments: inputFiles.map(({ content, mimeType }) => ({ type: "image", data: content.toString("base64"), mimeType })),
           });
           accepted = true;
         } catch (error) {
-          if (!(error instanceof SteerUnavailableError)) {
+          // A definitive refusal leaves the original turn and any manual decision intact.
+          if (error instanceof SteerUnavailableError) {
+            active.correction = priorCorrection;
+            refused = !priorCorrection;
+          }
+          else {
             this.journal.commit(append => append(taskUpdatedEvent(reservation)));
             return queueReceipt(reservation);
           }
@@ -949,9 +956,11 @@ export class ExecutionCoordinator {
         }
       } finally {
         active.steerEvents = undefined;
+        active.steerRefused = undefined;
+        settle(refused);
         for (const event of events) this.receiveProviderEvent(active, event);
       }
-      return preemptForUser(this.journal.commit(append => {
+      return this.journal.commit(append => {
         const saved = this.database.upsertTask({...reservation, status:"QUEUED", errorMessage:null,
           updatedAt:new Date().toISOString(), checkpointJson:JSON.stringify({...checkpoint,steerUnsupported:true})});
         append(taskUpdatedEvent(saved));
@@ -962,9 +971,9 @@ export class ExecutionCoordinator {
         if (!this.database.getConversation(conversationId)?.activeRunId)
           this.database.afterCommit(() => this.options.onConversationReleased?.(conversationId));
         return queueReceipt(saved);
-      }),true);
+      });
     }
-    return preemptForUser(enqueue(attachments()));
+    return enqueue(attachments());
   }
 
   private queuedReplyContext(conversation: Conversation, queued?: QueuedPrompt) {
@@ -1191,7 +1200,7 @@ export class ExecutionCoordinator {
   beforeDispatch(run: TaskRun) {
     const current = this.active.get(run.id);
     if (current?.channelDelivery) this.options.channels?.beforeDispatch(run);
-    else if (current?.steerEvents)
+    else if (current?.steerEvents || current?.correction)
       throw new ServiceError(409, "No task created. Wait for the incoming user input before dispatching.");
     else if (current?.pendingDispatchInput) {
       const message = this.database.getMessage(current.pendingDispatchInput);
@@ -1264,6 +1273,13 @@ export class ExecutionCoordinator {
       throw new ServiceError(409, "Another approval decision is being delivered");
     }
 
+    const checkDecision = () => {
+      if (approved && (execution.steerEvents || execution.correction || !execution.historyScope ||
+          !this.canUseRun(execution, execution.historyScope.key, true))) {
+        throw new ServiceError(409, "This action needs a current, authorized turn before approval.");
+      }
+    };
+    checkDecision();
     const decision = approved ? "approved" : "rejected";
     const local = execution.localApprovals?.get(previous.idempotencyKey);
     if (rememberConnector) {
@@ -1292,6 +1308,7 @@ export class ExecutionCoordinator {
     const events: ProviderEvent[] = [];
     const promise = Promise.resolve().then(async () => {
       try {
+        checkDecision();
         try {
           await resolve.call(execution.provider, sessionId, providerApprovalId, decision, ...(answers ? [answers] : []));
         } catch (cause) {
@@ -1401,7 +1418,9 @@ export class ExecutionCoordinator {
               }
             }),
           }),
-          authorize: (call) => this.canUseRun(execution, accessKey, call),
+          pendingSteerRefusal: () => execution.steerRefused,
+          authorize: (call) => this.canUseRun(execution, accessKey, call) &&
+            (!call || (!execution.steerEvents && !execution.correction)),
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {
             toolName: forgetMemoryApprovalTool, summary: "Forget memory?", commandOrArgs: "", riskLevel: "high",
           }, signal, request),
@@ -1501,8 +1520,9 @@ export class ExecutionCoordinator {
           workspaceInbox?.request?.manual
         ));
       const config: SessionConfig = {
-        beforeNativeAction: () => {
-          if (!this.isActive(execution) || execution.cancellation || execution.completion) return false;
+        beforeNativeAction: phase => {
+          if (phase !== "request" && (execution.steerEvents || execution.correction)) return false;
+          if (!this.canUseRun(execution, accessKey, false)) return false;
           try {
             if (execution.mcp?.server.name === "entra") this.options.checkNativeAction?.(run);
             return true;
@@ -1819,7 +1839,9 @@ export class ExecutionCoordinator {
           });
           return;
         }
-        const boundary = execution.replyBoundary;
+        // A native final item can continue after the steer acknowledgement.
+        // Older streams without a phase may reuse an ID for separate answers.
+        const boundary = event.phase === "final_answer" && event.itemId ? undefined : execution.replyBoundary;
         const itemId = boundary ? JSON.stringify([boundary, event.itemId ?? ""]) : event.itemId ?? "";
         if (boundary && payload.type === "message_delta") payload.itemId = itemId;
         const reply = execution.replies.get(itemId);
@@ -2020,7 +2042,7 @@ export class ExecutionCoordinator {
     if (!this.isActive(execution)) return;
     const { type } = outcome;
     const error = type === "run_failed" ? outcome.error : undefined;
-    const stopReason = type === "run_finished" ? outcome.stopReason : type==="run_cancelled" ? execution.preempted : undefined;
+    const stopReason = type === "run_finished" ? outcome.stopReason : undefined;
     const status = terminalStatuses[type];
     const now = new Date(Math.max(Date.now(), Date.parse(run.startedAt) + 1)).toISOString();
     const artifacts = execution.privateReview ? [] : outcome.artifacts ?? run.artifacts;
@@ -2103,12 +2125,7 @@ export class ExecutionCoordinator {
           accessKey: scope.key, historyAfterSeq: scope.floor, recall: JSON.stringify(execution.recall ?? []),
         });
       }
-      if (status==="CANCELLED" && execution.preempted &&
-          ((execution.assistantRequest && savedTask.source==="chat") || this.options.workspaceInteraction?.(run)?.kind==="received") && !execution.channelDelivery && !execution.formal?.final &&
-          !this.database.listExternalActions(savedTask.id).length) {
-        const deferred = this.database.upsertTask({...savedTask,status:"QUEUED",errorMessage:null});
-        append(taskUpdatedEvent(deferred,run.id));
-      } else this.options.assistantMessaging?.settle(savedTask, append);
+      this.options.assistantMessaging?.settle(savedTask, append);
       this.options.channels?.settle(savedTask, append, execution.explicitChannel ? undefined : content);
       this.recordSkillOutcome(execution, status, content);
       const conversation = this.database.getConversation(run.conversationId)!;

@@ -284,7 +284,9 @@ ENTRA 为 Codex 会话设置 `project_doc_max_bytes: 0`，为 Grok ACP 会话设
 - **权威隔离铁律**：项目级权威约束以版本化项目文件（如 `ARCHITECTURE.md`、`AGENTS.md`）为准，**禁止自动学习或 Dream Agent 覆盖权威约束**。
 
 ### 7.3 Dream Agent（后台记忆整理）
-- **运行方式**：事件触发 + 定时触发，使用独立的轻量级后台模型，不启动完整 Coding CLI。
+- **运行方式**　事件或定时任务在 Bot 所属主机触发整理。模型候选、修改和关闭由该主机校验管理员权限。隔离探测失败时保留设置，禁止回退到普通会话。
+- **Codex**　后台执行使用临时 Home 和空目录。macOS 依赖 Seatbelt。Linux x64 和 arm64 需要允许用户命名空间、安装 `/usr/bin/bwrap`、带 ctypes 的 `/usr/bin/python3`，并启用 Landlock ABI 4 或更新版本。探测只允许连接测试端口，正常执行只允许 TCP 端口 `443`，其他端口的代理不可用。
+- **Antigravity**　所属主机可通过 `memoryAdapters` 提供独立后台实现。列出候选、保存和使用前均检查 `probeIsolation` 返回的临时 Home、禁用工具和无工作区访问三项能力。普通 `agy acp` 的宿主登录不能证明这些能力，默认安装未提供此适配器。
 - **强制闭环**：`收集近期 Transcript` → `检索现有记忆` → `生成变更提案` → **`证据复核`（每条增删改必须附来源 Transcript 引用）** → `乐观锁/版本并发检查` → `写入并记录变更审计`。
 - **安全边界**：复核不通过不写入；人工编辑绝对优先于自动整理；禁止根据时间推测计划已完成；禁止将 `agent.private` 自动升格为 `user.public` 或 `project.shared`。
 

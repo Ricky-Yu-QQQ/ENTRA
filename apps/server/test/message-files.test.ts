@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,20 +30,26 @@ it("requires a matching message, authorized real path and safe inline type", asy
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
-it("resolves the persisted assistant reply through the admin API and never accepts a substituted URL", async () => {
+it.each([false, true])("resolves only verified assistant links through the admin API (worktrees=%s)", async worktrees => {
   const { createEntraServer } = await import("../src/app.js");
   const { vi } = await import("vitest");
-  const root=mkdtempSync(join(tmpdir(),"entra-test-"));
-  vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",root);
-  const app=createEntraServer({dataDir:join(root,"data"),simulatedProviders:true,worktrees:false,dreamIntervalMs:0});
+  const root=realpathSync(mkdtempSync(join(tmpdir(),"entra-test-")));
+  const repository = join(root, "project");
+  mkdirSync(repository);
+  if (worktrees) {
+    execFileSync("git", ["init", "-q"], {cwd:repository});
+    execFileSync("git", ["-c","user.name=Fixture","-c","user.email=test@example.org","commit","--allow-empty","-qm","Initial"], {cwd:repository});
+  }
+  vi.stubEnv("ENTRA_MESSAGE_FILE_ROOTS",worktrees ? "" : root);
+  const app=createEntraServer({dataDir:join(root,"data"),simulatedProviders:true,worktrees,localDebug:false,dreamIntervalMs:0});
   const call=(route:string,payload?:object)=>app.inject({url:"/api/"+route,method:payload?"POST":"GET",payload,
     headers:{authorization:"Bearer "+app.authToken}});
   try {
     await app.ready();
-    const file=join(root,"报告.txt");
+    const file=join(repository,"报告.txt");
     writeFileSync(file,"verified");
     const url=(await import("node:url")).pathToFileURL(file).href;
-    const {conversation}=(await call("agents",{name:"files",providerId:"simulated",greetingLanguage:"en"})).json();
+    const {conversation}=(await call("agents",{name:"files",workspacePath:repository,providerId:"simulated",greetingLanguage:"en"})).json();
     const path="conversations/"+conversation.id;
     const submitted=await call(path+"/prompt",{content:"[x]("+url+")"});
     expect(submitted.statusCode).toBe(202);
@@ -57,7 +65,7 @@ it("resolves the persisted assistant reply through the admin API and never accep
     expect(message).toMatchObject({role:"assistant",runId});
     const {EntraDatabase}=await import("@entra/storage");
     const db=new EntraDatabase(join(root,"data","entra.sqlite"));
-    try { db.upsertMessage({...db.getMessage(message.id)!,content:"[x]("+url+")"}); } finally { db.close(); }
+    try { if (worktrees) expect(db.getTaskRun(runId)?.worktreePath).toBeTruthy(); db.upsertMessage({...db.getMessage(message.id)!,content:"[x]("+url+")"}); } finally { db.close(); }
     const payload={messageId:message.id,url,inline:false};
     expect((await call("message-files",{...payload,url:url+".txt"})).statusCode).toBe(403);
     const res=await call("message-files",payload);

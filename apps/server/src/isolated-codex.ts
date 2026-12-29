@@ -560,6 +560,46 @@ const flags = [
   ].flatMap((f) => ["--disable", f]),
 ];
 
+// Bubblewrap provides the filesystem and PID namespaces. Inside them,
+// require Landlock ABI 4 before allowing the runner to read its input.
+// Kernel, Python or sandbox failures terminate the probe without fallback.
+const linuxGate = `
+import ctypes as c, os, sys
+lib = c.CDLL(None, use_errno=True)
+def check(n):
+    if n < 0: raise OSError(c.get_errno(), "sandbox")
+    return n
+if check(lib.syscall(444, 0, 0, 1)) < 4: sys.exit(1)
+# Handle execution and TCP bind/connect. Only the selected binary can run.
+rules = (c.c_uint64 * 2)(1, 3)
+fd = check(lib.syscall(444, c.byref(rules), c.sizeof(rules), 0))
+path = os.open(sys.argv[2], os.O_PATH)
+exe = (c.c_uint64 * 2)(1, path)
+check(lib.syscall(445, fd, 1, c.byref(exe), 0))
+net = (c.c_uint64 * 2)(2, int(sys.argv[1]))
+check(lib.syscall(445, fd, 2, c.byref(net), 0))
+check(lib.prctl(38, 1, 0, 0, 0))
+check(lib.syscall(446, fd, 0))
+os.close(fd)
+os.close(path)
+os.execv(sys.argv[2], sys.argv[2:])
+`;
+
+export function linuxMemoryArgs(binary: string, root: string, probePort?: number) {
+  if (process.arch !== "x64" && process.arch !== "arm64") throw Error("Unsupported sandbox architecture");
+  const home = join(root, "home");
+  return [
+    "--die-with-parent", "--new-session", "--unshare-all", "--share-net", "--cap-drop", "ALL",
+    "--proc", "/proc", "--dev", "/dev",
+    ...["/usr/lib", "/lib", "/lib64", "/usr/bin/python3", "/etc/ssl/certs",
+      "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ld.so.cache"]
+      .flatMap(path => ["--ro-bind-try", path, path]),
+    "--ro-bind", binary, "/runner",
+    "--ro-bind", root, root, "--bind", home, home, "--chdir", join(root, "empty"),
+    "--", "/usr/bin/python3", "-I", "-S", "-c", linuxGate, String(probePort ?? 443), "/runner",
+  ];
+}
+
 async function isolated(
   options: Options,
   probe?: { port: number; token: string },
@@ -581,7 +621,7 @@ async function isolated(
   if (signal.aborted) {
     throw new IsolatedCodexError(emptyDiagnostic("cancelled", "cancelled"));
   }
-  if (process.platform !== "darwin") {
+  if (process.platform !== "darwin" && process.platform !== "linux") {
     throw new IsolatedCodexError(emptyDiagnostic("unknown", null));
   }
   const resolvedProxy = probe
@@ -643,9 +683,10 @@ async function isolated(
       let output = "";
       let outputBytes = 0;
 
+      const linux = process.platform === "linux";
       const child = spawnProcess(
-        "/usr/bin/sandbox-exec",
-        [
+        linux ? "/usr/bin/bwrap" : "/usr/bin/sandbox-exec",
+        linux ? [...linuxMemoryArgs(binary, root, probe?.port), ...args] : [
           "-p",
           buildSandboxProfile(binary, root, probe?.port, resolvedProxy.targets),
           binary,

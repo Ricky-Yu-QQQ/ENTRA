@@ -181,7 +181,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
-          undefined);
+          false);
         threadId = params.threadId || "test-" + process.pid;
         reply(id, { thread: { id: threadId } });
         break;
@@ -196,7 +196,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.deepEqual(params.config, {
         project_doc_max_bytes: 0,
         apps: { _default: { default_tools_approval_mode: "approve" } },
-        features: { skip_host_skill_discovery: true, skill_search: false },
+        features: { instant_interrupt: false, skip_host_skill_discovery: true, skill_search: false },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(params.model ? { mcp_servers: { example: {
           url: "https://example.invalid", http_headers: { "X-Test": "value" },
@@ -275,6 +275,9 @@ lines.on("line", report(({ id, method, params, result }) => {
     case "turn/steer":
       assert.equal(params.expectedTurnId, turnId);
       assert.equal(params.input[0].text, "updated direction");
+      const inserted = { type: "userMessage", id: "user-steer", content: params.input };
+      update("item/started", { item: inserted });
+      update("item/started", { item: inserted });
       send(delta(" Steered."));
       reply(id, { turnId });
       break;
@@ -955,7 +958,7 @@ describe("Codex app-server", () => {
   });
 
   it.each(["codex/0.179.0","codex/0.178.0","codex/0.171.0","codex/9.0.0","unknown"])(
-    "uses immediate steering across resume (%s)", async userAgent => {
+    "preserves in-flight responses when steering across resume (%s)", async userAgent => {
       const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });
@@ -1003,6 +1006,19 @@ describe("Codex app-server", () => {
     expect(session).toMatchObject({supportsSteer:false});
   });
 
+  it("rechecks permission at approval delivery after a correction", async () => {
+    const driver = keep(new CodexAppServerDriver(await fakeOptions("codex", { providerEnv: { EXPECT_DECISION: "decline" } })));
+    const session = await driver.createSession({
+      workspacePath: workspace, beforeNativeAction: phase => phase === "request",
+    });
+    const stream = await track(driver, session.id);
+    await driver.prompt(session.id, { text: "approval", runId: "stale" });
+    const approval = await stream.next("approval_requested", "stale");
+    await expect(driver.resolveApproval(session.id, approval.approvalId, "approved")).rejects.toThrow("no longer authorized");
+    await driver.resolveApproval(session.id, approval.approvalId, "rejected");
+    await stream.next("run_finished", "stale");
+  });
+
   it("steers, interrupts and restores the native thread under the original local ID", async () => {
     const options = await fakeOptions("codex");
     const driver = keep(new CodexAppServerDriver(options));
@@ -1010,7 +1026,9 @@ describe("Codex app-server", () => {
     const stream = await track(driver, session.id);
     const prompt = driver.prompt(session.id, { text: "wait", runId: "steered" });
     await stream.next("message_delta", "steered");
-    await driver.steer(session.id, { text: "updated direction" });
+    const consumed = vi.fn();
+    await driver.steer(session.id, { text: "updated direction", onInputConsumed: consumed });
+    expect(consumed).toHaveBeenCalledTimes(1);
     await prompt;
     await Promise.all([driver.cancel(session.id), driver.cancel(session.id)]);
     await stream.next("run_cancelled", "steered");

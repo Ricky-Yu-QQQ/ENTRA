@@ -412,11 +412,15 @@ export function createRunToolServer(
     if (!worker) mcp.registerTool("send_to_user",{
       description:"Send an authorized ack, substantive progress or final result to the current user or channel. In a channel, to=dm means only your own user's main chat. Use notificationIntent=attention for user decisions, progress for quiet updates, result for deliveries. Give each post a UUID requestId and reuse it on retry.",
       inputSchema:z.object({requestId:z.string().uuid().optional(),content:fieldSchema("userContent").trim(),kind:z.enum(["ack","progress","final"]).default("final"),notificationIntent:z.enum(["progress","attention","result"]).optional(),to:z.literal("dm").optional(),reviews:z.array(z.object({taskId:id,revision:z.number().int().positive(),messageId:id}).strict()).min(1).max(64).optional()}).strict(),
-    }, ({ content, kind, to, requestId, reviews, notificationIntent }) => reply(() => {
-      const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
-      const publish = (id?:string) => publishOnce(id, ["user", content, kind, to, ...(reviews ? [reviews] : []), ...(notificationIntent ? [notificationIntent] : [])], () => context.publishUser!(content, kind, to, reviews, notificationIntent));
-      return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
-    }));
+    }, async ({ content, kind, to, requestId, reviews, notificationIntent }) => {
+      const decision = kind === "ack" && !to && context.pendingSteerRefusal?.();
+      if (decision && !await decision) return toolFailure("The user input has changed.");
+      return reply(() => {
+        const key = requestId ?? (kind === "ack" ? randomUUID() : undefined);
+        const publish = (id?:string) => publishOnce(id, ["user", content, kind, to, ...(reviews ? [reviews] : []), ...(notificationIntent ? [notificationIntent] : [])], () => context.publishUser!(content, kind, to, reviews, notificationIntent));
+        return kind === "ack" && !to ? receiptGate.submit(content, publish) : publish(key);
+      });
+    });
     if (!worker) mcp.registerTool("send_to_agent",{
       description:"Send authorized content to one Bot or a joined channel. Use deliveryMode note (no wake), normal, or immediate for queue priority only, without interrupting active work. Reuse requestId on retry. Delivery is not completion. For a private answer, target the sender with replyTo set to the original requestId.",
       inputSchema:executionInputs.send_to_agent.extend({

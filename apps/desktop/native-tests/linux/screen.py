@@ -404,6 +404,16 @@ def owned_clipboard(kind):
 
 def clipboard_chat(desktop):
     desktop.click(desktop.control("Mac 开发 Bot"))
+    desktop.click(desktop.control("preview.md"))
+    desktop.click(desktop.control("源码", Atspi.Role.TOGGLE_BUTTON))
+    desktop.control("自动换行", Atspi.Role.TOGGLE_BUTTON)
+    desktop.click(desktop.control("展开至主工作区"))
+    restore = desktop.control("还原分栏")
+    desktop.frame().image.save(desktop.output / "markdown-expanded.png")
+    desktop.click(restore)
+    desktop.control("展开至主工作区")
+    desktop.click(desktop.control("关闭预览"))
+    desktop.wait_for("Markdown preview to close", lambda: not desktop.find("关闭预览", Atspi.Role.PUSH_BUTTON))
     editor = desktop.control("消息", Atspi.Role.ENTRY)
     desktop.click(editor)
     with owned_clipboard("text"):

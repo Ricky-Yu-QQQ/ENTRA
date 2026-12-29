@@ -143,7 +143,7 @@ export class NativeMemory {
   }
   async available() {
     try {
-      if (this.platform !== "darwin" || this.shutdown.aborted) return false;
+      if ((this.platform !== "darwin" && this.platform !== "linux") || this.shutdown.aborted) return false;
       const login = this.agents.isolatedCodexLogin();
       if (!login) return false;
       const key = this.identity(login.command);

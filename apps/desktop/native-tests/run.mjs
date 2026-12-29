@@ -261,7 +261,7 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
   t.after(host.dispose);
   const win = nativeWindow(await host.open());
   await waitFor("the native daemon", () => host.api("health"));
-  await bot(host, "Preview Bot");
+  const { conversation } = await bot(host, "Preview Bot");
   await bot(host, "Mention Target");
   await win.click("Preview Bot", { root: ".chat-list" });
   await win.click(null, { selector: composer });
@@ -365,6 +365,19 @@ test("macOS opens the Bot menu at the caret and fits a multi-image preview", asy
     return !!reply && reply.top < bounds.bottom && reply.bottom > bounds.top;
   }));
   await win.screenshot("native-chat-image-reply");
+  await win.click("关闭预览", { root: viewer });
+  const { runId } = await host.api(`conversations/${conversation.id}/prompt`, { body: {
+    content: "Review the attachment",
+    attachments: [{ name: "preview.md", mimeType: "text/markdown", bytes: Buffer.from("# 标题_测试\n正文。").toString("base64") }],
+  } });
+  await waitFor("the Markdown attachment to settle", async () =>
+    (await host.api(`runs/${runId}/trace`)).run.status === "COMPLETED");
+  await win.click("preview.md", { root: ".transcript" });
+  await win.click("源码", { root: viewer });
+  await win.text(".preview-code", "正文。");
+  await win.click("展开至主工作区", { root: viewer });
+  await win.screenshot("native-chat-markdown-expanded");
+  await win.click("还原分栏", { root: viewer });
   await win.click("关闭预览", { root: viewer });
   await exitDesktop(win, host, "close");
 });

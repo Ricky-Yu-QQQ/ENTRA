@@ -1150,9 +1150,9 @@ test("queues input during a remote Codex turn and queues retryable follow-ups on
       if (holdHistory && resource.includes("/messages?")) await release.promise;
       await route.fallback();
     });
-    await live.fill("Fixture uninterrupted answer");
+    await live.fill("Fixture ack during refused steer");
     await live.press("Enter");
-    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture uninterrupted answer" });
+    const posted = owner.tab.locator(".transcript article.user").filter({ hasText: "Fixture ack during refused steer" });
     try {
       await expect(live).toBeEmpty();
       await expect(posted).toBeVisible({ timeout: 2000 });
