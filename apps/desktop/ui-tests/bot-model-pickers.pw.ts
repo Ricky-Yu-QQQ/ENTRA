@@ -179,10 +179,11 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   memoryModels = [];
   for (const [reason, expected] of [
     ["unsupported_platform", "当前平台不支持"],
+    ["auth_required", "需要登录"],
     ["runtime_unavailable", "运行时未就绪"],
     ["isolation_unavailable", "隔离能力不可用"],
     ["no_models", "无可选模型"],
-    [undefined, process.platform === "darwin" ? "无可选模型" : "当前平台不支持"],
+    [undefined, process.platform === "win32" ? "当前平台不支持" : "无可选模型"],
   ] as const) {
     memoryReason = reason;
     await page.reload();
@@ -206,6 +207,7 @@ test("keeps all create-bot model options scrollable, supports workspace default 
   await page.reload();
   await expect(memRow).toContainText("读取失败");
   await memRow.click();
+  await expect(popup.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   memoryStatus = 200;
   await popup.getByRole("button", { name: "重试", exact: true }).click();
   await expect(popup.getByRole("button", { name: "Codex Fast", exact: true })).toBeVisible();
