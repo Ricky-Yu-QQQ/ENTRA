@@ -62,6 +62,7 @@ export interface RunMcpContext {
   userId: string;
   historyAfterSeq: number;
   authorize(call: boolean): boolean;
+  pendingSteerRefusal?(): Promise<boolean> | undefined;
   requestForgetMemory(request: MemoryForgetRequest, signal: AbortSignal): Promise<boolean>;
   connectorFence?: () => () => boolean;
   requestConnectorApproval(request: LocalApproval, signal: AbortSignal, remember?: () => void): Promise<boolean>;
@@ -189,6 +190,7 @@ interface Execution {
   steerEvents?: ProviderEvent[];
   replyBoundary?: string;
   correction?: string;
+  steerRefused?: Promise<boolean>;
   backgroundInput?: boolean;
   acceptedMainInput?: boolean;
   pendingDispatchInput?: string;
@@ -899,6 +901,10 @@ export class ExecutionCoordinator {
       // Settle the input before draining those events, including on rejection.
       const events: ProviderEvent[] = [];
       const priorCorrection = active.correction;
+      // Only a definitive refusal permits a racing receipt for the original input.
+      let refused = false;
+      let settle!: (refused: boolean) => void;
+      active.steerRefused = new Promise<boolean>(resolve => { settle = resolve; });
       active.correction = requestId;
       active.steerEvents = events;
       try {
@@ -914,7 +920,10 @@ export class ExecutionCoordinator {
           accepted = true;
         } catch (error) {
           // A definitive refusal leaves the original turn and any manual decision intact.
-          if (error instanceof SteerUnavailableError) active.correction = priorCorrection;
+          if (error instanceof SteerUnavailableError) {
+            active.correction = priorCorrection;
+            refused = !priorCorrection;
+          }
           else {
             this.journal.commit(append => append(taskUpdatedEvent(reservation)));
             return queueReceipt(reservation);
@@ -947,6 +956,8 @@ export class ExecutionCoordinator {
         }
       } finally {
         active.steerEvents = undefined;
+        active.steerRefused = undefined;
+        settle(refused);
         for (const event of events) this.receiveProviderEvent(active, event);
       }
       return this.journal.commit(append => {
@@ -1407,6 +1418,7 @@ export class ExecutionCoordinator {
               }
             }),
           }),
+          pendingSteerRefusal: () => execution.steerRefused,
           authorize: (call) => this.canUseRun(execution, accessKey, call) &&
             (!call || (!execution.steerEvents && !execution.correction)),
           requestForgetMemory: (request, signal) => this.requestLocalApproval(execution, {

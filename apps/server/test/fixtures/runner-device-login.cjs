@@ -84,7 +84,7 @@ if (agyUsage) {
   let selectedModel = "";
   let selectedEffort = agy ? "high" : "";
   let workspaceExecution, codexMcp, appApproval, runtimeMode;
-  let heldForSteer;
+  let heldForSteer, ackDuringSteer;
   let pendingApproval;
   let streamTimer;
   const grokModels = [
@@ -352,6 +352,14 @@ if (agyUsage) {
         reply({ data: readTurns(params.threadId).slice(-1) });
         break;
       case "turn/steer": {
+        if (ackDuringSteer) {
+          const resume = ackDuringSteer;
+          ackDuringSteer = undefined;
+          resume();
+          // Deliver the first MCP ack while the steer decision is still pending.
+          setTimeout(() => send({ id, error: { code: -32602, message: "Busy fixture turn" } }), 200);
+          break;
+        }
         if (!heldForSteer || heldForSteer.turnId !== params.expectedTurnId || heldForSteer.threadId !== params.threadId) {
           send({ id, error: { code: -32602, message: "No matching active fixture turn" } });
           break;
@@ -696,7 +704,8 @@ if (agyUsage) {
           } };
           break;
         }
-        if (lines.includes("Fixture uninterrupted answer")) {
+        if (lines.includes("Fixture uninterrupted answer") || lines.includes("Fixture ack during refused steer")) {
+          if (lines.includes("Fixture ack during refused steer")) await new Promise(resolve => { ackDuringSteer = resolve; });
           await acknowledge("我会核对对话上下文。");
           emitDelta("此时 Bot", "continuous");
           askForApproval("Finish the answer", () => complete(" B 应该知道完整的上下文。", "continuous"));
