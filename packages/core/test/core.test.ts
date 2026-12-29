@@ -1452,6 +1452,26 @@ describe("tool step segmentation", () => {
     };
   }
 
+  it("preserves a pending decision but does not deliver approval while a correction is outstanding", async () => {
+    const ctx = await setupControlledProvider();
+    const run = ctx.conversations.startPromptRun(ctx.side.id, "Ask before writing");
+    await ctx.waitPrompt();
+    const resolve = vi.spyOn(ctx.driver, "resolveApproval").mockResolvedValue(undefined);
+    ctx.emit({ type: "approval_requested", approvalId: "old", toolName: "write", summary: "Approve?",
+      commandOrArgs: "edit", riskLevel: "high" });
+    const approval = ctx.db.listApprovals(run.runId)[0];
+    await ctx.conversations.submitChatPrompt(ctx.side.id, "Wait", undefined, undefined, {
+      runId: randomUUID(), followUpMode: "steer",
+    });
+    await expect(ctx.conversations.resolveApproval(approval.id, { approved: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(ctx.db.getApproval(approval.id)?.status).toBe("pending");
+    await ctx.conversations.resolveApproval(approval.id, { approved: false });
+    expect(resolve).toHaveBeenCalledOnce();
+    ctx.emit({ type: "run_cancelled" });
+    await waitForEvent(ctx.journal, run.runId, "run_cancelled");
+  });
+
   it("keeps a streaming final item intact and fences stale actions after a steer", async () => {
     const ctx = await setupControlledProvider();
     const run = ctx.conversations.startPromptRun(ctx.side.id, "Review");

@@ -1259,6 +1259,13 @@ export class ExecutionCoordinator {
       throw new ServiceError(409, "Another approval decision is being delivered");
     }
 
+    const checkDecision = () => {
+      if (approved && (execution.steerEvents || execution.correction || !execution.historyScope ||
+          !this.canUseRun(execution, execution.historyScope.key, true))) {
+        throw new ServiceError(409, "This action needs a current, authorized turn before approval.");
+      }
+    };
+    checkDecision();
     const decision = approved ? "approved" : "rejected";
     const local = execution.localApprovals?.get(previous.idempotencyKey);
     if (rememberConnector) {
@@ -1287,6 +1294,7 @@ export class ExecutionCoordinator {
     const events: ProviderEvent[] = [];
     const promise = Promise.resolve().then(async () => {
       try {
+        checkDecision();
         try {
           await resolve.call(execution.provider, sessionId, providerApprovalId, decision, ...(answers ? [answers] : []));
         } catch (cause) {
