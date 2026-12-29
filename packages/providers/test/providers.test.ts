@@ -181,7 +181,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.equal(params.approvalPolicy, "on-request");
       if (process.env.FIXTURE_USER_AGENT) {
         assert.equal(params.config.features.instant_interrupt,
-          undefined);
+          false);
         threadId = params.threadId || "test-" + process.pid;
         reply(id, { thread: { id: threadId } });
         break;
@@ -196,7 +196,7 @@ lines.on("line", report(({ id, method, params, result }) => {
       assert.deepEqual(params.config, {
         project_doc_max_bytes: 0,
         apps: { _default: { default_tools_approval_mode: "approve" } },
-        features: { skip_host_skill_discovery: true, skill_search: false },
+        features: { instant_interrupt: false, skip_host_skill_discovery: true, skill_search: false },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(params.model ? { mcp_servers: { example: {
           url: "https://example.invalid", http_headers: { "X-Test": "value" },
@@ -955,7 +955,7 @@ describe("Codex app-server", () => {
   });
 
   it.each(["codex/0.179.0","codex/0.178.0","codex/0.171.0","codex/9.0.0","unknown"])(
-    "uses immediate steering across resume (%s)", async userAgent => {
+    "preserves in-flight responses when steering across resume (%s)", async userAgent => {
       const options = await fakeOptions("codex", { providerEnv: { FIXTURE_USER_AGENT: userAgent } });
       const driver = keep(new CodexAppServerDriver(options));
       const initial = await driver.createSession({ workspacePath: workspace });

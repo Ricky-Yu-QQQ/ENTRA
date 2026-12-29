@@ -270,7 +270,7 @@ export class CodexAppServerDriver extends StdioProvider<CodexRun, CodexState> {
         ...(!config.disableRuntimeConnectors && { apps: { _default: {
           default_tools_approval_mode: config.askRuntimeConnectors ? "writes" : "approve",
         } } }),
-        features: { skip_host_skill_discovery: true, skill_search: false,
+        features: { instant_interrupt: false, skip_host_skill_discovery: true, skill_search: false,
           ...(config.disableRuntimeConnectors && { apps: false }) },
         skills: { include_instructions: false, bundled: { enabled: false } },
         ...(config.mcpServers?.length ? { mcp_servers: codexMcpServers(config.mcpServers) } : {}),
